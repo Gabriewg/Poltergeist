@@ -16,7 +16,7 @@ jobs:
     runs-on: windows-latest
     steps:
       - name: Baixar o codigo
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Python 3.12
         uses: actions/setup-python@v5
@@ -79,7 +79,7 @@ jobs:
       version: ${{ steps.meta.outputs.version }}
     steps:
       - name: Baixar o codigo
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: JDK 17
         uses: actions/setup-java@v4
