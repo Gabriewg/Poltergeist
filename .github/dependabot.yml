@@ -9,6 +9,15 @@ updates:
     open-pull-requests-limit: 5
     commit-message:
       prefix: "deps(pip)"
+    # Minor/patch de todas as libs viram um PR so. Majors continuam separados
+    # porque podem mudar API e merecem revisao individual.
+    groups:
+      pip-minor-patch:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
 
   # Gradle do app Android (Kotlin, AGP e ZXing).
   - package-ecosystem: "gradle"
@@ -18,6 +27,13 @@ updates:
     open-pull-requests-limit: 5
     commit-message:
       prefix: "deps(gradle)"
+    groups:
+      gradle-minor-patch:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
 
   # Actions usadas em workflows, se houver.
   - package-ecosystem: "github-actions"
@@ -27,3 +43,10 @@ updates:
     open-pull-requests-limit: 5
     commit-message:
       prefix: "deps(actions)"
+    groups:
+      actions-minor-patch:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
