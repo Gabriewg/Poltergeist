@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="banner.jpg" alt="Poltergeist" width="100%">
+</p>
+
 # Poltergeist
 
 **Português** · [English](README.en.md)
