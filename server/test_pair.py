@@ -32,12 +32,14 @@ from urllib.parse import parse_qs, urlparse
 
 import security
 import server as lc_server
+import wininput
 
 MSG_SCREEN = 0x02
 MSG_HELLO = 0x10
 MSG_INFO = 0x12
 MSG_CHALLENGE = 0x15
 MSG_PAIR_OK = 0x16
+MSG_CLIPBOARD = 0x17
 
 ok_count = 0
 fail_count = 0
@@ -226,6 +228,36 @@ async def main() -> int:
         mtype, data = await connect_device(port, client_ctx, device_id, device_key)
         check(mtype == MSG_SCREEN, "aparelho pareado conectou sem PIN")
         check(data.get("tls") is True, "sessao com TLS")
+
+        print("== clipboard nos dois sentidos ==")
+        original = wininput.get_clipboard_text()
+        try:
+            reader, writer, challenge = await open_session(port, client_ctx)
+            nonce = base64.b64decode(challenge["nonce"])
+            await send_msg(
+                writer,
+                MSG_HELLO,
+                {"v": 3, "name": "t", "device": device_id, "mac": mac_b64(device_key, nonce)},
+            )
+            mtype, _ = await recv_msg(reader)
+            check(mtype == MSG_SCREEN, "sessao do clipboard aberta")
+
+            await send_msg(writer, MSG_CLIPBOARD, {"text": "do celular ção"})
+            await asyncio.sleep(0.3)
+            check(wininput.get_clipboard_text() == "do celular ção", "celular -> clipboard do PC")
+
+            wininput.set_clipboard_text("do pc ção")
+            got = None
+            deadline = time.time() + 5
+            while got is None and time.time() < deadline:
+                mtype, payload = await recv_msg(reader)
+                if mtype == MSG_CLIPBOARD:
+                    got = json.loads(payload).get("text")
+            check(got == "do pc ção", "clipboard do PC -> celular")
+            writer.close()
+        finally:
+            if original is not None:
+                wininput.set_clipboard_text(original)
 
         print("== MAC errado nao consome o token ==")
         token2 = tokens.create()

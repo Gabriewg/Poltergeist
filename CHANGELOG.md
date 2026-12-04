@@ -3,6 +3,23 @@
 Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 O histórico detalhado de cada mudança fica no `git log`.
 
+## [Não lançado]
+
+### Adicionado
+
+- Sincronização da área de transferência entre PC e celular (mensagem `0x17`
+  CLIPBOARD). Só texto, nos dois sentidos, até 256K caracteres, e só com o app
+  em primeiro plano (o Android 10+ não deixa ler o clipboard em segundo plano).
+  O que você copia em outro app no celular é enviado quando você volta ao app.
+  Ela é automática: o que você copia de um lado vai para o outro, inclusive
+  senhas copiadas de um gerenciador.
+- App Android: botões **Copiar** e **Colar** na barra de teclas especiais (Ctrl+C e
+  Ctrl+V no PC), para usar o clipboard sem teclado físico.
+- App Android: reconexão automática quando a rede cai com a sessão aberta.
+  Mantém a tela remota com o aviso "Reconectando…" e tenta até 10 vezes com
+  espera crescente (1s a 15s). Erros do servidor (PIN, bloqueio) e chave do PC
+  diferente não reconectam sozinhos.
+
 ## [2.0.2] - 2026-11-25
 
 ### Mudado

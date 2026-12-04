@@ -498,6 +498,7 @@ Toda mensagem nos dois sentidos:
 | `0x13/0x14` PING/PONG | ambos | JSON `{ts}` (latência) |
 | `0x15` CHALLENGE | servidor → app | JSON `{v, kdf, iter, salt, nonce, auth}` |
 | `0x16` PAIR_OK | servidor → app | JSON `{v, id, key, name}` (credencial do aparelho, só no pareamento) |
+| `0x17` CLIPBOARD | nos dois sentidos | JSON `{text}`: texto copiado (só texto, até 256K caracteres) |
 
 O `INFO` com `{"warn":"secure_desktop","on":true}` (UAC/bloqueio/login) ou
 `{"warn":"admin_window","on":true}` (janela elevada) é **não fatal**: o app
@@ -705,10 +706,10 @@ remoto.
 - [ ] Vídeo com H.264/MediaCodec (menos banda, mais FPS)
 - [ ] Áudio do PC → celular
 - [ ] Transferência de arquivos (arrastar e soltar)
-- [ ] Sincronização da área de transferência (copiar e colar entre PC e celular)
+- [x] Sincronização da área de transferência (só texto, nos dois sentidos, com o app aberto)
 - [ ] Barra de teclas especiais (Esc, Tab, Win, F1–F12)
 - [ ] Atalhos personalizados e macros
-- [ ] Reconexão automática no app quando a rede cai
+- [x] Reconexão automática no app quando a rede cai
 - [ ] Qualidade de vídeo adaptativa pela latência medida
 - [ ] Derrubar a sessão na hora ao revogar um aparelho (hoje a sessão aberta
       continua até terminar)

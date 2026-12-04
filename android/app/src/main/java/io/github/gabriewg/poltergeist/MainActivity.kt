@@ -4,6 +4,9 @@ package io.github.gabriewg.poltergeist
 import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.ActivityInfo
@@ -82,6 +85,7 @@ class MainActivity : Activity(), RemoteView.Listener {
     private var deviceName = ""
     private var pendingPair: Pairing.Info? = null
     private val REQ_CAMERA = 1001
+    private val MAX_RETRIES = 10
 
     private val sticky = LinkedHashSet<String>()
     private val modButtons = HashMap<String, TextView>()
@@ -94,6 +98,26 @@ class MainActivity : Activity(), RemoteView.Listener {
 
     private val ui = Handler(Looper.getMainLooper())
 
+    private lateinit var clipboard: ClipboardManager
+    private var lastClip = "" // ultimo texto trocado: evita eco entre PC e celular
+
+    // Android 10+ so deixa ler o clipboard com o app em foco: o listener cobre copias
+    // feitas com o app aberto e onWindowFocusChanged cobre as feitas em outros apps.
+    private val clipListener = ClipboardManager.OnPrimaryClipChangedListener { sendPhoneClip() }
+
+    private fun sendPhoneClip() {
+        val text = clipboard.primaryClip?.takeIf { it.itemCount > 0 }
+            ?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
+        if (client?.isReady == true && text.isNotEmpty() && text != lastClip &&
+            text.length <= RemoteClient.MAX_CLIPBOARD_CHARS
+        ) {
+            lastClip = text
+            client?.clipboard(text)
+        }
+    }
+    private var retryAttempt = 0
+    private var retryAction: Runnable? = null
+
     // ------------------------------------------------------------ ciclo de vida
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -103,6 +127,8 @@ class MainActivity : Activity(), RemoteView.Listener {
         hideSystemBars()
 
         prefs = getSharedPreferences("poltergeist", MODE_PRIVATE)
+        clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        clipboard.addPrimaryClipChangedListener(clipListener)
 
         bindViews()
 
@@ -180,6 +206,8 @@ class MainActivity : Activity(), RemoteView.Listener {
     }
 
     override fun onDestroy() {
+        clipboard.removePrimaryClipChangedListener(clipListener)
+        cancelRetry()
         client?.stop()
         client = null
         super.onDestroy()
@@ -192,7 +220,10 @@ class MainActivity : Activity(), RemoteView.Listener {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) hideSystemBars()
+        if (hasFocus) {
+            hideSystemBars()
+            sendPhoneClip()
+        }
     }
 
     // ------------------------------------------------------------ pareamento por QR
@@ -589,9 +620,17 @@ class MainActivity : Activity(), RemoteView.Listener {
 
             override fun onConnected() {
                 if (client !== c) return
+                retryAttempt = 0
                 connectBtn.isEnabled = true
                 connectStatus.text = ""
                 showRemote()
+                sendPhoneClip() // o que foi copiado enquanto reconectava
+            }
+
+            override fun onClipboard(text: String) {
+                if (client !== c || text == lastClip) return
+                lastClip = text
+                clipboard.setPrimaryClip(ClipData.newPlainText("Poltergeist", text))
             }
 
             override fun onPaired(id: String, key: String, name: String) {
@@ -651,8 +690,14 @@ class MainActivity : Activity(), RemoteView.Listener {
                 handleFailure(message)
             }
 
+            override fun onDropped(message: String) {
+                if (client !== c) return
+                if (connected) scheduleRetry(host, port, pin, fingerprint) else handleFailure(message)
+            }
+
             override fun onFingerprintMismatch(expected: String, actual: String) {
                 if (client !== c) return
+                cancelRetry()
                 val eraPareamento = pendingPair != null
                 pendingPair = null
                 client = null
@@ -699,7 +744,42 @@ class MainActivity : Activity(), RemoteView.Listener {
         warningBanner.visibility = View.GONE
     }
 
+    /**
+     * Queda de rede com a sessao aberta: mantem a tela remota e tenta de novo com
+     * espera crescente (1s ... 15s). A credencial do aparelho ja foi gravada no
+     * pareamento, entao o PIN/QR nao e' reenviado. Falhas do servidor (PIN, bloqueio)
+     * e chave diferente nao passam por aqui.
+     */
+    private fun scheduleRetry(host: String, port: Int, pin: String?, fingerprint: String) {
+        if (retryAttempt >= MAX_RETRIES) {
+            retryAttempt = 0
+            handleFailure("conexão perdida")
+            return
+        }
+        client?.stop()
+        client = null
+        val delay = minOf(1000L shl retryAttempt, 15000L)
+        retryAttempt++
+        warningBanner.text = "Reconectando… ($retryAttempt/$MAX_RETRIES)"
+        warningBanner.visibility = View.VISIBLE
+        val action = Runnable {
+            retryAction = null
+            if (connected && client == null) {
+                startClient(host, port, pin, presets[presetIndex], fingerprint, device = loadDevice())
+            }
+        }
+        retryAction = action
+        ui.postDelayed(action, delay)
+    }
+
+    private fun cancelRetry() {
+        retryAction?.let { ui.removeCallbacks(it) }
+        retryAction = null
+        retryAttempt = 0
+    }
+
     private fun handleFailure(message: String) {
+        cancelRetry()
         val c = client
         client = null
         c?.stop()
@@ -759,6 +839,7 @@ class MainActivity : Activity(), RemoteView.Listener {
     }
 
     private fun disconnect() {
+        cancelRetry()
         val c = client
         client = null
         c?.stop()
@@ -964,6 +1045,13 @@ class MainActivity : Activity(), RemoteView.Listener {
         for ((label, key) in listOf("Ctrl" to "ctrl", "Alt" to "alt", "Shift" to "shift")) {
             val button = keyButton(label, key, true)
             modButtons[key] = button
+            keysRow.addView(button)
+        }
+
+        // Copiar/Colar: Ctrl+C / Ctrl+V no PC. O clipboard sincroniza sozinho com o celular.
+        for ((label, key) in listOf("Copiar" to "c", "Colar" to "v")) {
+            val button = keyButton(label, key, false)
+            button.setOnClickListener { client?.key(key, listOf("ctrl")) }
             keysRow.addView(button)
         }
 

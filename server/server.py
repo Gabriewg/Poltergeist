@@ -23,6 +23,7 @@ Protocolo (os dois sentidos): [4 bytes tamanho][1 byte tipo][payload]
   0x14 PONG     : JSON {"ts": ...}   (servidor -> cliente)
   0x15 CHALLENGE: JSON {"nonce","salt","iter","kdf"} enviado antes do HELLO
   0x16 PAIR_OK  : JSON {"id","key","name"} apos pareamento por QR (so uma vez)
+  0x17 CLIPBOARD: JSON {"text": ...} nos dois sentidos (so texto, ate 256K caracteres)
 
 O PIN nunca trafega: o servidor manda um nonce novo a cada conexao e o app
 responde com HMAC-SHA256(chave_derivada_do_PIN, nonce). O pin.txt guarda apenas
@@ -85,6 +86,7 @@ MSG_PING = 0x13
 MSG_PONG = 0x14
 MSG_CHALLENGE = 0x15
 MSG_PAIR_OK = 0x16
+MSG_CLIPBOARD = 0x17
 
 DISCOVERY_PORT = 8766
 DISCOVERY_MAGIC = b"POLTERGEIST_DISCOVER"
@@ -94,6 +96,9 @@ DISCOVERY_MAGIC_LEGACY = b"LOCALCONTROL_DISCOVER"
 # Teto das mensagens que o app manda. O servidor e quem envia os JPEGs; aceitar
 # qualquer tamanho do cliente permitiria derrubar o PC com um cabecalho falso.
 MAX_APP_MESSAGE = 64 * 1024
+MAX_CLIPBOARD_CHARS = 256 * 1024
+# 4 bytes por caractere no pior caso em UTF-8, mais o envelope JSON
+MAX_CLIPBOARD_MESSAGE = MAX_CLIPBOARD_CHARS * 4 + 1024
 # Tempo para o app responder ao desafio e mandar o HELLO.
 HELLO_TIMEOUT = 5.0
 KEEPALIVE = 1.0  # reenvia o ultimo quadro parado a cada 1s (seguranca)
@@ -608,6 +613,8 @@ class Session:
     quality: int = 70
     fps: int = 30
     monitor: int = 1
+    clip_text: str = ""  # ultimo texto trocado: evita eco entre PC e celular
+    clip_seq: int = 0
 
 
 def _clamp_int(value: object, default: int, low: int, high: int) -> int:
@@ -943,7 +950,10 @@ class Server:
 
     async def input_loop(self, conn: Conn, session: Session) -> None:
         while True:
-            mtype, payload = await read_msg(conn.reader)
+            mtype, payload = await read_msg(conn.reader, MAX_CLIPBOARD_MESSAGE)
+            if mtype == MSG_CLIPBOARD:
+                self.apply_clipboard(session, payload)
+                continue
             if mtype == MSG_PING:
                 await conn.send(MSG_PONG, payload, drain=conn.backlog() < FLOW_LOW_BYTES)
                 continue
@@ -954,6 +964,35 @@ class Server:
             except json.JSONDecodeError:
                 continue
             await self.handle_input(conn, session, msg)
+
+    def apply_clipboard(self, session: Session, payload: bytes) -> None:
+        """Texto vindo do celular -> clipboard do PC."""
+        try:
+            text = json.loads(payload).get("text")
+        except (json.JSONDecodeError, AttributeError):
+            return
+        if not isinstance(text, str) or not text or len(text) > MAX_CLIPBOARD_CHARS:
+            return
+        if text != session.clip_text and wininput.set_clipboard_text(text):
+            session.clip_text = text
+        # grava a sequencia de qualquer jeito: a mudanca e' nossa, nao do usuario
+        session.clip_seq = wininput.clipboard_seq()
+
+    async def clipboard_watch(self, conn: Conn, session: Session) -> None:
+        """Texto copiado no PC -> celular. Consulta a sequencia, que e' barata."""
+        session.clip_seq = wininput.clipboard_seq()
+        while True:
+            await asyncio.sleep(0.5)
+            seq = wininput.clipboard_seq()
+            if seq == session.clip_seq:
+                continue
+            session.clip_seq = seq
+            text = wininput.get_clipboard_text()
+            if not text or text == session.clip_text or len(text) > MAX_CLIPBOARD_CHARS:
+                continue
+            session.clip_text = text
+            payload = json.dumps({"text": text}, ensure_ascii=False).encode()
+            await conn.send(MSG_CLIPBOARD, payload, drain=conn.backlog() < FLOW_LOW_BYTES)
 
     async def handle_input(self, conn: Conn, session: Session, msg: dict) -> None:
         kind = msg.get("t")
@@ -1098,6 +1137,7 @@ class Server:
         log(f"conexao de {ip}")
 
         stream_task: asyncio.Task | None = None
+        clip_task: asyncio.Task | None = None
         session_key: int | None = None
         try:
             bloqueio = self.limiter.blocked_for(ip)
@@ -1178,6 +1218,7 @@ class Server:
             )
 
             stream_task = asyncio.create_task(self.stream(conn, session))
+            clip_task = asyncio.create_task(self.clipboard_watch(conn, session))
             await self.input_loop(conn, session)
 
         except asyncio.IncompleteReadError:
@@ -1192,12 +1233,13 @@ class Server:
         except Exception as exc:  # noqa: BLE001
             log(f"erro na conexao de {ip}: {exc!r}")
         finally:
-            if stream_task is not None:
-                stream_task.cancel()
-                try:
-                    await stream_task
-                except BaseException:
-                    pass
+            for task in (stream_task, clip_task):
+                if task is not None:
+                    task.cancel()
+                    try:
+                        await task
+                    except BaseException:
+                        pass
             if session_key is not None:
                 self._session_ended(session_key)
             conn.close()

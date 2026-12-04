@@ -61,6 +61,11 @@ class RemoteClient(
         fun onError(message: String)
         fun onClosed()
 
+        /** Texto copiado no PC (so texto, ate 256K caracteres). */
+        fun onClipboard(text: String) {}
+        /** Queda de rede (nao e' recusa do servidor): vale tentar reconectar. */
+        fun onDropped(message: String) = onError(message)
+
         /** Pareamento por QR concluido: guarde id+chave para as proximas conexoes. */
         fun onPaired(id: String, key: String, name: String) {}
 
@@ -94,9 +99,13 @@ class RemoteClient(
     private var fpsFrames = 0
     private var fpsMark = 0L
     private var latency = 0
+    @Volatile
     private var handshakeDone = false
 
     val isRunning: Boolean get() = running
+
+    /** Handshake concluido: so a partir daqui o servidor aceita mensagens. */
+    val isReady: Boolean get() = running && handshakeDone
 
     // ------------------------------------------------------------ ciclo de vida
 
@@ -244,6 +253,15 @@ class RemoteClient(
 
                     TYPE_VIDEO -> handleVideo(payload)
 
+                    TYPE_CLIPBOARD -> {
+                        val text = try {
+                            JSONObject(String(payload, Charsets.UTF_8)).optString("text", "")
+                        } catch (_: Exception) {
+                            ""
+                        }
+                        if (text.isNotEmpty()) post { listener?.onClipboard(text) }
+                    }
+
                     TYPE_CURSOR -> {
                         if (payload.size >= 4) {
                             val nx = (((payload[0].toInt() and 0xFF) shl 8) or
@@ -270,7 +288,7 @@ class RemoteClient(
                 if (pinFailure != null) {
                     post { listener?.onFingerprintMismatch(pinFailure.expected, pinFailure.actual) }
                 } else {
-                    post { listener?.onError(describe(e, host)) }
+                    post { listener?.onDropped(describe(e, host)) }
                 }
             }
         } finally {
@@ -417,7 +435,8 @@ class RemoteClient(
     }
 
     private fun sendFrame(type: Int, payload: ByteArray) {
-        if (!running && type != TYPE_HELLO) return
+        // Antes do handshake so o HELLO pode sair: o servidor recusa outra primeira mensagem.
+        if (type != TYPE_HELLO && (!running || !handshakeDone)) return
         val buf = ByteBuffer.allocate(5 + payload.size)
         buf.putInt(1 + payload.size)
         buf.put(type.toByte())
@@ -461,6 +480,10 @@ class RemoteClient(
         sendInput("{\"t\":\"kt\",\"text\":\"$escaped\"}")
     }
 
+    fun clipboard(value: String) {
+        sendJson(TYPE_CLIPBOARD, JSONObject().put("text", value))
+    }
+
     fun configure(newWidth: Int, newQuality: Int, newFps: Int) {
         width = newWidth
         quality = newQuality
@@ -491,6 +514,10 @@ class RemoteClient(
         const val TYPE_PONG = 0x14
         const val TYPE_CHALLENGE = 0x15
         const val TYPE_PAIR_OK = 0x16
+        const val TYPE_CLIPBOARD = 0x17
+
+        /** Mesmo teto do servidor (MAX_CLIPBOARD_CHARS). */
+        const val MAX_CLIPBOARD_CHARS = 256 * 1024
 
         private const val MAX_INCOMING = 16 * 1024 * 1024
 

@@ -357,6 +357,7 @@ Every message in both directions:
 | `0x13/0x14` PING/PONG | both | JSON `{ts}` (latency) |
 | `0x15` CHALLENGE | server → app | JSON `{v, kdf, iter, salt, nonce, auth}` |
 | `0x16` PAIR_OK | server → app | JSON `{v, id, key, name}` (device credential, pairing only) |
+| `0x17` CLIPBOARD | both ways | JSON `{text}`: copied text (text only, up to 256K characters) |
 
 `INFO` with `{"warn":"secure_desktop","on":true}` (UAC/lock/login) or
 `{"warn":"admin_window","on":true}` (elevated window) is **non-fatal**: the app
@@ -484,10 +485,10 @@ same approach used by mainstream remote-access tools.
 - [ ] H.264/MediaCodec video (less bandwidth, more FPS)
 - [ ] PC audio → phone
 - [ ] File transfer (drag and drop)
-- [ ] Clipboard sync (copy and paste between PC and phone)
+- [x] Clipboard sync (text only, both ways, while the app is open)
 - [ ] Special-keys bar (Esc, Tab, Win, F1–F12)
 - [ ] Custom shortcuts and macros
-- [ ] Automatic reconnect in the app when the network drops
+- [x] Automatic reconnect in the app when the network drops
 - [ ] Adaptive video quality based on measured latency
 - [ ] Drop the session immediately when a device is revoked (today the open
       session continues until it ends)

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import ctypes
 import os
+import time
 from ctypes import wintypes
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
@@ -465,3 +466,79 @@ def foreground_is_elevated() -> bool:
     if not pid.value or pid.value == os.getpid():
         return False
     return process_elevated(pid.value) is True
+
+
+# ------------------------------------------------------------------ clipboard
+
+CF_UNICODETEXT = 13
+GMEM_MOVEABLE = 0x0002
+
+user32.GetClipboardSequenceNumber.restype = wintypes.DWORD
+user32.OpenClipboard.argtypes = (wintypes.HWND,)
+user32.GetClipboardData.argtypes = (wintypes.UINT,)
+user32.GetClipboardData.restype = ctypes.c_void_p
+user32.SetClipboardData.argtypes = (wintypes.UINT, ctypes.c_void_p)
+user32.SetClipboardData.restype = ctypes.c_void_p
+kernel32.GlobalAlloc.argtypes = (wintypes.UINT, ctypes.c_size_t)
+kernel32.GlobalAlloc.restype = ctypes.c_void_p
+kernel32.GlobalLock.argtypes = (ctypes.c_void_p,)
+kernel32.GlobalLock.restype = ctypes.c_void_p
+kernel32.GlobalUnlock.argtypes = (ctypes.c_void_p,)
+kernel32.GlobalFree.argtypes = (ctypes.c_void_p,)
+
+
+def clipboard_seq() -> int:
+    """Muda a cada alteracao do clipboard (barato; permite detectar sem abrir)."""
+    return user32.GetClipboardSequenceNumber()
+
+
+def _open_clipboard() -> bool:
+    # outro programa pode estar com o clipboard aberto por alguns ms
+    for _ in range(5):
+        if user32.OpenClipboard(None):
+            return True
+        time.sleep(0.02)
+    return False
+
+
+def get_clipboard_text() -> str | None:
+    """Texto do clipboard, ou None se estiver vazio, for outro formato ou ocupado."""
+    if not _open_clipboard():
+        return None
+    try:
+        handle = user32.GetClipboardData(CF_UNICODETEXT)
+        if not handle:
+            return None
+        ptr = kernel32.GlobalLock(handle)
+        if not ptr:
+            return None
+        try:
+            return ctypes.wstring_at(ptr)
+        finally:
+            kernel32.GlobalUnlock(handle)
+    finally:
+        user32.CloseClipboard()
+
+
+def set_clipboard_text(text: str) -> bool:
+    data = (text + "\0").encode("utf-16-le")
+    handle = kernel32.GlobalAlloc(GMEM_MOVEABLE, len(data))
+    if not handle:
+        return False
+    ptr = kernel32.GlobalLock(handle)
+    if not ptr:
+        kernel32.GlobalFree(handle)
+        return False
+    ctypes.memmove(ptr, data, len(data))
+    kernel32.GlobalUnlock(handle)
+    if not _open_clipboard():
+        kernel32.GlobalFree(handle)
+        return False
+    try:
+        user32.EmptyClipboard()
+        if not user32.SetClipboardData(CF_UNICODETEXT, handle):
+            kernel32.GlobalFree(handle)
+            return False
+        return True  # o Windows passa a ser o dono do handle
+    finally:
+        user32.CloseClipboard()
