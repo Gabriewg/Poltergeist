@@ -1,0 +1,77 @@
+name: "CI"
+
+# Valida PRs (inclusive os do Dependabot) e pushes na main. O release.yml so
+# roda em tags ou manualmente, entao sem este workflow uma atualizacao de
+# dependencia poderia ser mergeada sem nenhum teste.
+
+on:
+  pull_request:
+  push:
+    branches: ["main"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  server:
+    name: Servidor (Windows)
+    runs-on: windows-latest
+    steps:
+      - name: Baixar o codigo
+        uses: actions/checkout@v7
+
+      - name: Python 3.12
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: server/requirements.txt
+
+      - name: Instalar as dependencias
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r server/requirements.txt
+
+      - name: Checar a sintaxe
+        run: python -m compileall -q server
+
+      # Importa tudo que o servidor usa de fato. Pega quebra de API em
+      # atualizacoes major (mss, numpy, cryptography...) sem abrir a janela.
+      - name: Importar os modulos do servidor
+        working-directory: server
+        run: |
+          python -c "import mss, numpy, cv2, PIL, cryptography, qrcode, pystray; import security, wininput, server; print('imports ok')"
+
+  android:
+    name: APK de debug
+    runs-on: ubuntu-latest
+    steps:
+      - name: Baixar o codigo
+        uses: actions/checkout@v7
+
+      - name: JDK 17
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Garantir o SDK 36
+        shell: bash
+        run: |
+          SDKMANAGER=$(command -v sdkmanager || echo "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager")
+          yes | "$SDKMANAGER" "platforms;android-36" "build-tools;36.0.0" > /dev/null || true
+          test -d "$ANDROID_HOME/platforms/android-36"
+          test -d "$ANDROID_HOME/build-tools/36.0.0"
+
+      - name: Compilar o APK de debug
+        working-directory: android
+        shell: bash
+        run: |
+          chmod +x gradlew
+          if [ -n "$ANDROID_HOME" ]; then echo "sdk.dir=$ANDROID_HOME" > local.properties; fi
+          ./gradlew assembleDebug --no-daemon --console=plain
