@@ -487,7 +487,7 @@ same approach used by mainstream remote-access tools.
 - [ ] Clipboard sync (copy and paste between PC and phone)
 - [ ] Special-keys bar (Esc, Tab, Win, F1–F12)
 - [ ] Custom shortcuts and macros
-- [ ] Automatic reconnect in the app when the network drops
+- [x] Automatic reconnect in the app when the network drops
 - [ ] Adaptive video quality based on measured latency
 - [ ] Drop the session immediately when a device is revoked (today the open
       session continues until it ends)

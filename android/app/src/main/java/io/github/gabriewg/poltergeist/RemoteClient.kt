@@ -61,6 +61,9 @@ class RemoteClient(
         fun onError(message: String)
         fun onClosed()
 
+        /** Queda de rede (nao e' recusa do servidor): vale tentar reconectar. */
+        fun onDropped(message: String) = onError(message)
+
         /** Pareamento por QR concluido: guarde id+chave para as proximas conexoes. */
         fun onPaired(id: String, key: String, name: String) {}
 
@@ -94,6 +97,7 @@ class RemoteClient(
     private var fpsFrames = 0
     private var fpsMark = 0L
     private var latency = 0
+    @Volatile
     private var handshakeDone = false
 
     val isRunning: Boolean get() = running
@@ -270,7 +274,12 @@ class RemoteClient(
                 if (pinFailure != null) {
                     post { listener?.onFingerprintMismatch(pinFailure.expected, pinFailure.actual) }
                 } else {
-                    post { listener?.onError(describe(e, host)) }
+                    // IOException "pura" e' recusa nossa (sem PIN, TLS 1.3...): nao adianta tentar de novo.
+                    if (e.javaClass == IOException::class.java) {
+                        post { listener?.onError(describe(e, host)) }
+                    } else {
+                        post { listener?.onDropped(describe(e, host)) }
+                    }
                 }
             }
         } finally {
@@ -417,7 +426,9 @@ class RemoteClient(
     }
 
     private fun sendFrame(type: Int, payload: ByteArray) {
-        if (!running && type != TYPE_HELLO) return
+        // Antes do handshake so o HELLO pode sair: o servidor recusa outra primeira mensagem
+        // (acontece na reconexao, quando a tela ainda manda toques para o cliente novo).
+        if (type != TYPE_HELLO && (!running || !handshakeDone)) return
         val buf = ByteBuffer.allocate(5 + payload.size)
         buf.putInt(1 + payload.size)
         buf.put(type.toByte())

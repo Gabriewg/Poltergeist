@@ -3,6 +3,15 @@
 Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 O histórico detalhado de cada mudança fica no `git log`.
 
+## [Não lançado]
+
+### Adicionado
+
+- App Android: reconexão automática quando a rede cai com a sessão aberta.
+  Mantém a tela remota com o aviso "Reconectando…" e tenta até 10 vezes com
+  espera crescente (1s a 15s). Erros do servidor (PIN, bloqueio) e chave do PC
+  diferente não reconectam sozinhos.
+
 ## [2.0.2] - 2026-11-25
 
 ### Mudado

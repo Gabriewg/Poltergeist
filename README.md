@@ -708,7 +708,7 @@ remoto.
 - [ ] Sincronização da área de transferência (copiar e colar entre PC e celular)
 - [ ] Barra de teclas especiais (Esc, Tab, Win, F1–F12)
 - [ ] Atalhos personalizados e macros
-- [ ] Reconexão automática no app quando a rede cai
+- [x] Reconexão automática no app quando a rede cai
 - [ ] Qualidade de vídeo adaptativa pela latência medida
 - [ ] Derrubar a sessão na hora ao revogar um aparelho (hoje a sessão aberta
       continua até terminar)
