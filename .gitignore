@@ -47,6 +47,9 @@ Screenshot_*.png
 *.zip
 *.apk.sha256
 
+# ------------------------------------------------------------------ rascunhos locais (prévia da página, capturas)
+.tmp/
+
 # ------------------------------------------------------------------ editores / sistema
 .idea/
 .vscode/
