@@ -5,6 +5,10 @@
 Nada de segredo entra aqui: pin.txt, cert.pem, key.pem, devices.json e
 auth_state.json sao criados em %LOCALAPPDATA%\\Poltergeist na primeira execucao.
 O dxcam fica de fora (dependencia opcional): sem ele o servidor usa GDI.
+
+O PyAV/FFmpeg (video H.264) e' coletado pelo hook oficial `hook-av` do
+pyinstaller-hooks-contrib, inclusive as DLLs de site-packages/av.libs. Se o
+hook nao estiver instalado, o .exe cai automaticamente para JPEG.
 """
 
 from pathlib import Path

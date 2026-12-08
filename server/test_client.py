@@ -15,6 +15,11 @@ Opcoes:
     --device-id ID         conecta como um aparelho ja pareado
     --device-key BASE64    chave do aparelho (junto de --device-id)
     --save-device ARQUIVO  salva id+chave recebidos no pareamento (NAO comite)
+    --video jpeg|h264      formato pedido ao servidor (padrao: jpeg)
+    --fps N                fps pedido no HELLO (padrao: 30)
+    --width N              largura pedida no HELLO (padrao: 1280)
+    --bitrate N            bitrate alvo em bits/s (padrao: 6000000)
+    --save-h264 ARQUIVO    salva o stream H.264 recebido (para decodificar)
 
 O PIN nao e enviado: o cliente responde ao desafio do servidor com
 HMAC-SHA256(PBKDF2-HMAC-SHA256(pin, salt), nonce), igual ao app Android.
@@ -44,6 +49,8 @@ MSG_INFO = 0x12
 MSG_PONG = 0x14
 MSG_CHALLENGE = 0x15
 MSG_PAIR_OK = 0x16
+MSG_VIDEO_H264 = 0x17
+MSG_VIDEO_CONFIG = 0x18
 
 MAX_MESSAGE = 8 * 1024 * 1024
 
@@ -99,6 +106,11 @@ def main() -> int:
     parser.add_argument("--device-id", default="", help="id do aparelho pareado")
     parser.add_argument("--device-key", default="", help="chave do aparelho (base64)")
     parser.add_argument("--save-device", default="", help="salva a credencial do pareamento")
+    parser.add_argument("--video", choices=("jpeg", "h264"), default="jpeg")
+    parser.add_argument("--fps", type=int, default=30)
+    parser.add_argument("--width", type=int, default=1280)
+    parser.add_argument("--bitrate", type=int, default=6_000_000)
+    parser.add_argument("--save-h264", default="frame.h264")
     args = parser.parse_args()
 
     print(f"conectando em {args.host}:{args.port} ...")
@@ -161,11 +173,13 @@ def main() -> int:
 
     nonce = base64.b64decode(challenge["nonce"])
     hello = {
-        "v": 3,
+        "v": 4,
         "name": "test-client",
-        "width": 1280,
+        "width": args.width,
         "quality": 70,
-        "fps": 30,
+        "fps": args.fps,
+        "bitrate": args.bitrate,
+        "video": ["h264", "jpeg"] if args.video == "h264" else ["jpeg"],
     }
 
     if args.pair_token:
@@ -199,6 +213,10 @@ def main() -> int:
     last = b""
     started = time.perf_counter()
     recusado = False
+    csd = b""
+    h264_data = bytearray()
+    keyframes = 0
+    video_size = None
 
     while total < args.frames:
         try:
@@ -236,12 +254,41 @@ def main() -> int:
                 break
             if "warn" in info:
                 print("aviso:", info)
+        elif mtype == MSG_VIDEO_CONFIG:
+            csd = payload[4:]
+            video_size = (int.from_bytes(payload[:2], "big"), int.from_bytes(payload[2:4], "big"))
+            print(f"config H.264: {video_size[0]}x{video_size[1]} (SPS/PPS {len(csd)} bytes)")
+        elif mtype == MSG_VIDEO_H264:
+            total += 1
+            h264_data.extend(payload[5:])
+            if payload[4] & 0x01:
+                keyframes += 1
         elif mtype == MSG_VIDEO:
             total += 1
             last = payload[4:]
 
     elapsed = time.perf_counter() - started
-    if total:
+    if h264_data:
+        destino = Path(args.save_h264)
+        destino.write_bytes(csd + bytes(h264_data))
+        print(
+            f"{total} pacotes H.264 em {elapsed:.2f}s "
+            f"({total / elapsed:.1f} fps, {keyframes} keyframes, "
+            f"{len(h264_data) * 8 / max(elapsed, 1e-9) / 1e6:.2f} Mbps) -> {destino}"
+        )
+        try:
+            import av
+
+            with av.open(str(destino), format="h264") as container:
+                count = 0
+                dims = None
+                for frame in container.decode(video=0):
+                    count += 1
+                    dims = (frame.width, frame.height)
+            print(f"decodificados: {count} quadros, dimensoes {dims}")
+        except Exception as exc:  # noqa: BLE001
+            print(f"nao consegui decodificar o H.264: {exc!r}")
+    elif total:
         with open("frame.jpg", "wb") as fh:
             fh.write(last)
         print(

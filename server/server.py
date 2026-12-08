@@ -23,6 +23,12 @@ Protocolo (os dois sentidos): [4 bytes tamanho][1 byte tipo][payload]
   0x14 PONG     : JSON {"ts": ...}   (servidor -> cliente)
   0x15 CHALLENGE: JSON {"nonce","salt","iter","kdf"} enviado antes do HELLO
   0x16 PAIR_OK  : JSON {"id","key","name"} apos pareamento por QR (so uma vez)
+  0x17 VIDEO_H264: 2 bytes cursorX + 2 bytes cursorY + 1 byte flags + Annex-B
+  0x18 VIDEO_CFG : 2 bytes largura + 2 bytes altura + SPS/PPS (Annex-B)
+
+Quando o app anuncia "h264" no HELLO e ha encoder disponivel, o video sai em
+H.264 (0x17/0x18) em vez de JPEG (0x01). App antigo, servidor sem PyAV ou
+encoder indisponivel continuam no JPEG, sem mudanca de comportamento.
 
 O PIN nunca trafega: o servidor manda um nonce novo a cada conexao e o app
 responde com HMAC-SHA256(chave_derivada_do_PIN, nonce). O pin.txt guarda apenas
@@ -50,7 +56,7 @@ import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
@@ -73,6 +79,11 @@ from PIL import Image
 import security
 import wininput
 
+try:
+    import h264
+except Exception:  # pragma: no cover - sem PyAV o video segue em JPEG
+    h264 = None  # type: ignore[assignment]
+
 # ------------------------------------------------------------------ constantes
 
 MSG_VIDEO = 0x01
@@ -85,6 +96,8 @@ MSG_PING = 0x13
 MSG_PONG = 0x14
 MSG_CHALLENGE = 0x15
 MSG_PAIR_OK = 0x16
+MSG_VIDEO_H264 = 0x17
+MSG_VIDEO_CONFIG = 0x18
 
 DISCOVERY_PORT = 8766
 DISCOVERY_MAGIC = b"POLTERGEIST_DISCOVER"
@@ -111,7 +124,7 @@ FLOW_LOW_BYTES = 32 * 1024
 # fluxo so reagiria tarde demais (latencia alta mesmo "pulando frames").
 SEND_BUFFER_BYTES = 128 * 1024
 
-VERSION = "2.1.0"
+VERSION = "2.2.0"
 
 # Arquivos locais ficam ao lado do server.py (nao dependem do diretorio atual).
 # Nenhum deles vai para o Git: veja .gitignore.
@@ -223,6 +236,22 @@ def _new_mss() -> "mss.mss":
     return factory()
 
 
+@dataclass
+class VideoChunk:
+    """Resultado de um quadro H.264 pronto para o protocolo."""
+
+    packets: list[bytes]
+    csd: bytes | None
+    keyframe: bool
+    width: int
+    height: int
+    work_ms: float
+
+
+class VideoUnavailable(RuntimeError):
+    """O encoder H.264 falhou; a sessao deve voltar para JPEG."""
+
+
 class Grabber:
     """Captura + codifica a tela. Tudo roda em uma unica thread (mss/dxcam
     nao sao thread-safe) para nao misturar contextos de GPU."""
@@ -239,6 +268,12 @@ class Grabber:
         self.backend = "gdi" if self._gpu_disabled else "dxgi"
         self._cache: bytes | None = None
         self._cache_kw: tuple[int, int] = (0, 0)
+        # H.264: um encoder por Grabber, sempre usado na thread do pool.
+        # `h264_name` e' definido pelo servidor (None = so JPEG).
+        self.h264_name: str | None = None
+        self._video = None
+        self._last_arr = None
+        self._last_is_bgr = True
         # Depois de um erro do DXGI (ACCESS_LOST quando o Windows troca para a
         # area segura) tentamos recriar o duplicador em vez de desligar a GPU
         # para sempre. Enquanto isso o GDI mantem o video vivo.
@@ -283,6 +318,12 @@ class Grabber:
         self._pool.shutdown(wait=False)
 
     def _release(self) -> None:
+        if self._video is not None:
+            try:
+                self._video.close()
+            except Exception:
+                pass
+            self._video = None
         self._drop_camera()
         if self._mss is not None:
             try:
@@ -387,10 +428,36 @@ class Grabber:
         loop = asyncio.get_running_loop()
         return await loop.run_in_executor(self._pool, self._capture, width, quality)
 
+    async def capture_h264(
+        self, width: int, fps: int, bitrate: int, force_key: bool = False
+    ) -> VideoChunk:
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(
+            self._pool, self._capture_h264, width, fps, bitrate, force_key
+        )
+
+    def invalidate_video(self) -> None:
+        """Forca a proxima captura H.264 a reabrir o encoder (troca de codec)."""
+
+        def _drop() -> None:
+            if self._video is not None:
+                self._video.close()
+                self._video = None
+
+        try:
+            self._pool.submit(_drop).result(5)
+        except Exception:  # noqa: BLE001
+            pass
+
     # -- trabalho pesado
 
-    def _capture(self, width: int, quality: int) -> tuple[bytes | None, bool]:
-        t0 = time.perf_counter()
+    def _acquire(self) -> tuple[np.ndarray | None, bool, bool]:
+        """Captura um quadro.
+
+        Devolve (arr, is_bgr, mudou). `arr=None, mudou=False` significa que a
+        tela esta parada no DXGI (nenhum quadro novo) e o ultimo conteudo deve
+        ser reaproveitado.
+        """
         self._last_capture_at = time.monotonic()
         monitors = self._ordered_monitors()
         index = self.monitor_index if 0 < self.monitor_index < len(monitors) else 1
@@ -399,6 +466,7 @@ class Grabber:
 
         arr = None
         is_bgr = False
+        usou_dxgi = False
         now = time.monotonic()
 
         if not self._gpu_disabled and now >= self._gpu_retry_at:
@@ -425,10 +493,12 @@ class Grabber:
                         log("captura DXGI recuperada")
                         self._gpu_error_logged = False
                     is_bgr = True
-                    if arr is None:
-                        # nada mudou na tela: reaproveita o ultimo JPEG
-                        if self._cache is not None and self._cache_kw == (width, quality):
-                            return self._cache, False
+                    usou_dxgi = True
+
+        # DXGI sem quadro novo = tela parada. So cai para GDI na primeira
+        # captura, para garantir uma imagem inicial.
+        if usou_dxgi and arr is None and self._last_arr is not None:
+            return None, True, False
 
         if arr is None:
             try:
@@ -439,7 +509,7 @@ class Grabber:
                 if not self._gdi_error_logged:
                     log(f"captura GDI falhou ({exc!r}); mantendo a conexao")
                     self._gdi_error_logged = True
-                return None, False
+                return None, False, False
             if self._gdi_error_logged:
                 log("captura GDI recuperada")
                 self._gdi_error_logged = False
@@ -451,11 +521,82 @@ class Grabber:
         else:
             self._black_since = 0.0
 
+        # Guarda a ultima imagem: em H.264 ela e' reenviada quando o app pede
+        # um keyframe com a tela parada (senao o IDR ficaria preso na fila).
+        self._last_arr = arr
+        self._last_is_bgr = is_bgr
+        return arr, is_bgr, True
+
+    def _capture(self, width: int, quality: int) -> tuple[bytes | None, bool]:
+        t0 = time.perf_counter()
+        arr, is_bgr, mudou = self._acquire()
+        if not mudou:
+            # tela parada: reaproveita o JPEG se a configuracao e' a mesma
+            if self._cache is not None and self._cache_kw == (width, quality):
+                return self._cache, False
+            if self._last_arr is None:
+                return None, False
+            arr, is_bgr = self._last_arr, self._last_is_bgr
+        if arr is None:
+            return None, False
+
         jpeg = self._encode(arr, is_bgr, width, quality)
         self._cache = jpeg
         self._cache_kw = (width, quality)
         self.last_grab_ms = (time.perf_counter() - t0) * 1000.0
         return jpeg, True
+
+    def _capture_h264(
+        self, width: int, fps: int, bitrate: int, force_key: bool
+    ) -> VideoChunk:
+        t0 = time.perf_counter()
+        arr, is_bgr, mudou = self._acquire()
+
+        if not mudou:
+            if force_key and self._last_arr is not None:
+                # mesmos pixels, mas precisamos empurrar o IDR para fora da
+                # fila assincrona do QSV.
+                arr, is_bgr = self._last_arr, self._last_is_bgr
+            else:
+                return VideoChunk([], None, False, 0, 0, (time.perf_counter() - t0) * 1000.0)
+
+        if arr is None:
+            return VideoChunk([], None, False, 0, 0, (time.perf_counter() - t0) * 1000.0)
+        if self.h264_name is None or h264 is None:
+            raise VideoUnavailable("encoder H.264 indisponivel")
+
+        if self._video is None:
+            self._video = h264.H264Stream(self.h264_name)
+
+        src_h, src_w = arr.shape[:2]
+        out_w = width if 0 < width < src_w else src_w
+        out_w -= out_w % 2
+        out_h = int(round(src_h * out_w / max(1, src_w)))
+        out_h -= out_h % 2
+        if out_w < 16 or out_h < 16:
+            raise VideoUnavailable(f"resolucao H.264 invalida ({out_w}x{out_h})")
+
+        try:
+            reconfigurou = self._video.configure(out_w, out_h, fps, bitrate)
+            if reconfigurou:
+                self.reset_cache()
+            packets = self._video.encode(arr, is_bgr, force_key=force_key)
+            if force_key:
+                # QSV com async_depth=2 devolve o IDR alguns quadros depois:
+                # repete o mesmo quadro ate' o keyframe sair (no maximo 3).
+                for _ in range(3):
+                    if any(h264.is_keyframe(p) for p in packets):
+                        break
+                    packets += self._video.encode(arr, is_bgr, force_key=True)
+        except Exception as exc:  # noqa: BLE001
+            raise VideoUnavailable(f"falha ao codificar H.264: {exc!r}") from exc
+
+        csd = self._video.take_csd()
+        key = any(h264.is_keyframe(p) for p in packets)
+        self.last_grab_ms = (time.perf_counter() - t0) * 1000.0
+        return VideoChunk(
+            packets, csd, key, out_w, out_h, self.last_grab_ms
+        )
 
     @staticmethod
     def _is_black(arr: np.ndarray) -> bool:
@@ -608,6 +749,11 @@ class Session:
     quality: int = 70
     fps: int = 30
     monitor: int = 1
+    video: str = "jpeg"          # "h264" ou "jpeg"
+    bitrate: int = 4_000_000
+    auto_level: int = 0          # 0 = original; 1 = 720p60; 2 = 720p30
+    monitors: list[dict] = field(default_factory=list)
+    key_request: bool = False    # app pediu IDR (perda/reconexao do decoder)
 
 
 def _clamp_int(value: object, default: int, low: int, high: int) -> int:
@@ -617,6 +763,31 @@ def _clamp_int(value: object, default: int, low: int, high: int) -> int:
     except (TypeError, ValueError):
         return default
     return max(low, min(high, number))
+
+
+def _offers_h264(hello: dict) -> bool:
+    """O app anunciou suporte a H.264? (apps antigos nao mandam `video`)."""
+    offered = hello.get("video")
+    if not isinstance(offered, list):
+        return False
+    return any(str(item).strip().lower() == "h264" for item in offered)
+
+
+def default_bitrate(width: int, fps: int) -> int:
+    """Bitrate inicial quando o app nao manda um (tabela do spike)."""
+    if fps >= 60:
+        if width <= 1280:
+            return 6_000_000
+        if width <= 1600:
+            return 10_000_000
+        return 12_000_000
+    if width <= 1024:
+        return 2_500_000
+    if width <= 1280:
+        return 4_000_000
+    if width <= 1600:
+        return 6_000_000
+    return 8_000_000
 
 
 class Server:
@@ -639,6 +810,16 @@ class Server:
         self.tls_enabled = tls_enabled
         self.grabber = Grabber(use_gpu=not args.no_gpu)
         self.grabber.monitor_index = args.monitor
+        # Encoder H.264: detectado uma vez, usado por todas as sessoes. Sem
+        # PyAV/encoder (ou com --video jpeg) o video continua em JPEG.
+        self.encoder: str | None = None
+        if h264 is not None and getattr(args, "video", "auto") != "jpeg":
+            try:
+                self.encoder = h264.detect(getattr(args, "encoder", "auto"))
+            except Exception as exc:  # noqa: BLE001
+                log(f"aviso: deteccao do H.264 falhou ({exc!r})")
+                self.encoder = None
+        self.grabber.h264_name = self.encoder
         self.mouse = wininput.Mouse()
         self.keyboard = wininput.Keyboard()
 
@@ -858,7 +1039,98 @@ class Server:
 
     # -------------------------------------------------------------- video
 
+    @staticmethod
+    def _even(value: int) -> int:
+        return value - (value % 2)
+
+    @classmethod
+    def _target_size(cls, session: Session, mon: dict) -> tuple[int, int]:
+        """Resolucao codificada: largura pedida, altura pela proporcao da tela."""
+        src_w = max(1, int(mon["width"]))
+        src_h = max(1, int(mon["height"]))
+        out_w = session.width if 0 < session.width < src_w else src_w
+        out_w = max(16, cls._even(out_w))
+        out_h = max(16, cls._even(int(round(src_h * out_w / src_w))))
+        return out_w, out_h
+
+    def _screen_payload(
+        self, session: Session, monitors: list[dict], *, auto: bool = False
+    ) -> dict:
+        index = session.monitor if 0 < session.monitor < len(monitors) else 1
+        index = max(0, min(index, len(monitors) - 1))
+        mon = monitors[index]
+        view_w, view_h = self._target_size(session, mon)
+        payload = {
+            "name": socket.gethostname(),
+            "version": VERSION,
+            "w": mon["width"],
+            "h": mon["height"],
+            "monitor": index,
+            "monitors": max(0, len(monitors) - 1),
+            "tls": self.tls_enabled,
+            "codec": session.video,
+            "encoder": self.encoder or "",
+            "fps": session.fps,
+            "bitrate": session.bitrate,
+            "vw": view_w,
+            "vh": view_h,
+        }
+        if auto:
+            payload["auto"] = True
+        return payload
+
+    @staticmethod
+    def _cursor_norm(bbox: tuple[int, int, int, int]) -> tuple[int, int]:
+        bx, by, bw, bh = bbox
+        cx, cy = wininput.cursor_pos()
+        nx = int(max(0, min(65535, (cx - bx) / max(1, bw) * 65535)))
+        ny = int(max(0, min(65535, (cy - by) / max(1, bh) * 65535)))
+        return nx, ny
+
+    async def _send_warning(
+        self, conn: Conn, seq: int, sent: bool
+    ) -> tuple[int, bool]:
+        """Aviso de tela protegida/janela elevada, so quando o estado muda."""
+        if self._warning_seq == seq:
+            return seq, sent
+        seq = self._warning_seq
+        warn = self._warning
+        drain = conn.backlog() < FLOW_LOW_BYTES
+        if warn is not None:
+            await conn.send_json(MSG_INFO, {"warn": warn, "on": True}, drain=drain)
+            return seq, True
+        if sent:
+            await conn.send_json(MSG_INFO, {"warn": "", "on": False}, drain=drain)
+        return seq, False
+
     async def stream(self, conn: Conn, session: Session) -> None:
+        """Escolhe H.264 ou JPEG e mantem o video ate' a conexao cair.
+
+        Se o encoder H.264 falhar no meio da sessao (driver/GPU), a sessao cai
+        automaticamente para JPEG e o app e' avisado por SCREEN.
+        """
+        while True:
+            if session.video == "h264" and self.encoder is not None:
+                try:
+                    await self._stream_h264(conn, session)
+                except VideoUnavailable as exc:
+                    log(f"video H.264 falhou ({exc}); continuando em JPEG")
+                    session.video = "jpeg"
+                    self.grabber.invalidate_video()
+                    try:
+                        await conn.send_json(
+                            MSG_SCREEN,
+                            self._screen_payload(session, session.monitors),
+                            drain=False,
+                        )
+                    except (ConnectionError, OSError):
+                        return
+                    continue
+                # Saiu do loop H.264: o app pediu JPEG (`{"t":"r","video":"jpeg"}`).
+                continue
+            await self._stream_jpeg(conn, session)
+
+    async def _stream_jpeg(self, conn: Conn, session: Session) -> None:
         interval = 1.0 / max(1, session.fps)
         last_sent = 0.0
         last_cursor: tuple[int, int] | None = None
@@ -869,27 +1141,15 @@ class Server:
         warning_sent = False
 
         while True:
+            if session.video == "h264" and self.encoder is not None:
+                # O app pediu H.264: volta para o dispatcher de codec.
+                return
             t0 = time.perf_counter()
 
-            # Aviso de tela protegida/janela elevada: so quando o estado muda.
-            # Vai antes do controle de fluxo para nao ficar preso atras do video.
-            if self._warning_seq != warning_seq:
-                warning_seq = self._warning_seq
-                warn = self._warning
-                if warn is not None:
-                    await conn.send_json(
-                        MSG_INFO,
-                        {"warn": warn, "on": True},
-                        drain=conn.backlog() < FLOW_LOW_BYTES,
-                    )
-                    warning_sent = True
-                elif warning_sent:
-                    await conn.send_json(
-                        MSG_INFO,
-                        {"warn": "", "on": False},
-                        drain=conn.backlog() < FLOW_LOW_BYTES,
-                    )
-                    warning_sent = False
+            # Aviso antes do controle de fluxo: nao pode ficar preso no video.
+            warning_seq, warning_sent = await self._send_warning(
+                conn, warning_seq, warning_sent
+            )
 
             # Cliente lento: pular o frame e' melhor que enfileira-lo. Capturar e
             # codificar adiantaria um quadro que so chegaria ainda mais atrasado.
@@ -905,11 +1165,7 @@ class Server:
 
             jpeg, changed = await self.grabber.capture(session.width, session.quality)
             now = time.perf_counter()
-
-            bx, by, bw, bh = self.grabber.bbox
-            cx, cy = wininput.cursor_pos()
-            nx = int(max(0, min(65535, (cx - bx) / max(1, bw) * 65535)))
-            ny = int(max(0, min(65535, (cy - by) / max(1, bh) * 65535)))
+            nx, ny = self._cursor_norm(self.grabber.bbox)
 
             # Buffer baixo: esperar o drain (detecta quedas de conexao e limita a
             # memoria). Buffer alto: so escrever, sem segurar o loop.
@@ -938,6 +1194,159 @@ class Server:
 
             wait = interval - (time.perf_counter() - t0)
             await asyncio.sleep(wait if wait > 0 else 0.01)
+
+    async def _stream_h264(self, conn: Conn, session: Session) -> None:
+        """Video H.264 com pacing absoluto e sem descartar pacotes codificados."""
+        interval = 1.0 / max(1, session.fps)
+        deadline = time.perf_counter()
+        last_cursor: tuple[int, int] | None = None
+        frames = 0
+        mark = time.perf_counter()
+        congested = False
+        warning_seq = -1
+        warning_sent = False
+        force_key = True
+
+        # Experimento 1080p60: se o trabalho nao caber no intervalo, cai para
+        # 720p60 e depois para 720p30. Duas janelas de 2 s evitam reacao a um
+        # pico isolado. Nao conta frames pulados por rede (isso nao e' encoder).
+        janela = time.perf_counter()
+        janela_frames = 0
+        janela_work = 0.0
+        strikes = 0
+
+        log(
+            f"video H.264: {self.encoder} | {session.width}px "
+            f"{session.fps}fps {session.bitrate // 1000} kbps"
+        )
+
+        while True:
+            if session.video != "h264":
+                # O app pediu JPEG: sai para o dispatcher trocar de codec.
+                return
+            agora = time.perf_counter()
+            if agora - deadline > interval * 4:
+                # pausa longa (suspensao/congestao): reancora sem rajada
+                deadline = agora
+
+            warning_seq, warning_sent = await self._send_warning(
+                conn, warning_seq, warning_sent
+            )
+
+            if session.key_request:
+                session.key_request = False
+                force_key = True
+
+            if conn.backlog() > FLOW_HIGH_BYTES:
+                if not congested:
+                    congested = True
+                    log(
+                        f"rede lenta ({conn.backlog() // 1024} KB na fila); "
+                        "pulando captura H.264"
+                    )
+                # Pular antes de codificar e' seguro: o encoder continua a
+                # referencia no ultimo quadro que recebeu. So nao se descarta
+                # pacote ja codificado.
+                force_key = True
+                deadline += interval
+                await self._sleep_until(deadline)
+                continue
+            if congested:
+                congested = False
+                log("rede recuperada")
+
+            chunk = await self.grabber.capture_h264(
+                session.width, session.fps, session.bitrate, force_key
+            )
+            force_key = False
+
+            if chunk.csd is not None and h264 is not None:
+                await conn.send(
+                    MSG_VIDEO_CONFIG,
+                    h264.csd_for(chunk.width, chunk.height, chunk.csd),
+                    drain=False,
+                )
+
+            nx, ny = self._cursor_norm(self.grabber.bbox)
+            drain = conn.backlog() < FLOW_LOW_BYTES
+            if last_cursor != (nx, ny):
+                await conn.send(MSG_CURSOR, struct.pack(">HH", nx, ny), drain=drain)
+                last_cursor = (nx, ny)
+
+            if chunk.packets:
+                header = struct.pack(">HHB", nx, ny, 1 if chunk.keyframe else 0)
+                for pacote in chunk.packets:
+                    await conn.send(MSG_VIDEO_H264, header + pacote, drain=False)
+                frames += len(chunk.packets)
+
+                janela_frames += 1
+                janela_work += chunk.work_ms
+
+                if frames >= 120:
+                    elapsed = time.perf_counter() - mark
+                    kb = sum(len(p) for p in chunk.packets) / 1024
+                    log(
+                        f"video H.264: {frames / max(elapsed, 0.001):4.1f} fps "
+                        f"| {chunk.width}x{chunk.height} "
+                        f"| {self.grabber.backend} "
+                        f"| {chunk.work_ms:4.1f} ms | {kb:5.1f} KB/bloco"
+                    )
+                    frames = 0
+                    mark = time.perf_counter()
+
+            # ---- adaptacao automatica (so em 60 fps acima de 720p)
+            agora = time.perf_counter()
+            if agora - janela >= 2.0:
+                if janela_frames > 0:
+                    media = janela_work / janela_frames
+                    # margem de 10%: 1080p60 nesta classe de maquina fica em
+                    # 9-17 ms sem escala e estoura com frequencia.
+                    ruim = media > interval * 1000.0 * 0.90
+                    if ruim:
+                        strikes += 1
+                    else:
+                        strikes = 0
+                pode_cair = session.fps >= 60 and (
+                    session.width > 1280 or session.auto_level == 1
+                ) and session.auto_level < 2
+                if strikes >= 2 and pode_cair:
+                    if session.auto_level == 0:
+                        session.width = 1280
+                        session.bitrate = 6_000_000
+                        session.auto_level = 1
+                        destino = "720p60"
+                    else:
+                        session.fps = 30
+                        session.bitrate = 4_000_000
+                        session.auto_level = 2
+                        destino = "720p30"
+                    interval = 1.0 / max(1, session.fps)
+                    strikes = 0
+                    force_key = True
+                    log(f"video: nao acompanhou 60 fps; caindo para {destino}")
+                    self._send_screen(conn, session, auto=True)
+                janela = agora
+                janela_frames = 0
+                janela_work = 0.0
+
+            deadline += interval
+            await self._sleep_until(deadline)
+
+    def _send_screen(self, conn: Conn, session: Session, *, auto: bool = False) -> None:
+        """Agenda o SCREEN (a conexao ja existe); nao segura o loop de video."""
+        if not session.monitors:
+            return
+        try:
+            payload = self._screen_payload(session, session.monitors, auto=auto)
+        except Exception:  # noqa: BLE001
+            return
+        asyncio.create_task(conn.send_json(MSG_SCREEN, payload, drain=False))
+
+    @staticmethod
+    async def _sleep_until(deadline: float) -> None:
+        delay = deadline - time.perf_counter()
+        if delay > 0:
+            await asyncio.sleep(delay)
 
     # -------------------------------------------------------------- entrada
 
@@ -980,14 +1389,39 @@ class Server:
             self.keyboard.type_text(str(msg.get("text", "")))
         elif kind == "ping":  # latencia (o app manda junto dos eventos)
             await conn.send(MSG_PONG, json.dumps({"ts": msg.get("ts", 0)}).encode())
-        elif kind == "r":  # reconfigurar qualidade/tamanho/fps
+        elif kind == "r":  # reconfigurar qualidade/tamanho/fps/bitrate/codec
             if "width" in msg:
                 session.width = max(320, min(2560, int(msg["width"])))
             if "quality" in msg:
                 session.quality = max(20, min(95, int(msg["quality"])))
             if "fps" in msg:
                 session.fps = max(5, min(60, int(msg["fps"])))
-            log(f"qualidade ajustada: {session.width}px q{session.quality} {session.fps}fps")
+            if "bitrate" in msg:
+                session.bitrate = max(500_000, min(20_000_000, int(msg["bitrate"])))
+            novo_video = None
+            if "video" in msg:
+                escolha = str(msg["video"]).strip().lower()
+                if escolha not in ("h264", "jpeg"):
+                    escolha = ""
+                if escolha == "h264" and self.encoder is None:
+                    escolha = "jpeg"
+                if escolha and escolha != session.video:
+                    session.video = escolha
+                    novo_video = escolha
+            # Troca de preset pelo usuario: volta ao topo da adaptacao.
+            session.auto_level = 0
+            log(
+                f"qualidade ajustada: {session.width}px q{session.quality} "
+                f"{session.fps}fps {session.bitrate // 1000} kbps "
+                f"({session.video})"
+            )
+            if novo_video is not None:
+                # Recria o encoder na proxima captura (troca de resolucao/codec).
+                self.grabber.invalidate_video()
+                log(f"codec alterado para {novo_video}")
+            self._send_screen(conn, session)
+        elif kind == "key":  # pede um keyframe (IDR) ao encoder H.264
+            session.key_request = True
         elif kind == "mon":  # trocar de monitor
             index = int(msg.get("i", 1))
             monitors = self.grabber.monitors()
@@ -995,16 +1429,11 @@ class Server:
                 self.grabber.monitor_index = index
                 self.grabber.reset_cache()
                 session.monitor = index
+                session.monitors = monitors
                 mon = monitors[index]
                 self.mouse.set_bbox((mon["left"], mon["top"], mon["width"], mon["height"]))
                 await conn.send_json(
-                    MSG_SCREEN,
-                    {
-                        "w": mon["width"],
-                        "h": mon["height"],
-                        "monitor": index,
-                        "monitors": len(monitors) - 1,
-                    },
+                    MSG_SCREEN, self._screen_payload(session, monitors)
                 )
                 log(f"monitor alterado para {index}")
 
@@ -1094,6 +1523,12 @@ class Server:
                 raw_socket.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, SEND_BUFFER_BYTES)
             except OSError:
                 pass
+            try:
+                # H.264: cada access unit e' pequena; sem Nagle o cursor e os
+                # primeiros quadros saem na hora.
+                raw_socket.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            except OSError:
+                pass
 
         log(f"conexao de {ip}")
 
@@ -1147,8 +1582,23 @@ class Server:
                 fps=_clamp_int(hello.get("fps"), self.args.fps, 5, 60),
                 monitor=_clamp_int(hello.get("monitor"), self.args.monitor, 1, 16),
             )
+            session.bitrate = _clamp_int(
+                hello.get("bitrate"),
+                default_bitrate(session.width, session.fps),
+                500_000,
+                20_000_000,
+            )
+            # H.264 so quando o app anuncia suporte E existe encoder. Qualquer
+            # outro caso (app antigo, PyAV ausente, --video jpeg) fica em JPEG.
+            pref = getattr(self.args, "video", "auto")
+            if pref != "jpeg" and self.encoder is not None and _offers_h264(hello):
+                session.video = "h264"
+            else:
+                session.video = "jpeg"
+
             session_key = self._session_started(session.name, ip)
             monitors = self.grabber.monitors()
+            session.monitors = monitors
             ultimo = len(monitors) - 1
             if ultimo >= 1:
                 session.monitor = min(max(1, session.monitor), ultimo)
@@ -1161,21 +1611,17 @@ class Server:
             self.mouse.set_bbox((mon["left"], mon["top"], mon["width"], mon["height"]))
 
             await conn.send_json(
-                MSG_SCREEN,
-                {
-                    "name": socket.gethostname(),
-                    "version": VERSION,
-                    "w": mon["width"],
-                    "h": mon["height"],
-                    "monitor": session.monitor,
-                    "monitors": max(0, ultimo),
-                    "tls": self.tls_enabled,
-                },
+                MSG_SCREEN, self._screen_payload(session, monitors)
             )
             log(
                 f"app conectado: {session.name} ({ip}) | {session.width}px "
-                f"q{session.quality} {session.fps}fps"
+                f"q{session.quality} {session.fps}fps | video {session.video}"
             )
+            if session.video == "h264":
+                log(
+                    f"video H.264 ativo ({self.encoder}) a "
+                    f"{session.bitrate // 1000} kbps"
+                )
 
             stream_task = asyncio.create_task(self.stream(conn, session))
             await self.input_loop(conn, session)
@@ -1396,6 +1842,17 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--width", type=int, default=1600, help="largura inicial do video")
     parser.add_argument("--quality", type=int, default=70, help="qualidade JPEG inicial")
     parser.add_argument("--fps", type=int, default=30, help="fps inicial")
+    parser.add_argument(
+        "--video",
+        choices=("auto", "h264", "jpeg"),
+        default="auto",
+        help="video: h264 quando o app suportar, jpeg forcado, ou auto (padrao)",
+    )
+    parser.add_argument(
+        "--encoder",
+        default="auto",
+        help="encoder H.264: auto, h264_qsv, h264_nvenc, h264_amf ou libx264",
+    )
     parser.add_argument("--no-gpu", action="store_true", help="forcar captura GDI (mss)")
     parser.add_argument(
         "--set-pin",
@@ -1573,6 +2030,10 @@ def main() -> None:
             devices=devices,
             fingerprint=fingerprint,
         )
+        if server.encoder is not None:
+            log(f"video H.264 disponivel ({server.encoder}); padrao do app: 30 fps")
+        else:
+            log("video: JPEG (encoder H.264 indisponivel ou desativado)")
         asyncio.run(server.run(ssl_ctx))
     except KeyboardInterrupt:
         print()
