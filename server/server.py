@@ -1159,6 +1159,9 @@ class Server:
                 # O app pediu H.264: volta para o dispatcher de codec.
                 return
             t0 = time.perf_counter()
+            # O preset pode mudar em tempo real (`{"t":"r","fps":...}`): reler
+            # aqui evita continuar no ritmo antigo ate' a conexao cair.
+            interval = 1.0 / max(1, session.fps)
 
             # Aviso antes do controle de fluxo: nao pode ficar preso no video.
             warning_seq, warning_sent = await self._send_warning(
@@ -1239,6 +1242,9 @@ class Server:
                 # O app pediu JPEG: sai para o dispatcher trocar de codec.
                 return
             agora = time.perf_counter()
+            # Relê o preset a cada quadro: trocar de 60 para 30 fps nao pode
+            # continuar enviando no ritmo antigo.
+            interval = 1.0 / max(1, session.fps)
             if agora - deadline > interval * 4:
                 # pausa longa (suspensao/congestao): reancora sem rajada
                 deadline = agora
