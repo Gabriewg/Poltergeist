@@ -50,6 +50,12 @@ Screenshot_*.png
 # ------------------------------------------------------------------ rascunhos locais (prévia da página, capturas)
 .tmp/
 
+# ------------------------------------------------------------------ spike H.264 (benchmarks)
+# Só os scripts e o relatório entram no Git; bitstreams e resultados ficam locais.
+spike/*.json
+spike/*.h264
+spike/__pycache__/
+
 # ------------------------------------------------------------------ editores / sistema
 .idea/
 .vscode/
