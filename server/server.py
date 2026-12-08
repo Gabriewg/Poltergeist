@@ -111,6 +111,14 @@ MAX_APP_MESSAGE = 64 * 1024
 HELLO_TIMEOUT = 5.0
 KEEPALIVE = 1.0  # reenvia o ultimo quadro parado a cada 1s (seguranca)
 
+# Tela parada: o Desktop Duplication pode ficar "preso" e nao avisar quando o
+# PC muda (o app continua mostrando a tela antiga ate' algo mexer no cursor).
+# Enquanto o DXGI nao entrega quadro, o GDI confere a tela de tempos em tempos:
+# se mudou, o quadro vem por ele; se nao mudou, o stream segue parado.
+IDLE_PROBE_INTERVAL = 0.18  # s entre conferidas do GDI com a tela parada
+IDLE_HEARTBEAT = 0.5  # s: reenvia um quadro parado so' para o app nao zerar o fps
+DXGI_STALE_RECREATE = 3.0  # s: recria o duplicador parado (uma vez por episodio)
+
 # Controle de fluxo. Se o cliente nao acompanha (4G, Wi-Fi ruim), o buffer de
 # escrita do socket cresce e cada frame novo entra atras de varios antigos: a
 # imagem chega cada vez mais atrasada. Acima de FLOW_HIGH_BYTES pulamos frames
@@ -124,7 +132,7 @@ FLOW_LOW_BYTES = 32 * 1024
 # fluxo so reagiria tarde demais (latencia alta mesmo "pulando frames").
 SEND_BUFFER_BYTES = 128 * 1024
 
-VERSION = "2.2.1"
+VERSION = "2.2.2"
 
 # Arquivos locais ficam ao lado do server.py (nao dependem do diretorio atual).
 # Nenhum deles vai para o Git: veja .gitignore.
@@ -283,6 +291,20 @@ class Grabber:
         self._dxgi_create_logged = False
         self._black_since = 0.0
         self._last_capture_at = 0.0
+        # Tela parada: ver IDLE_PROBE_INTERVAL. `_dxgi_stale` = o duplicador
+        # deixou de entregar quadros mesmo com a tela mudando; o GDI assume.
+        self._idle_probe_at = 0.0
+        self._last_frame_at = 0.0
+        self._dxgi_stale = False
+        self._stale_since = 0.0
+        self._stale_mismatches = 0
+        self._stale_recreated = False
+        # Referencia do ultimo quadro que o GDI viu: a comparacao e' GDI x GDI.
+        # Comparar GDI com DXGI nao serve (cor/espaco de cor diferem neste PC).
+        self._gdi_ref: np.ndarray | None = None
+        # Janela curta depois de um toque/tecla: o GDI confere todo quadro
+        # (o duplicador pode demorar a entregar a mudanca que o clique causou).
+        self._boost_until = 0.0
         # monitor mss (1..N) -> output DXGI (0..N-1). O dxcam numera os outputs
         # pela ordem do DXGI, que NAO bate com a do mss (que segue
         # EnumDisplayMonitors). Sem esse mapa o video vinha de um monitor e os
@@ -463,12 +485,13 @@ class Grabber:
 
     # -- trabalho pesado
 
-    def _acquire(self) -> tuple[np.ndarray | None, bool, bool]:
+    def _acquire(self, heartbeat: bool = False) -> tuple[np.ndarray | None, bool, bool]:
         """Captura um quadro.
 
         Devolve (arr, is_bgr, mudou). `arr=None, mudou=False` significa que a
         tela esta parada no DXGI (nenhum quadro novo) e o ultimo conteudo deve
-        ser reaproveitado.
+        ser reaproveitado. `heartbeat` (so' H.264) reenvia a tela parada de
+        tempos em tempos para o app nao exibir "0 fps".
         """
         self._last_capture_at = time.monotonic()
         monitors = self._monitors_cached()
@@ -480,6 +503,18 @@ class Grabber:
         is_bgr = False
         usou_dxgi = False
         now = time.monotonic()
+
+        # Duplicador preso: uma tentativa de recriar por episodio. Se nao
+        # adiantar, o GDI segura o video (30 fps) sem ficar recriando a toa.
+        if (
+            self._dxgi_stale
+            and not self._stale_recreated
+            and now - self._stale_since >= DXGI_STALE_RECREATE
+        ):
+            self._stale_recreated = True
+            self._drop_camera()
+            self._gpu_retry_at = 0.0
+            log("duplicador DXGI recriado para tentar voltar a GPU")
 
         if not self._gpu_disabled and now >= self._gpu_retry_at:
             cam = self._camera(index)
@@ -506,11 +541,30 @@ class Grabber:
                         self._gpu_error_logged = False
                     is_bgr = True
                     usou_dxgi = True
+                    if arr is not None and self._dxgi_stale:
+                        # O duplicador voltou a entregar quadros: o GDI pode
+                        # sair de cena e o video volta ao ritmo normal.
+                        self._dxgi_stale = False
+                        self._stale_recreated = False
+                        log("captura DXGI recuperada")
+                    if arr is not None:
+                        # O DXGI esta' entregando: nao ha' episodio de travamento.
+                        self._stale_mismatches = 0
 
         # DXGI sem quadro novo = tela parada. So cai para GDI na primeira
         # captura, para garantir uma imagem inicial.
         if usou_dxgi and arr is None and self._last_arr is not None:
-            return None, True, False
+            if self._dxgi_stale:
+                # Duplicador preso: quem segura o video e' o GDI.
+                arr, is_bgr = self._gdi_frame(mon)
+                if arr is None:
+                    return None, True, False
+                usou_dxgi = False
+            else:
+                arr, is_bgr = self._idle_frame(mon, now, heartbeat)
+                if arr is None:
+                    return None, True, False
+                usou_dxgi = False
 
         if arr is None:
             try:
@@ -537,7 +591,95 @@ class Grabber:
         # um keyframe com a tela parada (senao o IDR ficaria preso na fila).
         self._last_arr = arr
         self._last_is_bgr = is_bgr
+        self._last_frame_at = time.monotonic()
         return arr, is_bgr, True
+
+    @staticmethod
+    def _same_frame(ref: np.ndarray, arr: np.ndarray) -> bool:
+        """Igualdade exata (BGR) entre dois quadros do GDI."""
+        if ref.shape != arr.shape:
+            return False
+        return np.array_equal(ref, arr)
+
+    def _gdi_frame(self, mon: dict) -> tuple[np.ndarray | None, bool]:
+        """Captura pelo GDI (mss), registrando falha/recuperacao uma vez."""
+        try:
+            arr = np.asarray(self._open_mss().grab(mon))
+        except Exception as exc:  # noqa: BLE001
+            if not self._gdi_error_logged:
+                log(f"captura GDI falhou ({exc!r}); mantendo a conexao")
+                self._gdi_error_logged = True
+            return None, False
+        if self._gdi_error_logged:
+            log("captura GDI recuperada")
+            self._gdi_error_logged = False
+        return arr, False
+
+    def bump(self, seconds: float = 0.6) -> None:
+        """Marca entrada recente: o GDI confere a tela em todo quadro por um tempo.
+
+        Um clique/toque no app muda a tela do PC. O Desktop Duplication nem
+        sempre entrega esse quadro na hora, entao nessa janela o GDI assume a
+        conferencia e o app ve a mudanca no quadro seguinte.
+        """
+        self._boost_until = time.monotonic() + seconds
+        self._idle_probe_at = 0.0
+
+    def _idle_frame(
+        self, mon: dict, now: float, heartbeat: bool
+    ) -> tuple[np.ndarray | None, bool]:
+        """Tela parada no DXGI: confere pelo GDI se a tela mudou de verdade.
+
+        O Desktop Duplication pode parar de entregar quadros sem erro nenhum;
+        nesse caso o app continuaria vendo a tela antiga ate' o cursor mexer.
+        Uma olhada no GDI a cada IDLE_PROBE_INTERVAL resolve isso, e depois de
+        um toque/clique a conferencia acontece em todo quadro. Se a tela mudou
+        e o DXGI continua calado, o GDI entrega o quadro na hora; na segunda
+        vez seguida o duplicador e' considerado preso e o GDI assume o video.
+
+        A comparacao e' GDI x GDI: neste PC a cor do GDI difere da do DXGI, mas
+        duas capturas do GDI da mesma tela parada sao identicas.
+        """
+        boosted = now < self._boost_until
+        if not boosted and now < self._idle_probe_at:
+            return None, False
+        self._idle_probe_at = now + IDLE_PROBE_INTERVAL
+
+        arr, is_bgr = self._gdi_frame(mon)
+        if arr is None:
+            return None, False
+        candidato = arr[:, :, :3]
+
+        ref = self._gdi_ref
+        if ref is None or self._same_frame(ref, candidato):
+            if ref is None:
+                # Primeira conferida: so' guarda a referencia (a tela ja' esta'
+                # no app pelo ultimo quadro do DXGI; nao vale a pena reenviar
+                # com a cor do GDI, que difere da do DXGI).
+                self._gdi_ref = candidato.copy()
+            self._stale_mismatches = 0
+            if heartbeat and now - self._last_frame_at >= IDLE_HEARTBEAT:
+                # Tela parada: reenvia o ultimo quadro (o mesmo que ja' esta' na
+                # tela) so' para manter o decoder ativo e o app nao mostrar
+                # "0 fps"; assim a cor nao muda entre GDI e DXGI.
+                if self._last_arr is not None:
+                    return self._last_arr, self._last_is_bgr
+                return arr, is_bgr
+            return None, False
+
+        # A tela mudou e o DXGI nao entregou: guarda a referencia e manda o
+        # quadro agora (latencia de um quadro, nao de uma eternidade).
+        self._gdi_ref = candidato.copy()
+        self._stale_mismatches += 1
+        if self._stale_mismatches >= 2 and not self._dxgi_stale:
+            self._dxgi_stale = True
+            self._stale_since = now
+            self._stale_recreated = False
+            log(
+                "captura DXGI parou de entregar quadros com a tela mudando; "
+                "usando GDI ate' recuperar"
+            )
+        return arr, is_bgr
 
     def _capture(self, width: int, quality: int) -> tuple[bytes | None, bool]:
         t0 = time.perf_counter()
@@ -572,7 +714,7 @@ class Grabber:
         self, width: int, fps: int, bitrate: int, force_key: bool
     ) -> VideoChunk:
         t0 = time.perf_counter()
-        arr, is_bgr, mudou = self._acquire()
+        arr, is_bgr, mudou = self._acquire(heartbeat=True)
 
         if not mudou:
             if force_key and self._last_arr is not None:
@@ -846,6 +988,9 @@ class Server:
         self.grabber.h264_name = self.encoder
         self.mouse = wininput.Mouse()
         self.keyboard = wininput.Keyboard()
+        # Instante da ultima entrada: usado so' para medir a latencia da
+        # resposta do video (diagnostico, ver `_stream_h264`).
+        self._input_at = 0.0
 
         self.tokens = tokens or security.PairingTokens(
             getattr(args, "pair_ttl", security.PAIR_TTL)
@@ -1245,6 +1390,7 @@ class Server:
         janela_frames = 0
         janela_work = 0.0
         strikes = 0
+        ultimo_pacote = time.perf_counter()
 
         log(
             f"video H.264: {self.encoder} | {session.width}px "
@@ -1313,6 +1459,20 @@ class Server:
                 last_cursor = (nx, ny)
 
             if chunk.packets:
+                agora_pacote = time.perf_counter()
+                silencio = agora_pacote - ultimo_pacote
+                if silencio >= 0.5:
+                    # Diagnostico barato: mostra quando o video acorda depois de
+                    # um periodo parado (util para "tela travada" no uso real).
+                    log(
+                        f"video retomou apos {silencio:.1f}s parado "
+                        f"({len(chunk.packets)} pacotes, {self.grabber.backend})"
+                    )
+                if self._input_at and agora_pacote - self._input_at < 2.0:
+                    atraso = (agora_pacote - self._input_at) * 1000
+                    log(f"resposta a entrada: {atraso:.0f} ms ({self.grabber.backend})")
+                    self._input_at = 0.0
+                ultimo_pacote = agora_pacote
                 header = struct.pack(">HHB", nx, ny, 1 if chunk.keyframe else 0)
                 for pacote in chunk.packets:
                     await conn.send(MSG_VIDEO_H264, header + pacote, drain=False)
@@ -1488,7 +1648,24 @@ class Server:
                 )
                 log(f"monitor alterado para {index}")
 
+        if kind in ("m", "mr", "b", "c", "s", "k", "kt"):
+            # Uma entrada pode mudar a tela do PC. Nessa janela o GDI confere
+            # a tela em todo quadro: se o DXGI ficar calado, a mudanca (menu,
+            # botao, texto) aparece no celular na hora, sem esperar o cursor.
+            self.grabber.bump()
+            if kind in ("b", "c", "k", "kt"):
+                self._input_at = time.perf_counter()
+
     # -------------------------------------------------------------- conexao
+
+    @staticmethod
+    def _stream_done(task: "asyncio.Task") -> None:
+        """Loga uma excecao que mataria o video sem derrubar a conexao."""
+        if task.cancelled():
+            return
+        exc = task.exception()
+        if exc is not None:
+            log(f"stream de video encerrou com erro: {exc!r}")
 
     async def _reject_auth(self, conn: Conn, ip: str, reason: str) -> None:
         info = self.limiter.failure(ip)
@@ -1675,6 +1852,7 @@ class Server:
                 )
 
             stream_task = asyncio.create_task(self.stream(conn, session))
+            stream_task.add_done_callback(self._stream_done)
             await self.input_loop(conn, session)
 
         except asyncio.IncompleteReadError:

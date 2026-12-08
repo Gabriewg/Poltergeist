@@ -3,6 +3,43 @@
 Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 O histórico detalhado de cada mudança fica no `git log`.
 
+## [2.2.2] - 2026-12-08
+
+### Corrigido
+
+- **Tela parada parecia "travada" no uso real.** Com o Desktop Duplication
+  calado, o servidor só reenviava o último quadro no keepalive e uma mudança
+  feita pelo PC (menu, botão, texto) podia demorar a aparecer no celular.
+  Agora, enquanto o DXGI não entrega quadro, o GDI confere a tela a cada
+  180 ms: se mudou, o quadro sai na hora. Depois de qualquer toque/tecla no app
+  a conferência é feita em **todo quadro** por 0,6 s, então o efeito de um
+  clique aparece no celular no quadro seguinte.
+- **Duplicador DXGI preso.** Se a tela continua mudando e o DXGI segue sem
+  entregar por dois ciclos, ele é marcado como travado e o GDI assume o vídeo
+  (30 fps); o duplicador é recriado uma vez por episódio e volta para a GPU
+  sozinho quando entregar um quadro.
+- **Contador em 0 fps com a tela parada.** No modo H.264 o servidor reenvia um
+  quadro a cada 0,5 s; o app continua mostrando o fps real e o decoder não fica
+  sem fluxo.
+- **Zoom do H.264 não era aplicado na hora.** A matriz era passada ao
+  `TextureView` apenas dentro do `onDraw`; durante a pinça/pan agora ela é
+  aplicada no próprio evento do gesto e o `TextureView` é invalidado. A matriz
+  também é reaplicada quando o `Surface` é recriado (antes a cache fazia o zoom
+  antigo ficar "preso").
+- **Erro na task de vídeo engolido.** Se a `stream_task` morresse, o `finally`
+  cancelava em silêncio e o app ficava sem vídeo. Agora a exceção é registrada
+  no log.
+
+### Adicionado
+
+- Log de diagnóstico quando o vídeo retoma depois de um período parado
+  (`video retomou apos Xs parado`) e da latência da resposta a um clique
+  (`resposta a entrada: N ms`).
+
+### Versões
+
+- Servidor `2.2.2`, app `2.2.2` (versionCode 14).
+
 ## [2.2.1] - 2026-12-08
 
 ### Corrigido

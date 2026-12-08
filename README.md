@@ -740,6 +740,12 @@ remoto.
 ## 9. Roadmap
 
 - [x] Vídeo com H.264/MediaCodec (menos banda, mais FPS)
+- [x] Tela parada sempre "ao vivo": o GDI confere a tela a cada 180 ms quando o
+      DXGI fica calado e, após qualquer toque/tecla, em todo quadro por 0,6 s;
+      um heartbeat H.264 mantém o fps real acima de zero. Mudanças feitas no PC
+      (menus, botões, texto) aparecem no celular na hora, sem mexer o mouse.
+- [x] Zoom/pan do H.264 aplicado no próprio gesto (matriz no `TextureView` com
+      `invalidate()`), sem esperar o próximo `onDraw`.
 - [ ] Pipeline de vídeo em thread própria (captura e encode sobrepostos) para
       chegar a 60 fps estáveis em PCs sem encoder forte. Hoje o caminho é serial
       e um PC modesto entrega ~45–50 fps em 720p60; 30 fps segue garantido.

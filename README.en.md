@@ -518,6 +518,12 @@ same approach used by mainstream remote-access tools.
 ## Roadmap
 
 - [x] H.264/MediaCodec video (less bandwidth, more FPS)
+- [x] Idle screen stays "live": GDI checks the screen every 180 ms while DXGI is
+      quiet and, after any touch/key, on every frame for 0.6 s; an H.264
+      heartbeat keeps the real fps above zero. Changes made on the PC (menus,
+      buttons, text) show up on the phone right away without moving the mouse.
+- [x] H.264 zoom/pan applied on the gesture itself (matrix on the `TextureView`
+      with `invalidate()`), without waiting for the next `onDraw`.
 - [ ] Video pipeline on its own thread (capture and encode overlapped) to reach
       stable 60 fps on PCs without a strong encoder. The path is serial today and
       a modest PC delivers ~45–50 fps at 720p60; 30 fps remains guaranteed.

@@ -183,10 +183,17 @@ class MainActivity : Activity(), RemoteView.Listener {
 
         // H.264: o TextureView fica atras e recebe a mesma matriz de zoom/pan.
         h264Supported = H264Decoder.isSupported()
-        remoteView.videoTransform = { matrix -> videoSurface.setTransform(matrix) }
+        remoteView.videoTransform = { matrix ->
+            videoSurface.setTransform(matrix)
+            // O layer do TextureView so' e' recomposto quando um quadro novo
+            // chega; com a tela parada o zoom so' aparecia ao mexer o dedo.
+            videoSurface.invalidate()
+        }
         videoSurface.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
             override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) {
                 surfaceTexture = st
+                // Surface novo = matriz de zoom/pan precisa ser reaplicada.
+                remoteView.resetVideoTransform()
                 attachSurfaceSink()
             }
 

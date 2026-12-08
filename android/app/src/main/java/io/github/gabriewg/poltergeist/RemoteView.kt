@@ -178,6 +178,11 @@ class RemoteView @JvmOverloads constructor(
                 panY = (detector.focusY - fy * h) - base.centerY() + h / 2f
                 clampPan()
 
+                // Aplica a matriz ja' neste evento: nao espera o proximo
+                // `onDraw` (com a tela parada o desenho pode demorar).
+                recomputeDst()
+                applyVideoTransform()
+
                 // foi pinca, nao um toque: nao deixa virar clique no ACTION_UP
                 zooming = true
                 multiTouch = true
@@ -253,6 +258,8 @@ class RemoteView @JvmOverloads constructor(
         panY = 0f
         zooming = false
         panning = false
+        recomputeDst()
+        applyVideoTransform()
         invalidate()
     }
 
@@ -334,6 +341,16 @@ class RemoteView @JvmOverloads constructor(
             Matrix.ScaleToFit.FILL
         )
         cb(texMatrix)
+    }
+
+    /** O Surface pode ter sido recriado: reaplica a matriz no proximo desenho. */
+    fun resetVideoTransform() {
+        lastDst.setEmpty()
+        lastSrcW = 0
+        lastSrcH = 0
+        lastViewW = 0
+        lastViewH = 0
+        invalidate()
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -483,6 +500,8 @@ class RemoteView @JvmOverloads constructor(
                         panX += dx
                         panY += dy
                         clampPan()
+                        recomputeDst()
+                        applyVideoTransform()
                         invalidate()
                     }
                     return true
