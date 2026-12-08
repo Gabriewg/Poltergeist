@@ -3,6 +3,32 @@
 Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 O histórico detalhado de cada mudança fica no `git log`.
 
+## [2.2.1] - 2026-12-08
+
+### Corrigido
+
+- **Vídeo "com zoom"/cortado ao mudar de resolução.** O `TextureView` já estica
+  o buffer para preencher a view; o app aplicava a escala do vídeo por cima,
+  ampliando ~2× e cortando a tela. A matriz agora mapeia a view para o retângulo
+  de destino.
+- **Quadro congelado ao conectar/reconectar** (ou quando o `SurfaceTexture` é
+  recriado). O servidor só enviava SPS/PPS uma vez; numa conexão nova o app
+  nunca configurava o decoder e ficava no último quadro. O CSD atual é
+  reenviado quando o app pede keyframe e no início de cada sessão H.264.
+- **Crop do decoder** tratado como inclusivo (`crop-right`/`crop-bottom` são o
+  último índice válido). Antes, um crop de 1279 virava largura 1 e esticava um
+  pixel na tela toda.
+- **Troca de preset de fps em tempo real.** O intervalo de pacing era calculado
+  só na entrada do loop e continuava no ritmo antigo (30 fps pedia ~50). Agora é
+  relido a cada quadro nos loops H.264 e JPEG.
+
+### Adicionado
+
+- Status do app mostra **fps real/fps pedido** (ex.: `47/60 fps`) no modo H.264.
+- Troca de preset força keyframe e reenvia SPS/PPS, refazendo o enquadramento
+  mesmo com a tela parada.
+- Roadmap: pipeline de vídeo em thread própria para buscar 60 fps estáveis.
+
 ## [2.2.0] - 2026-12-08
 
 ### Adicionado

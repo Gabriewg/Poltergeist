@@ -90,6 +90,10 @@ class RemoteView @JvmOverloads constructor(
     private val dst = RectF()
     private val base = RectF()
     private val lastDst = RectF()
+    private var lastSrcW = 0
+    private var lastSrcH = 0
+    private var lastViewW = 0
+    private var lastViewH = 0
     private val texMatrix = Matrix()
     private val bmpPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
     private val cursorFill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -312,10 +316,20 @@ class RemoteView @JvmOverloads constructor(
         val cw = videoWidth
         val ch = videoHeight
         if (cw <= 0 || ch <= 0 || dst.width() <= 0f || dst.height() <= 0f) return
-        if (dst == lastDst) return
+        if (width <= 0 || height <= 0) return
+        if (dst == lastDst && cw == lastSrcW && ch == lastSrcH &&
+            width == lastViewW && height == lastViewH
+        ) return
         lastDst.set(dst)
+        lastSrcW = cw
+        lastSrcH = ch
+        lastViewW = width
+        lastViewH = height
+        // O TextureView ja' estica o buffer para preencher a view; `setTransform`
+        // trabalha no espaco da view. Mapear a resolucao do video aqui aplicaria
+        // a escala duas vezes (o "zoom" que cortava a tela ao mudar o preset).
         texMatrix.setRectToRect(
-            RectF(0f, 0f, cw.toFloat(), ch.toFloat()),
+            RectF(0f, 0f, width.toFloat(), height.toFloat()),
             dst,
             Matrix.ScaleToFit.FILL
         )

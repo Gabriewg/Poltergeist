@@ -324,6 +324,14 @@ class H264Stream:
         self._pending_csd = None
         return csd
 
+    def current_csd(self) -> bytes | None:
+        """SPS/PPS atuais, sem consumir.
+
+        Usado quando o app reconecta ou recria o decoder: ele precisa receber
+        a configuracao de novo, senao fica exibindo o ultimo quadro.
+        """
+        return self._csd or self._pending_csd
+
     def encode(
         self, arr: np.ndarray, is_bgr: bool, *, force_key: bool = False
     ) -> list[bytes]:

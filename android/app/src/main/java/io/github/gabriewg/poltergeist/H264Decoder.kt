@@ -23,7 +23,8 @@ import java.util.ArrayDeque
  */
 class H264Decoder(
     private val surfaceTexture: SurfaceTexture,
-    private val onNeedKeyframe: () -> Unit
+    private val onNeedKeyframe: () -> Unit,
+    private val onOutputSize: ((Int, Int) -> Unit)? = null
 ) {
 
     companion object {
@@ -235,8 +236,34 @@ class H264Decoder(
                 } else if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                     try {
                         val f = c.outputFormat
-                        outputWidth = f.getInteger(MediaFormat.KEY_WIDTH)
-                        outputHeight = f.getInteger(MediaFormat.KEY_HEIGHT)
+                        var w = f.getInteger(MediaFormat.KEY_WIDTH)
+                        var h = f.getInteger(MediaFormat.KEY_HEIGHT)
+                        // Alguns decoders entregam um buffer alinhado maior que o
+                        // video visivel; o recorte diz o tamanho real na Surface.
+                        // Atencao: crop-* do Android e' INCLUSIVO (ultimo indice
+                        // valido), por isso o +1. Sem ele, crop-right=1279 daria
+                        // largura 1 e a matriz esticaria 1 pixel na tela toda.
+                        try {
+                            val cl = if (f.containsKey("crop-left")) f.getInteger("crop-left") else 0
+                            val cr = if (f.containsKey("crop-right")) f.getInteger("crop-right") else 0
+                            val ct = if (f.containsKey("crop-top")) f.getInteger("crop-top") else 0
+                            val cb = if (f.containsKey("crop-bottom")) f.getInteger("crop-bottom") else 0
+                            val cw = cr - cl + 1
+                            val ch = cb - ct + 1
+                            if (cw > 0 && ch > 0) {
+                                w = cw
+                                h = ch
+                            }
+                        } catch (_: Exception) {
+                        }
+                        if (w != outputWidth || h != outputHeight) {
+                            outputWidth = w
+                            outputHeight = h
+                            // A matriz do TextureView precisa casar com o buffer
+                            // que esta' de fato na Surface; avisar a UI evita o
+                            // "zoom" quando o preset muda de resolucao.
+                            onOutputSize?.invoke(w, h)
+                        }
                     } catch (_: Exception) {
                     }
                     trabalhou = true

@@ -385,10 +385,18 @@ without dropping the session. The app can request an IDR keyframe with
 `{"t":"key"}` (used when opening the decoder or after a resync).
 
 60 fps presets are **optional** and 30 fps remains the default. `Fluida 60`
-(720p60) is the guaranteed target; `60 exp.` and `1080p60` are experimental. If
+(720p60) is the target on machines with a strong encoder; modest PCs deliver
+what they can (for example, ~45–50 fps on an Intel UHD 620). The app shows
+**real/requested fps** in the status bar (e.g. `47/60 fps`), so it is clear when
+the PC cannot keep up. `60 exp.` and `1080p60` are experimental. If
 capture+encode does not fit the interval for two 2-second windows, the server
 steps down to 720p60 and then 720p30 and tells the app via `SCREEN` with
 `auto: true`.
+
+Changing the preset live re-anchors the encoder: the server forces a keyframe
+and resends SPS/PPS, and the app reconfigures the decoder and recomputes the
+framing. That prevents the frozen picture and the "zoomed"/cropped video when
+the resolution changes.
 
 ### Handshake
 
@@ -510,6 +518,9 @@ same approach used by mainstream remote-access tools.
 ## Roadmap
 
 - [x] H.264/MediaCodec video (less bandwidth, more FPS)
+- [ ] Video pipeline on its own thread (capture and encode overlapped) to reach
+      stable 60 fps on PCs without a strong encoder. The path is serial today and
+      a modest PC delivers ~45–50 fps at 720p60; 30 fps remains guaranteed.
 - [ ] PC audio → phone
 - [ ] File transfer (drag and drop)
 - [ ] Clipboard sync (copy and paste between PC and phone)

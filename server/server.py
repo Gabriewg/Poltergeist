@@ -558,6 +558,16 @@ class Grabber:
         self.last_grab_ms = (time.perf_counter() - t0) * 1000.0
         return jpeg, True
 
+    def current_csd(self) -> bytes | None:
+        """SPS/PPS atuais (sem consumir), se o encoder ja' foi configurado."""
+        v = self._video
+        if v is None:
+            return None
+        try:
+            return v.current_csd()
+        except Exception:  # noqa: BLE001
+            return None
+
     def _capture_h264(
         self, width: int, fps: int, bitrate: int, force_key: bool
     ) -> VideoChunk:
@@ -1223,6 +1233,10 @@ class Server:
         warning_seq = -1
         warning_sent = False
         force_key = True
+        # O app pode conectar/reconectar com o encoder ja' configurado: o CSD
+        # antigo ja' foi consumido, entao precisa ser reenviado ou o decoder
+        # nunca sai do lugar (tela congelada no ultimo quadro).
+        resend_csd = True
 
         # Experimento 1080p60: se o trabalho nao caber no intervalo, cai para
         # 720p60 e depois para 720p30. Duas janelas de 2 s evitam reacao a um
@@ -1256,6 +1270,7 @@ class Server:
             if session.key_request:
                 session.key_request = False
                 force_key = True
+                resend_csd = True
 
             if conn.backlog() > FLOW_HIGH_BYTES:
                 if not congested:
@@ -1280,12 +1295,16 @@ class Server:
             )
             force_key = False
 
-            if chunk.csd is not None and h264 is not None:
+            csd = chunk.csd
+            if csd is None and resend_csd:
+                csd = self.grabber.current_csd()
+            if csd is not None and h264 is not None and chunk.width >= 16:
                 await conn.send(
                     MSG_VIDEO_CONFIG,
-                    h264.csd_for(chunk.width, chunk.height, chunk.csd),
+                    h264.csd_for(chunk.width, chunk.height, csd),
                     drain=False,
                 )
+                resend_csd = False
 
             nx, ny = self._cursor_norm(self.grabber.bbox)
             drain = conn.backlog() < FLOW_LOW_BYTES
@@ -1437,6 +1456,11 @@ class Server:
                     novo_video = escolha
             # Troca de preset pelo usuario: volta ao topo da adaptacao.
             session.auto_level = 0
+            # Pede um keyframe ja' na proxima captura. O encoder le a nova
+            # resolucao/codec dentro de `capture_h264`; sem isso, com a tela
+            # parada ele nao reconfigura e o app continua exibindo o ultimo
+            # quadro na resolucao antiga (o video parecia "com zoom").
+            session.key_request = True
             log(
                 f"qualidade ajustada: {session.width}px q{session.quality} "
                 f"{session.fps}fps {session.bitrate // 1000} kbps "

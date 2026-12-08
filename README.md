@@ -525,10 +525,17 @@ para JPEG (`0x01`) sem derrubar a sessão. O app também pode pedir um keyframe
 (IDR) com `{"t":"key"}` — usado ao abrir o decoder ou depois de um resync.
 
 Presets com 60 fps são **opcionais** e o padrão continua 30 fps. O preset
-`Fluida 60` (720p60) é o alvo garantido; `60 exp.` (1600×900) e `1080p60` são
-experimentais. Se o trabalho de captura+encode não couber no intervalo por
+`Fluida 60` (720p60) é o alvo em máquinas com encoder forte; em PCs modestos
+ele entrega o que a máquina consegue (por exemplo, ~45–50 fps numa Intel UHD
+620). O app mostra o **fps real/fps pedido** no status (ex.: `47/60 fps`), então
+dá para ver na hora quando o PC não acompanha. `60 exp.` (1600×900) e `1080p60`
+são experimentais. Se o trabalho de captura+encode não couber no intervalo por
 duas janelas de 2 s, o servidor reduz sozinho para 720p60 e depois 720p30 e
 avisa o app pelo `SCREEN` com `auto: true`.
+
+Trocar o preset em tempo real reancore o encoder: o servidor força um keyframe e
+reenvia o SPS/PPS, e o app reconfigura o decoder e refaz o enquadramento. Isso
+evita o quadro congelado e o vídeo "com zoom"/cortado ao mudar de resolução.
 
 ### Handshake (PIN por desafio-resposta e credencial)
 
@@ -733,6 +740,9 @@ remoto.
 ## 9. Roadmap
 
 - [x] Vídeo com H.264/MediaCodec (menos banda, mais FPS)
+- [ ] Pipeline de vídeo em thread própria (captura e encode sobrepostos) para
+      chegar a 60 fps estáveis em PCs sem encoder forte. Hoje o caminho é serial
+      e um PC modesto entrega ~45–50 fps em 720p60; 30 fps segue garantido.
 - [ ] Áudio do PC → celular
 - [ ] Transferência de arquivos (arrastar e soltar)
 - [ ] Sincronização da área de transferência (copiar e colar entre PC e celular)

@@ -95,6 +95,7 @@ class MainActivity : Activity(), RemoteView.Listener {
     private var monitorCount = 1
     private var latencyMs = 0
     private var fpsNow = 0
+    private var requestedFps = 0
     private var deviceName = ""
 
     // video: H.264 via MediaCodec no TextureView, ou JPEG no RemoteView
@@ -705,6 +706,7 @@ class MainActivity : Activity(), RemoteView.Listener {
                 monitorIndex = info.optInt("monitor", 1)
                 monitorBtn.visibility = if (monitorCount > 1) View.VISIBLE else View.GONE
                 monitorBtn.text = "MON $monitorIndex"
+                requestedFps = info.optInt("fps", 0)
 
                 val codec = info.optString("codec", "jpeg")
                 if (codec == "h264") {
@@ -818,7 +820,17 @@ class MainActivity : Activity(), RemoteView.Listener {
         val c = client ?: return
         val st = surfaceTexture ?: return
         if (decoder == null) {
-            decoder = H264Decoder(st) { client?.requestKeyframe() }
+            decoder = H264Decoder(st, { client?.requestKeyframe() }) { w, h ->
+                ui.post {
+                    if (videoMode && w > 0 && h > 0 &&
+                        (w != videoWidth || h != videoHeight)
+                    ) {
+                        videoWidth = w
+                        videoHeight = h
+                        remoteView.setExternalVideo(w, h)
+                    }
+                }
+            }
         }
         c.attachVideoSink(h264Sink)
     }
@@ -988,7 +1000,12 @@ class MainActivity : Activity(), RemoteView.Listener {
         val parts = ArrayList<String>(4)
         if (deviceName.isNotEmpty()) parts.add(deviceName)
         parts.add(if (videoMode) "H.264" else "JPEG")
-        parts.add("$fpsNow fps")
+        if (videoMode && requestedFps > 0) {
+            // fps real / fps pedido: deixa claro quando o PC nao acompanha.
+            parts.add("$fpsNow/$requestedFps fps")
+        } else {
+            parts.add("$fpsNow fps")
+        }
         parts.add("$latencyMs ms")
         statusText.text = parts.joinToString("  •  ")
     }
@@ -1097,6 +1114,8 @@ class MainActivity : Activity(), RemoteView.Listener {
         val preset = presets[presetIndex]
         qualityBtn.text = "Q: ${preset.label}"
         prefs.edit().putInt("preset", presetIndex).apply()
+        requestedFps = preset.fps
+        updateStatus()
         client?.configure(preset.width, preset.quality, preset.fps, preset.bitrate)
         if (preset.fps >= 60 && preset.width > 1280) {
             toast("Preset experimental: pode cair para 720p60/720p30")
