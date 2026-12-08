@@ -7,6 +7,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
@@ -47,10 +48,17 @@ class RemoteClient(
     var width: Int,
     var quality: Int,
     var fps: Int,
+    var bitrate: Int,
     private val pairToken: String? = null,
     private val deviceId: String? = null,
     private val deviceKey: String? = null
 ) {
+
+    /** Recebe o video H.264 ja no formato do protocolo (sem copia extra). */
+    interface VideoSink {
+        fun onVideoConfig(width: Int, height: Int, csd: ByteArray)
+        fun onVideoFrame(data: ByteArray, keyframe: Boolean)
+    }
 
     interface Listener {
         fun onConnected()
@@ -78,6 +86,20 @@ class RemoteClient(
     }
 
     var listener: Listener? = null
+
+    /**
+     * O aparelho suporta H.264 (MediaCodec)? Definir antes de `start()`.
+     * Sem isso, o HELLO anuncia so `jpeg` e o servidor continua no JPEG.
+     */
+    @Volatile
+    var offerH264 = false
+
+    // Sink H.264: o `pendingConfig` guarda SPS/PPS que chegaram antes do
+    // TextureView existir; o app reaplica ao anexar o decoder.
+    private val videoLock = Any()
+    private var videoSink: VideoSink? = null
+    private var pendingConfig: Triple<Int, Int, ByteArray>? = null
+    private var lastVideoCursor: Pair<Float, Float>? = null
 
     @Volatile
     private var running = false
@@ -117,6 +139,9 @@ class RemoteClient(
     fun stop() {
         running = false
         queue.clear()
+        synchronized(videoLock) {
+            videoSink = null
+        }
         try {
             socket?.close()
         } catch (_: Exception) {
@@ -151,12 +176,20 @@ class RemoteClient(
 
             // 2) HELLO: PIN, token de pareamento ou chave do aparelho.
             //    Nenhum segredo e enviado: so o HMAC do nonce.
+            //    v4 anuncia os codecs de video e o bitrate alvo; apps/servidores
+            //    antigos ignoram os campos extras.
             val hello = JSONObject()
-                .put("v", 3)
+                .put("v", 4)
                 .put("name", Build.MODEL)
                 .put("width", width)
                 .put("quality", quality)
                 .put("fps", fps)
+                .put("bitrate", bitrate)
+                .put(
+                    "video",
+                    if (offerH264) JSONArray().put("h264").put("jpeg")
+                    else JSONArray().put("jpeg")
+                )
 
             val token = pairToken
             val savedId = deviceId
@@ -247,6 +280,10 @@ class RemoteClient(
                     }
 
                     TYPE_VIDEO -> handleVideo(payload)
+
+                    TYPE_VIDEO_CONFIG -> handleVideoConfig(payload)
+
+                    TYPE_VIDEO_H264 -> handleVideoH264(payload)
 
                     TYPE_CURSOR -> {
                         if (payload.size >= 4) {
@@ -385,6 +422,43 @@ class RemoteClient(
         }
 
         fpsFrames++
+        countStats()
+    }
+
+    private fun handleVideoConfig(payload: ByteArray) {
+        if (payload.size < 5) return
+        val w = (((payload[0].toInt() and 0xFF) shl 8) or (payload[1].toInt() and 0xFF))
+        val h = (((payload[2].toInt() and 0xFF) shl 8) or (payload[3].toInt() and 0xFF))
+        if (w < 16 || h < 16) return
+        val csd = payload.copyOfRange(4, payload.size)
+        synchronized(videoLock) {
+            pendingConfig = Triple(w, h, csd)
+            videoSink?.onVideoConfig(w, h, csd)
+        }
+    }
+
+    private fun handleVideoH264(payload: ByteArray) {
+        // header: 2 bytes cursorX + 2 cursorY + 1 flags + Annex-B
+        if (payload.size < 6) return
+        val cx = (((payload[0].toInt() and 0xFF) shl 8) or (payload[1].toInt() and 0xFF)) / 65535f
+        val cy = (((payload[2].toInt() and 0xFF) shl 8) or (payload[3].toInt() and 0xFF)) / 65535f
+        val keyframe = (payload[4].toInt() and 0x01) != 0
+        val data = payload.copyOfRange(5, payload.size)
+
+        synchronized(videoLock) {
+            videoSink?.onVideoFrame(data, keyframe)
+        }
+
+        val anterior = lastVideoCursor
+        if (anterior == null || anterior.first != cx || anterior.second != cy) {
+            lastVideoCursor = cx to cy
+            post { listener?.onCursor(cx, cy) }
+        }
+        countStats()
+    }
+
+    private fun countStats() {
+        fpsFrames++
         val now = SystemClock.elapsedRealtime()
         if (now - fpsMark >= 1000) {
             val value = (fpsFrames * 1000f / (now - fpsMark)).toInt()
@@ -393,6 +467,38 @@ class RemoteClient(
             val ms = latency
             post { listener?.onStats(value, ms) }
         }
+    }
+
+    // ------------------------------------------------------------ sink H.264
+
+    /**
+     * Anexa o decoder (quando o TextureView fica pronto). Se o servidor ja
+     * mandou o VIDEO_CONFIG, ele e' reaplicado aqui; em seguida pedimos um IDR
+     * para o decoder comecar de um keyframe.
+     */
+    fun attachVideoSink(sink: VideoSink) {
+        synchronized(videoLock) {
+            videoSink = sink
+            pendingConfig?.let { (w, h, csd) -> sink.onVideoConfig(w, h, csd) }
+        }
+        requestKeyframe()
+    }
+
+    fun detachVideoSink() {
+        synchronized(videoLock) {
+            videoSink = null
+            lastVideoCursor = null
+        }
+    }
+
+    /** Pede um keyframe (IDR) ao PC: usado ao (re)abrir o decoder. */
+    fun requestKeyframe() {
+        sendInput("{\"t\":\"key\"}")
+    }
+
+    /** Pede ao servidor para voltar ao JPEG (decoder recusou o stream). */
+    fun requestJpeg() {
+        sendInput("{\"t\":\"r\",\"video\":\"jpeg\"}")
     }
 
     private fun decode(data: ByteArray, offset: Int, length: Int): Bitmap? {
@@ -472,11 +578,15 @@ class RemoteClient(
         sendInput("{\"t\":\"kt\",\"text\":\"$escaped\"}")
     }
 
-    fun configure(newWidth: Int, newQuality: Int, newFps: Int) {
+    fun configure(newWidth: Int, newQuality: Int, newFps: Int, newBitrate: Int) {
         width = newWidth
         quality = newQuality
         fps = newFps
-        sendInput("{\"t\":\"r\",\"width\":$newWidth,\"quality\":$newQuality,\"fps\":$newFps}")
+        bitrate = newBitrate
+        sendInput(
+            "{\"t\":\"r\",\"width\":$newWidth,\"quality\":$newQuality," +
+                "\"fps\":$newFps,\"bitrate\":$newBitrate}"
+        )
     }
 
     fun selectMonitor(index: Int) {
@@ -502,6 +612,8 @@ class RemoteClient(
         const val TYPE_PONG = 0x14
         const val TYPE_CHALLENGE = 0x15
         const val TYPE_PAIR_OK = 0x16
+        const val TYPE_VIDEO_H264 = 0x17
+        const val TYPE_VIDEO_CONFIG = 0x18
 
         private const val MAX_INCOMING = 16 * 1024 * 1024
 

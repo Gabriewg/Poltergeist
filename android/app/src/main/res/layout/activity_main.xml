@@ -202,6 +202,12 @@
         android:layout_height="match_parent"
         android:visibility="gone">
 
+        <TextureView
+            android:id="@+id/videoSurface"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:visibility="gone" />
+
         <io.github.gabriewg.poltergeist.RemoteView
             android:id="@+id/remoteView"
             android:layout_width="match_parent"

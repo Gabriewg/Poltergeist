@@ -5,6 +5,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
@@ -63,7 +64,17 @@ class RemoteView @JvmOverloads constructor(
 
     var sensitivity: Float = 1.9f
 
+    /**
+     * Chamado quando o enquadramento do video muda (zoom/pan/resolucao). O app
+     * usa isso para aplicar a mesma `Matrix` no `TextureView` que fica atras.
+     * So e' usado no modo H.264; no JPEG a imagem e' desenhada aqui mesmo.
+     */
+    var videoTransform: ((Matrix) -> Unit)? = null
+
     private var bitmap: Bitmap? = null
+    private var externalVideo = false
+    private var videoWidth = 0
+    private var videoHeight = 0
     private var cursorNx = 0.5f
     private var cursorNy = 0.5f
 
@@ -78,6 +89,8 @@ class RemoteView @JvmOverloads constructor(
     private val maxScale = 5f
     private val dst = RectF()
     private val base = RectF()
+    private val lastDst = RectF()
+    private val texMatrix = Matrix()
     private val bmpPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
     private val cursorFill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
@@ -139,7 +152,7 @@ class RemoteView @JvmOverloads constructor(
             }
 
             override fun onScale(detector: ScaleGestureDetector): Boolean {
-                val bmp = bitmap ?: return false
+                if (!hasContent) return false
                 val factor = detector.scaleFactor
                 if (abs(factor - 1f) < 0.005f) return false
 
@@ -154,7 +167,7 @@ class RemoteView @JvmOverloads constructor(
                 if (novo == scale) return false
                 scale = novo
 
-                baseRect(bmp, base)
+                baseRect(base)
                 val w = base.width() * scale
                 val h = base.height() * scale
                 panX = (detector.focusX - fx * w) - base.centerX() + w / 2f
@@ -178,6 +191,13 @@ class RemoteView @JvmOverloads constructor(
     // ------------------------------------------------------------ desenho
 
     fun setFrame(frame: Bitmap, nx: Float, ny: Float) {
+        // Um JPEG chegou: se o servidor caiu do H.264, volta ao modo bitmap.
+        if (externalVideo) {
+            externalVideo = false
+            videoWidth = 0
+            videoHeight = 0
+            lastDst.setEmpty()
+        }
         if (bitmap?.width != frame.width || bitmap?.height != frame.height) {
             // trocou de monitor/resolucao: volta ao enquadramento inicial
             resetZoom()
@@ -186,6 +206,34 @@ class RemoteView @JvmOverloads constructor(
         cursorNx = nx
         cursorNy = ny
         postInvalidateOnAnimation()
+    }
+
+    /**
+     * Ativa o modo H.264: o video fica no `TextureView` atras e esta view passa a
+     * desenhar so o cursor/gestos (fundo transparente). `width`/`height` sao a
+     * resolucao codificada que chega no SCREEN (vw/vh).
+     */
+    fun setExternalVideo(width: Int, height: Int) {
+        val mudou = !externalVideo || width != videoWidth || height != videoHeight
+        externalVideo = true
+        if (mudou) {
+            videoWidth = width.coerceAtLeast(0)
+            videoHeight = height.coerceAtLeast(0)
+            bitmap = null
+            lastDst.setEmpty()
+            resetZoom()
+        }
+        invalidate()
+    }
+
+    /** Volta ao modo JPEG (imagem desenhada por esta view). */
+    fun clearExternalVideo() {
+        if (!externalVideo) return
+        externalVideo = false
+        videoWidth = 0
+        videoHeight = 0
+        lastDst.setEmpty()
+        resetZoom()
     }
 
     fun setCursor(nx: Float, ny: Float) {
@@ -207,17 +255,28 @@ class RemoteView @JvmOverloads constructor(
     private val zoomed: Boolean
         get() = scale > 1.001f
 
-    /** Retangulo da imagem ajustada a view, sem zoom. */
-    private fun baseRect(bmp: Bitmap, out: RectF) {
+    private val contentWidth: Int
+        get() = if (externalVideo) videoWidth else (bitmap?.width ?: 0)
+
+    private val contentHeight: Int
+        get() = if (externalVideo) videoHeight else (bitmap?.height ?: 0)
+
+    private val hasContent: Boolean
+        get() = contentWidth > 0 && contentHeight > 0
+
+    /** Retangulo do conteudo ajustado a view, sem zoom. */
+    private fun baseRect(out: RectF) {
+        val cw = contentWidth
+        val ch = contentHeight
         val vw = width.toFloat()
         val vh = height.toFloat()
-        if (vw <= 0f || vh <= 0f) {
+        if (vw <= 0f || vh <= 0f || cw <= 0 || ch <= 0) {
             out.setEmpty()
             return
         }
-        val s = min(vw / bmp.width, vh / bmp.height)
-        val w = bmp.width * s
-        val h = bmp.height * s
+        val s = min(vw / cw, vh / ch)
+        val w = cw * s
+        val h = ch * s
         val left = (vw - w) / 2f
         val top = (vh - h) / 2f
         out.set(left, top, left + w, top + h)
@@ -225,8 +284,7 @@ class RemoteView @JvmOverloads constructor(
 
     /** Aplica zoom e pan sobre o retangulo base (resultado em [dst]). */
     private fun recomputeDst() {
-        val bmp = bitmap ?: return
-        baseRect(bmp, base)
+        baseRect(base)
         if (base.isEmpty) {
             dst.setEmpty()
             return
@@ -240,21 +298,42 @@ class RemoteView @JvmOverloads constructor(
 
     /** Nao deixa a imagem "descolar" da view: sem faixas pretas e sem sumir. */
     private fun clampPan() {
-        val bmp = bitmap ?: return
-        baseRect(bmp, base)
+        if (!hasContent) return
+        baseRect(base)
         val maxX = max(0f, (base.width() * scale - width) / 2f)
         val maxY = max(0f, (base.height() * scale - height) / 2f)
         panX = panX.coerceIn(-maxX, maxX)
         panY = panY.coerceIn(-maxY, maxY)
     }
 
-    override fun onDraw(canvas: Canvas) {
-        canvas.drawColor(0xFF0B0508.toInt())
-        val bmp = bitmap ?: return
-        if (bmp.isRecycled) return
+    /** Leva o zoom/pan atual para o `TextureView` (modo H.264). */
+    private fun applyVideoTransform() {
+        val cb = videoTransform ?: return
+        val cw = videoWidth
+        val ch = videoHeight
+        if (cw <= 0 || ch <= 0 || dst.width() <= 0f || dst.height() <= 0f) return
+        if (dst == lastDst) return
+        lastDst.set(dst)
+        texMatrix.setRectToRect(
+            RectF(0f, 0f, cw.toFloat(), ch.toFloat()),
+            dst,
+            Matrix.ScaleToFit.FILL
+        )
+        cb(texMatrix)
+    }
 
-        recomputeDst()
-        canvas.drawBitmap(bmp, null, dst, bmpPaint)
+    override fun onDraw(canvas: Canvas) {
+        if (externalVideo) {
+            // O video e' desenhado pelo TextureView atras: nada de fundo opaco.
+            recomputeDst()
+            applyVideoTransform()
+        } else {
+            canvas.drawColor(0xFF0B0508.toInt())
+            val bmp = bitmap ?: return
+            if (bmp.isRecycled) return
+            recomputeDst()
+            canvas.drawBitmap(bmp, null, dst, bmpPaint)
+        }
 
         drawCursor(canvas)
 
@@ -303,7 +382,7 @@ class RemoteView @JvmOverloads constructor(
     override fun onTouchEvent(e: MotionEvent): Boolean {
         // O detector de pinca ve os eventos antes do resto: ele que decide se o
         // gesto de dois dedos e' zoom ou rolagem.
-        if (bitmap != null) scaleDetector.onTouchEvent(e)
+        if (hasContent) scaleDetector.onTouchEvent(e)
 
         when (e.actionMasked) {
 

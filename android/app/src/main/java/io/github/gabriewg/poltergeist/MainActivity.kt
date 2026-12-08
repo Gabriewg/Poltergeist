@@ -9,6 +9,8 @@ import android.content.SharedPreferences
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.graphics.Matrix
+import android.graphics.SurfaceTexture
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -16,6 +18,7 @@ import android.os.Looper
 import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
+import android.view.TextureView
 import android.view.View
 import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
@@ -28,13 +31,25 @@ import org.json.JSONObject
 
 class MainActivity : Activity(), RemoteView.Listener {
 
-    private data class Preset(val label: String, val width: Int, val quality: Int, val fps: Int)
+    private data class Preset(
+        val label: String,
+        val width: Int,
+        val quality: Int,
+        val fps: Int,
+        val bitrate: Int
+    )
 
+    // 30 fps e' o padrao (bateria/calor). Os presets de 60 fps sao opcionais:
+    // "Fluida 60" e' o alvo garantido (720p60); os dois ultimos sao experimentais
+    // e o servidor cai automaticamente para 720p60/720p30 se nao acompanhar.
     private val presets = listOf(
-        Preset("Baixa", 960, 55, 24),
-        Preset("Média", 1280, 65, 30),
-        Preset("Alta", 1600, 72, 30),
-        Preset("Máxima", 1920, 80, 30)
+        Preset("Baixa", 960, 55, 30, 2_500_000),
+        Preset("Média", 1280, 65, 30, 4_000_000),
+        Preset("Alta", 1600, 72, 30, 6_000_000),
+        Preset("Máxima", 1920, 80, 30, 8_000_000),
+        Preset("Fluida 60", 1280, 65, 60, 6_000_000),
+        Preset("60 exp.", 1600, 72, 60, 10_000_000),
+        Preset("1080p60", 1920, 80, 60, 12_000_000)
     )
 
     private lateinit var prefs: SharedPreferences
@@ -53,6 +68,7 @@ class MainActivity : Activity(), RemoteView.Listener {
     private lateinit var profileAwayBtn: TextView
 
     private lateinit var remoteView: RemoteView
+    private lateinit var videoSurface: TextureView
     private lateinit var topBar: View
     private lateinit var bottomBar: View
     private lateinit var showBtn: TextView
@@ -80,6 +96,14 @@ class MainActivity : Activity(), RemoteView.Listener {
     private var latencyMs = 0
     private var fpsNow = 0
     private var deviceName = ""
+
+    // video: H.264 via MediaCodec no TextureView, ou JPEG no RemoteView
+    private var h264Supported = false
+    private var videoMode = false
+    private var videoWidth = 0
+    private var videoHeight = 0
+    private var decoder: H264Decoder? = null
+    private var surfaceTexture: SurfaceTexture? = null
     private var pendingPair: Pairing.Info? = null
     private val REQ_CAMERA = 1001
     private val MAX_RETRIES = 10
@@ -94,6 +118,33 @@ class MainActivity : Activity(), RemoteView.Listener {
     private val profileKeys = arrayOf("casa", "fora")
 
     private val ui = Handler(Looper.getMainLooper())
+
+    /**
+     * Ponte entre o leitor de rede e o decoder. O `configure` roda na thread que
+     * recebeu o VIDEO_CONFIG (rede ou UI); o `enqueue` so empilha, sem bloquear
+     * a leitura do socket.
+     */
+    private val h264Sink = object : RemoteClient.VideoSink {
+        override fun onVideoConfig(width: Int, height: Int, csd: ByteArray) {
+            ui.post {
+                if (videoMode && (width != videoWidth || height != videoHeight)) {
+                    videoWidth = width
+                    videoHeight = height
+                    remoteView.setExternalVideo(width, height)
+                }
+            }
+            val d = decoder ?: return
+            try {
+                d.configure(width, height, csd)
+            } catch (_: Exception) {
+                ui.post { fallbackToJpeg() }
+            }
+        }
+
+        override fun onVideoFrame(data: ByteArray, keyframe: Boolean) {
+            decoder?.enqueue(data, keyframe)
+        }
+    }
 
     private var retryAttempt = 0
     private var retryAction: Runnable? = null
@@ -128,6 +179,28 @@ class MainActivity : Activity(), RemoteView.Listener {
         remoteView.listener = this
         remoteView.mode = prefs.getInt("mode", RemoteView.MODE_ABS)
         updateModeLabel()
+
+        // H.264: o TextureView fica atras e recebe a mesma matriz de zoom/pan.
+        h264Supported = H264Decoder.isSupported()
+        remoteView.videoTransform = { matrix -> videoSurface.setTransform(matrix) }
+        videoSurface.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+            override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) {
+                surfaceTexture = st
+                attachSurfaceSink()
+            }
+
+            override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) {}
+
+            override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+                surfaceTexture = null
+                decoder?.stop()
+                decoder = null
+                client?.detachVideoSink()
+                return true
+            }
+
+            override fun onSurfaceTextureUpdated(st: SurfaceTexture) {}
+        }
 
         connectBtn.setOnClickListener { doConnect() }
         scanBtn.setOnClickListener { scanNetwork() }
@@ -166,6 +239,7 @@ class MainActivity : Activity(), RemoteView.Listener {
         profileAwayBtn = findViewById(R.id.profileAwayBtn)
 
         remoteView = findViewById(R.id.remoteView)
+        videoSurface = findViewById(R.id.videoSurface)
         topBar = findViewById(R.id.topBar)
         bottomBar = findViewById(R.id.bottomBar)
         showBtn = findViewById(R.id.showBtn)
@@ -187,6 +261,8 @@ class MainActivity : Activity(), RemoteView.Listener {
         cancelRetry()
         client?.stop()
         client = null
+        decoder?.stop()
+        decoder = null
         super.onDestroy()
     }
 
@@ -587,9 +663,11 @@ class MainActivity : Activity(), RemoteView.Listener {
         device: Pair<String, String>? = null
     ) {
         val c = RemoteClient(
-            host, port, pin, fingerprint, preset.width, preset.quality, preset.fps,
+            host, port, pin, fingerprint,
+            preset.width, preset.quality, preset.fps, preset.bitrate,
             pairToken, device?.first, device?.second
         )
+        c.offerH264 = h264Supported
         c.listener = object : RemoteClient.Listener {
 
             override fun onConnected() {
@@ -627,6 +705,23 @@ class MainActivity : Activity(), RemoteView.Listener {
                 monitorIndex = info.optInt("monitor", 1)
                 monitorBtn.visibility = if (monitorCount > 1) View.VISIBLE else View.GONE
                 monitorBtn.text = "MON $monitorIndex"
+
+                val codec = info.optString("codec", "jpeg")
+                if (codec == "h264") {
+                    enterH264(
+                        info.optInt("vw", info.optInt("w", 0)),
+                        info.optInt("vh", info.optInt("h", 0))
+                    )
+                } else {
+                    enterJpegMode(false)
+                }
+
+                if (info.optBoolean("auto", false)) {
+                    toast(
+                        "Ajustado para ${info.optInt("vw", 0)}x${info.optInt("vh", 0)} " +
+                            "a ${info.optInt("fps", 30)} fps"
+                    )
+                }
                 updateStatus()
             }
 
@@ -674,6 +769,7 @@ class MainActivity : Activity(), RemoteView.Listener {
                 connectBtn.isEnabled = true
                 pairBtn.isEnabled = true
                 resetTransientUi()
+                resetVideo()
                 requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
                 connectRoot.visibility = View.VISIBLE
                 remoteRoot.visibility = View.GONE
@@ -701,6 +797,66 @@ class MainActivity : Activity(), RemoteView.Listener {
         resetTransientUi()
         setBarsVisible(true)
         updateStatus()
+    }
+
+    // ------------------------------------------------------------ video H.264
+
+    private fun enterH264(width: Int, height: Int) {
+        videoMode = true
+        if (width > 0 && height > 0 && (width != videoWidth || height != videoHeight)) {
+            videoWidth = width
+            videoHeight = height
+            remoteView.setExternalVideo(width, height)
+        }
+        videoSurface.visibility = View.VISIBLE
+        attachSurfaceSink()
+    }
+
+    /** Cria/reaproveita o decoder e liga o sink assim que o Surface existe. */
+    private fun attachSurfaceSink() {
+        if (!videoMode) return
+        val c = client ?: return
+        val st = surfaceTexture ?: return
+        if (decoder == null) {
+            decoder = H264Decoder(st) { client?.requestKeyframe() }
+        }
+        c.attachVideoSink(h264Sink)
+    }
+
+    /**
+     * Volta ao JPEG. Se o decoder falhou, avisa o servidor para ele trocar o
+     * codec (`{"t":"r","video":"jpeg"}`); se foi o servidor que avisou, so limpa.
+     */
+    private fun enterJpegMode(notifyServer: Boolean) {
+        val estava = videoMode
+        videoMode = false
+        if (estava) {
+            client?.detachVideoSink()
+            decoder?.stop()
+            decoder = null
+            videoSurface.visibility = View.GONE
+            videoSurface.setTransform(Matrix())
+            remoteView.clearExternalVideo()
+        }
+        if (notifyServer && estava) client?.requestJpeg()
+    }
+
+    private fun fallbackToJpeg() {
+        if (!videoMode) return
+        enterJpegMode(true)
+        toast("H.264 indisponível neste aparelho; usando JPEG")
+    }
+
+    /** Limpa decoder/Surface ao sair da sessao (desconexao, erro, troca de PC). */
+    private fun resetVideo() {
+        videoMode = false
+        videoWidth = 0
+        videoHeight = 0
+        decoder?.stop()
+        decoder = null
+        videoSurface.visibility = View.GONE
+        videoSurface.setTransform(Matrix())
+        remoteView.clearExternalVideo()
     }
 
     /** Fecha teclado virtual e painel de teclas para a proxima sessao comecar limpa. */
@@ -758,6 +914,7 @@ class MainActivity : Activity(), RemoteView.Listener {
         connectBtn.isEnabled = true
         pairBtn.isEnabled = true
         resetTransientUi()
+        resetVideo()
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         connectRoot.visibility = View.VISIBLE
         remoteRoot.visibility = View.GONE
@@ -819,6 +976,7 @@ class MainActivity : Activity(), RemoteView.Listener {
         pairBtn.isEnabled = true
         remoteView.resetZoom()
         resetTransientUi()
+        resetVideo()
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         connectRoot.visibility = View.VISIBLE
         remoteRoot.visibility = View.GONE
@@ -829,6 +987,7 @@ class MainActivity : Activity(), RemoteView.Listener {
         if (!connected) return
         val parts = ArrayList<String>(4)
         if (deviceName.isNotEmpty()) parts.add(deviceName)
+        parts.add(if (videoMode) "H.264" else "JPEG")
         parts.add("$fpsNow fps")
         parts.add("$latencyMs ms")
         statusText.text = parts.joinToString("  •  ")
@@ -938,7 +1097,10 @@ class MainActivity : Activity(), RemoteView.Listener {
         val preset = presets[presetIndex]
         qualityBtn.text = "Q: ${preset.label}"
         prefs.edit().putInt("preset", presetIndex).apply()
-        client?.configure(preset.width, preset.quality, preset.fps)
+        client?.configure(preset.width, preset.quality, preset.fps, preset.bitrate)
+        if (preset.fps >= 60 && preset.width > 1280) {
+            toast("Preset experimental: pode cair para 720p60/720p30")
+        }
     }
 
     private fun cycleMonitor() {
