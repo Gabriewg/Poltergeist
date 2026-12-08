@@ -145,9 +145,11 @@ rendering/gesture layer. No remote-desktop framework (VNC, RDP, WebRTC) is used.
 - **Custom protocol instead of VNC/RDP.** The goal was to learn and control the
   whole pipeline: capture, encode, transport, input injection. A ~10-message
   protocol keeps the server small and the latency predictable.
-- **JPEG over TCP, not H.264 over UDP.** JPEG is stateless and cheap to encode;
-  TCP gives ordering and reliability on LAN/USB without a jitter buffer. The cost
-  is bandwidth, which is acceptable at 30 fps / 1280 px. H.264 is on the roadmap.
+- **JPEG over TCP by default, H.264 when available.** JPEG is stateless and
+  cheap to encode; TCP gives ordering and reliability on LAN/USB without a
+  jitter buffer. When the app advertises MediaCodec support and the server has a
+  working H.264 encoder (PyAV), the stream switches to H.264 without losing the
+  JPEG path. The fallback is automatic.
 - **Frame dropping under backpressure.** Reading the transport buffer size lets
   the server skip frames when the client cannot keep up, keeping latency flat
   instead of growing a queue.
@@ -241,7 +243,7 @@ history). The server prints its version, IP addresses, the public-key
 fingerprint and the pairing QR:
 
 ```
-[2026-01-01 12:00:00] versao 2.1.0
+[2026-01-01 12:00:00] versao 2.2.0
 [2026-01-01 12:00:00] TLS 1.3 ativo (certificado ECDSA P-256).
 [2026-01-01 12:00:00] impressao digital da chave publica (confira no app):
 [2026-01-01 12:00:00]   nkIw NS/a dvHD L5Fg ipLe G0/t /KuQ B7Lm 7bgt TohR vYc=
@@ -271,6 +273,8 @@ console options:
 | `--width` | `1600` | Initial video width |
 | `--quality` | `70` | Initial JPEG quality |
 | `--fps` | `30` | Initial FPS |
+| `--video` | `auto` | `auto` (H.264 when the app supports it), `h264` or `jpeg` |
+| `--encoder` | `auto` | `auto`, `h264_qsv`, `h264_nvenc`, `h264_amf` or `libx264` |
 | `--no-gpu` | — | Forces GDI (`mss`) capture instead of DXGI |
 | `--pair-ttl` | `180` | QR validity in seconds (30–600) |
 | `--no-qr` | — | Does not show the QR at startup (press `q` in the console) |
@@ -349,20 +353,42 @@ Every message in both directions:
 | Type | Direction | Payload |
 |---|---|---|
 | `0x01` VIDEO | server → app | `[2 bytes cursorX][2 bytes cursorY][JPEG]` |
-| `0x02` SCREEN | server → app | JSON `{name, version, w, h, monitor, monitors, tls}` |
+| `0x02` SCREEN | server → app | JSON `{name, version, w, h, monitor, monitors, tls, codec, encoder, fps, bitrate, vw, vh, auto?}` |
 | `0x03` CURSOR | server → app | `[2 bytes cursorX][2 bytes cursorY]` (cursor only) |
-| `0x10` HELLO | app → server | JSON `{v:3, name, width, quality, fps, mac}` + `pid` (QR) or `device` |
+| `0x10` HELLO | app → server | JSON `{v:4, name, width, quality, fps, bitrate, video, mac}` + `pid` (QR) or `device` |
 | `0x11` INPUT | app → server | Event JSON |
 | `0x12` INFO | server → app | JSON `{warn?, on?, error?}` (non-fatal warning or fatal error) |
 | `0x13/0x14` PING/PONG | both | JSON `{ts}` (latency) |
 | `0x15` CHALLENGE | server → app | JSON `{v, kdf, iter, salt, nonce, auth}` |
 | `0x16` PAIR_OK | server → app | JSON `{v, id, key, name}` (device credential, pairing only) |
+| `0x17` VIDEO_H264 | server → app | `[2 bytes cursorX][2 bytes cursorY][1 byte flags][Annex-B]` (bit0 = keyframe) |
+| `0x18` VIDEO_CONFIG | server → app | `[2 bytes width][2 bytes height][SPS/PPS Annex-B]` |
 
 `INFO` with `{"warn":"secure_desktop","on":true}` (UAC/lock/login) or
 `{"warn":"admin_window","on":true}` (elevated window) is **non-fatal**: the app
 shows a banner, keeps gestures and the session, and hides the banner on
 `{"warn":"","on":false}`. Warnings are sent only on state changes; older servers
 omit the field and older apps ignore it. `error` remains fatal.
+
+### H.264 video (optional, with fallback)
+
+The app advertises the codecs it accepts in `HELLO` (`video: ["h264","jpeg"]`)
+and the target bitrate. If the server has PyAV and a usable encoder
+(`h264_qsv`, `h264_nvenc`, `h264_amf` or `libx264`), it answers with
+`codec: "h264"` in `SCREEN` and sends `0x18` (SPS/PPS) followed by `0x17`. The
+app decodes straight into the `TextureView` with **MediaCodec**; `RemoteView`
+becomes a transparent cursor/gesture layer.
+
+If the app is old, PyAV/encoder is missing, the phone decoder fails, or the user
+asks for JPEG (`{"t":"r","video":"jpeg"}`), video falls back to JPEG (`0x01`)
+without dropping the session. The app can request an IDR keyframe with
+`{"t":"key"}` (used when opening the decoder or after a resync).
+
+60 fps presets are **optional** and 30 fps remains the default. `Fluida 60`
+(720p60) is the guaranteed target; `60 exp.` and `1080p60` are experimental. If
+capture+encode does not fit the interval for two 2-second windows, the server
+steps down to 720p60 and then 720p30 and tells the app via `SCREEN` with
+`auto: true`.
 
 ### Handshake
 
@@ -438,12 +464,14 @@ Everything below runs without a phone:
 cd server
 .venv\Scripts\python.exe test_pair.py                      # 18 pairing tests
 .venv\Scripts\python.exe test_client.py 127.0.0.1 8765 40 SEU_PIN
+.venv\Scripts\python.exe test_client.py 127.0.0.1 8765 120 SEU_PIN --video h264 --fps 60 --width 1280 --save-h264 frame.h264
 .venv\Scripts\python.exe test_client.py 127.0.0.1 8765 0 "" --show-fingerprint
 ```
 
 The headless client performs the same handshake as the app (TLS 1.3 +
-challenge/HMAC), saves `frame.jpg` and moves the PC cursor to the center — if the
-cursor moves, the whole chain (capture → network → injection) works.
+challenge/HMAC), saves `frame.jpg` (or decodes `frame.h264` with `--video h264`)
+and moves the PC cursor to the center — if the cursor moves, the whole chain
+(capture → network → injection) works.
 
 Verified scenarios:
 
@@ -481,7 +509,7 @@ same approach used by mainstream remote-access tools.
 
 ## Roadmap
 
-- [ ] H.264/MediaCodec video (less bandwidth, more FPS)
+- [x] H.264/MediaCodec video (less bandwidth, more FPS)
 - [ ] PC audio → phone
 - [ ] File transfer (drag and drop)
 - [ ] Clipboard sync (copy and paste between PC and phone)

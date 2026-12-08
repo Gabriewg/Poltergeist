@@ -208,7 +208,7 @@ shell). O servidor mostra a versão, os IPs e a impressão digital da chave
 pública:
 
 ```
-[2026-01-01 12:00:00] versao 2.1.0
+[2026-01-01 12:00:00] versao 2.2.0
 [2026-01-01 12:00:00] TLS 1.3 ativo (certificado ECDSA P-256).
 [2026-01-01 12:00:00] impressao digital da chave publica (confira no app):
 [2026-01-01 12:00:00]   nkIw NS/a dvHD L5Fg ipLe G0/t /KuQ B7Lm 7bgt TohR vYc=
@@ -239,6 +239,8 @@ opções de console:
 | `--width` | `1600` | Largura inicial do vídeo |
 | `--quality` | `70` | Qualidade JPEG inicial |
 | `--fps` | `30` | FPS inicial |
+| `--video` | `auto` | `auto` (H.264 quando o app suportar), `h264` ou `jpeg` |
+| `--encoder` | `auto` | `auto`, `h264_qsv`, `h264_nvenc`, `h264_amf` ou `libx264` |
 | `--no-gpu` | — | Força captura GDI (`mss`) em vez de DXGI |
 | `--pair-ttl` | `180` | Validade do QR em segundos (30 a 600) |
 | `--no-qr` | — | Não mostra o QR ao iniciar (use `q` no console) |
@@ -490,14 +492,16 @@ Toda mensagem nos dois sentidos:
 | Tipo | Direção | Payload |
 |---|---|---|
 | `0x01` VIDEO | servidor → app | `[2 bytes cursorX][2 bytes cursorY][JPEG]` |
-| `0x02` SCREEN | servidor → app | JSON `{name, version, w, h, monitor, monitors, tls}` |
+| `0x02` SCREEN | servidor → app | JSON `{name, version, w, h, monitor, monitors, tls, codec, encoder, fps, bitrate, vw, vh, auto?}` |
 | `0x03` CURSOR | servidor → app | `[2 bytes cursorX][2 bytes cursorY]` (só o cursor) |
-| `0x10` HELLO | app → servidor | JSON `{v:3, name, width, quality, fps, mac}` + `pid` (QR) ou `device` (aparelho) |
+| `0x10` HELLO | app → servidor | JSON `{v:4, name, width, quality, fps, bitrate, video, mac}` + `pid` (QR) ou `device` (aparelho) |
 | `0x11` INPUT | app → servidor | JSON do evento |
 | `0x12` INFO | servidor → app | JSON `{warn?, on?, error?}` (aviso não fatal ou erro fatal) |
 | `0x13/0x14` PING/PONG | ambos | JSON `{ts}` (latência) |
 | `0x15` CHALLENGE | servidor → app | JSON `{v, kdf, iter, salt, nonce, auth}` |
 | `0x16` PAIR_OK | servidor → app | JSON `{v, id, key, name}` (credencial do aparelho, só no pareamento) |
+| `0x17` VIDEO_H264 | servidor → app | `[2 bytes cursorX][2 bytes cursorY][1 byte flags][Annex-B]` (bit0 = keyframe) |
+| `0x18` VIDEO_CONFIG | servidor → app | `[2 bytes largura][2 bytes altura][SPS/PPS Annex-B]` |
 
 O `INFO` com `{"warn":"secure_desktop","on":true}` (UAC/bloqueio/login) ou
 `{"warn":"admin_window","on":true}` (janela elevada) é **não fatal**: o app
@@ -505,6 +509,26 @@ mostra um banner, mantém os gestos e a conexão, e esconde o banner quando cheg
 `{"warn":"","on":false}`. O aviso só é enviado quando o estado muda; servidores
 antigos não mandam esse campo e apps antigos o ignoram. O campo `error`
 continua sendo fatal, como antes.
+
+### Vídeo H.264 (opcional, com fallback)
+
+O app anuncia em `HELLO` os codecs que aceita (`video: ["h264","jpeg"]`) e o
+bitrate alvo. Se o servidor tiver o PyAV e um encoder utilizável (`h264_qsv`,
+`h264_nvenc`, `h264_amf` ou `libx264`), ele responde com `codec: "h264"` no
+`SCREEN` e passa a mandar `0x18` (SPS/PPS) seguido de `0x17`. O app decodifica
+direto no `TextureView` com **MediaCodec** e usa o `RemoteView` só como camada
+transparente de cursor/gestos.
+
+Se o app for antigo, se o PyAV/encoder não existir, se o decoder do aparelho
+falhar ou se o usuário pedir JPEG (`{"t":"r","video":"jpeg"}`), o vídeo volta
+para JPEG (`0x01`) sem derrubar a sessão. O app também pode pedir um keyframe
+(IDR) com `{"t":"key"}` — usado ao abrir o decoder ou depois de um resync.
+
+Presets com 60 fps são **opcionais** e o padrão continua 30 fps. O preset
+`Fluida 60` (720p60) é o alvo garantido; `60 exp.` (1600×900) e `1080p60` são
+experimentais. Se o trabalho de captura+encode não couber no intervalo por
+duas janelas de 2 s, o servidor reduz sozinho para 720p60 e depois 720p30 e
+avisa o app pelo `SCREEN` com `auto: true`.
 
 ### Handshake (PIN por desafio-resposta e credencial)
 
@@ -557,6 +581,12 @@ Cliente de vídeo, sem precisar do celular:
 
 ```powershell
 .venv\Scripts\python.exe test_client.py 127.0.0.1 8765 40 SEU_PIN
+```
+
+Para validar o fluxo H.264 (sem o celular) e salvar/decodificar o bitstream:
+
+```powershell
+.venv\Scripts\python.exe test_client.py 127.0.0.1 8765 120 SEU_PIN --video h264 --fps 60 --width 1280 --bitrate 6000000 --save-h264 frame.h264
 ```
 
 O cliente faz o mesmo handshake do app (TLS 1.3 + desafio/HMAC). Para ver a
@@ -702,7 +732,7 @@ remoto.
 
 ## 9. Roadmap
 
-- [ ] Vídeo com H.264/MediaCodec (menos banda, mais FPS)
+- [x] Vídeo com H.264/MediaCodec (menos banda, mais FPS)
 - [ ] Áudio do PC → celular
 - [ ] Transferência de arquivos (arrastar e soltar)
 - [ ] Sincronização da área de transferência (copiar e colar entre PC e celular)

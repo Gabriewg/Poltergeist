@@ -3,6 +3,35 @@
 Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 O histórico detalhado de cada mudança fica no `git log`.
 
+## [2.2.0] - 2026-12-08
+
+### Adicionado
+
+- **Vídeo H.264 opcional** no servidor, com encoder in-process via PyAV
+  (`h264_qsv`, `h264_nvenc`, `h264_amf` ou `libx264`) e JPEG como fallback.
+- App Android decodifica H.264 direto no `TextureView` com **MediaCodec**, em
+  uma thread própria; o `RemoteView` vira uma camada transparente de cursor e
+  gestos, aplicando zoom/pan no vídeo.
+- Protocolo v4: `HELLO` anuncia `video: ["h264","jpeg"]` e `bitrate`;
+  `VIDEO_CONFIG` (`0x18`) leva SPS/PPS e `VIDEO_H264` (`0x17`) leva um access
+  unit Annex-B por mensagem. O `SCREEN` informa `codec`, `encoder`, `fps`,
+  `bitrate`, `vw`/`vh` e `auto`.
+- Presets de **60 fps opcionais** (`Fluida 60` 720p60 garantido, `60 exp.` e
+  `1080p60` experimentais), mantendo **30 fps como padrão**. Se o encoder não
+  acompanhar, o servidor reduz sozinho para 720p60 e depois 720p30 e avisa o app.
+- Pedido de keyframe (`{"t":"key"}`) para o decoder recuperar a imagem, e troca
+  de codec em tempo real (`{"t":"r","video":"jpeg"|"h264"}`) sem derrubar a
+  sessão. App antigo ↔ servidor novo e app novo ↔ servidor antigo continuam
+  funcionando (o app novo cai para JPEG com servidor antigo).
+
+### Mudado
+
+- `requirements.txt` passa a incluir `av>=19.0.2`; o `.exe` empacota o
+  PyAV/FFmpeg pelo hook oficial do PyInstaller quando disponível.
+- O `test_client.py` aceita `--video h264`, `--fps`, `--width`, `--bitrate` e
+  `--save-h264` para validar o fluxo sem celular.
+- Versões: servidor `2.2.0`, app `2.2.0` (versionCode 12).
+
 ## [2.1.0] - 2026-12-04
 
 ### Adicionado
