@@ -246,8 +246,10 @@ def to_frame(
 ):
     """Converte a captura (BGR do dxcam, BGRA do mss) no formato do encoder.
 
-    `fast` (60 fps) troca INTER_AREA por INTER_LINEAR: o resize de 1080p para
-    720p cai de ~15,8 ms para ~9,9 ms nesta classe de maquina.
+    `fast` troca INTER_AREA por INTER_LINEAR. Em 30 fps (padrao) e em 60 fps o
+    gargalo e' o mesmo: 1366x768 -> 1280x720 cai de ~5,7 ms para ~1,7 ms, o que
+    mantem o quadro inteiro dentro dos 33 ms. Sem `fast` sobra pouco para o
+    encoder + rede, e o loop oscila abaixo de 30.
     """
     src_h, src_w = arr.shape[:2]
     if (width, height) != (src_w, src_h):
@@ -339,7 +341,9 @@ class H264Stream:
         if self._ctx is None or self.config is None:
             raise H264Unavailable("encoder H.264 nao configurado")
         width, height, fps, _ = self.config
-        fast = fps >= 50
+        # INTER_LINEAR tambem em 30 fps: o resize passa a custar ~1,7 ms em vez
+        # de ~5,7 ms, folga necessaria para o encoder + envio caberem no quadro.
+        fast = fps >= 30
         plane = to_frame(arr, is_bgr, width, height, self._pix_fmt, fast=fast)
         frame = av.VideoFrame.from_ndarray(plane, format=self._pix_fmt)
 

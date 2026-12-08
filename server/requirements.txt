@@ -14,6 +14,7 @@ pystray>=0.19.5
 # O wheel do PyPI ja traz o FFmpeg e os encoders de hardware disponiveis.
 av>=19.0.2
 
-# Opcional (Windows): captura via GPU com Desktop Duplication.
-# Sem ele o servidor cai automaticamente para GDI (mss) e continua funcionando.
-# dxcam
+# Captura via GPU com Desktop Duplication (DXGI). E' o que sustenta os 30 fps
+# no .exe; sem ele o servidor cai para GDI (mss) e fica bem mais lento.
+dxcam>=0.3.0
+comtypes>=1.4.17

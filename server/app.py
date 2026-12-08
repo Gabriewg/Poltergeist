@@ -71,6 +71,9 @@ def main(argv=None) -> int:
         return 1
 
     _prepare_streams()
+    # Mesmo timer de 1 ms que o server.py usa: sem isso o asyncio.sleep do
+    # pacing arredonda para ~15 ms e o video nao sustenta 30/60 fps na GUI.
+    srv._set_timer_resolution(True)  # noqa: SLF001 - mesmo pacote
     escala = platform_win.enable_dpi_awareness()
     T.set_scale(escala)
     _app_user_model_id()
@@ -103,7 +106,10 @@ def main(argv=None) -> int:
         no_gpu=args.no_gpu,
     )
     MainWindow(root, host, log_queue)
-    root.mainloop()
+    try:
+        root.mainloop()
+    finally:
+        srv._set_timer_resolution(False)  # noqa: SLF001 - mesmo pacote
     return 0
 
 

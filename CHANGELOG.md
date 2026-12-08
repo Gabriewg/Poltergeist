@@ -21,6 +21,14 @@ O histórico detalhado de cada mudança fica no `git log`.
 - **Troca de preset de fps em tempo real.** O intervalo de pacing era calculado
   só na entrada do loop e continuava no ritmo antigo (30 fps pedia ~50). Agora é
   relido a cada quadro nos loops H.264 e JPEG.
+- **Timer de 1 ms no `.exe`.** A janela (`app.py`) não chamava
+  `timeBeginPeriod(1)`, então o `asyncio.sleep` do pacing arredondava para
+  ~15,6 ms e o vídeo oscilava em 25–28 fps. Agora a GUI liga o timer no início e
+  desliga no `finally` do `mainloop`.
+- **Resize em 30 fps.** A conversão usava `INTER_AREA` fora do modo 60 fps
+  (~5,7 ms para 1366x768 → 1280x720); agora usa `INTER_LINEAR` (~1,7 ms), o que
+  deixa o quadro inteiro dentro dos 33 ms e firma os 30 fps nas presets Alta e
+  Média.
 
 ### Adicionado
 
@@ -28,6 +36,12 @@ O histórico detalhado de cada mudança fica no `git log`.
 - Troca de preset força keyframe e reenvia SPS/PPS, refazendo o enquadramento
   mesmo com a tela parada.
 - Roadmap: pipeline de vídeo em thread própria para buscar 60 fps estáveis.
+- `.exe` agora empacota o **dxcam/DXGI** junto com o PyAV. Sem ele a captura
+  caía para GDI e o H.264 em 720p ficava em ~18 fps no servidor real.
+
+### Versões
+
+- Servidor `2.2.1`, app `2.2.1` (versionCode 13).
 
 ## [2.2.0] - 2026-12-08
 

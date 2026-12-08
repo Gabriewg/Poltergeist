@@ -4,7 +4,8 @@
 
 Nada de segredo entra aqui: pin.txt, cert.pem, key.pem, devices.json e
 auth_state.json sao criados em %LOCALAPPDATA%\\Poltergeist na primeira execucao.
-O dxcam fica de fora (dependencia opcional): sem ele o servidor usa GDI.
+O dxcam vai junto: ele usa Desktop Duplication (DXGI) e sustenta os 30 fps;
+sem ele o servidor cai para GDI, que nao acompanha o H.264 em 720p.
 
 O PyAV/FFmpeg (video H.264) e' coletado pelo hook oficial `hook-av` do
 pyinstaller-hooks-contrib, inclusive as DLLs de site-packages/av.libs. Se o
@@ -34,8 +35,6 @@ a = Analysis(
     hooksconfig={},
     runtime_hooks=[],
     excludes=[
-        "dxcam",        # opcional: sem ele a captura cai para GDI
-        "comtypes",     # so' era usado pelo dxcam
         "pytest",
         "tkinter.test",
     ],

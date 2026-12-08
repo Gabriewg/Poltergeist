@@ -9,8 +9,8 @@ do funcionamento. Este documento descreve o que o projeto protege, o que ele
 
 | Componente | Versão | Suporte de segurança |
 |---|---|---|
-| Servidor (`server/`) | 2.2.0 | Sim |
-| App Android | 2.2.0 | Sim |
+| Servidor (`server/`) | 2.2.1 | Sim |
+| App Android | 2.2.1 | Sim |
 | Versões anteriores | ≤ 2.0.2 | Não |
 
 Correções de segurança são aplicadas na versão atual. Se você usa uma versão
