@@ -288,6 +288,11 @@ class Grabber:
         # EnumDisplayMonitors). Sem esse mapa o video vinha de um monitor e os
         # cliques iam para outro.
         self._dxgi_outputs: dict[int, int] = {}
+        # Cache curto da lista de monitores: `mss.monitors` enumera os displays
+        # a cada acesso e isso custava ~1 ms por quadro a 60 fps. Monitores
+        # mudam raramente; 2 s de validade e' suficiente.
+        self._mons: list[dict] | None = None
+        self._mons_at = 0.0
 
     # -- gerenciamento de backend (sempre na thread do pool)
 
@@ -348,7 +353,7 @@ class Grabber:
             return self._cam
         self._drop_camera()
 
-        monitors = self._ordered_monitors()
+        monitors = self._monitors_cached()
         mon = monitors[index]
         target = (mon["left"], mon["top"], mon["width"], mon["height"])
         total = max(1, len(monitors) - 1)  # mss[0] = tela virtual inteira
@@ -417,6 +422,13 @@ class Grabber:
     def _monitor_list(self) -> list[dict]:
         return self._ordered_monitors()
 
+    def _monitors_cached(self) -> list[dict]:
+        agora = time.monotonic()
+        if self._mons is None or agora - self._mons_at > 2.0:
+            self._mons = self._ordered_monitors()
+            self._mons_at = agora
+        return self._mons
+
     def monitors(self) -> list[dict]:
         return self._pool.submit(self._monitor_list).result(5)
 
@@ -459,7 +471,7 @@ class Grabber:
         ser reaproveitado.
         """
         self._last_capture_at = time.monotonic()
-        monitors = self._ordered_monitors()
+        monitors = self._monitors_cached()
         index = self.monitor_index if 0 < self.monitor_index < len(monitors) else 1
         mon = monitors[index]
         self.bbox = (mon["left"], mon["top"], mon["width"], mon["height"])
@@ -602,7 +614,9 @@ class Grabber:
     def _is_black(arr: np.ndarray) -> bool:
         """Quadro 100% preto? (ignora o canal alfa do mss, que vem em 255)"""
         try:
-            pixels = arr[:, :, :3] if arr.ndim == 3 else arr
+            # Amostra 1/16 dos pixels: basta para detectar a area segura preta
+            # e evita varrer 3 MB por quadro a 60 fps.
+            pixels = arr[::4, ::4, :3] if arr.ndim == 3 else arr[::4, ::4]
             return bool(pixels.size) and int(pixels.max()) <= 2
         except Exception:  # noqa: BLE001
             return False
@@ -1345,8 +1359,15 @@ class Server:
     @staticmethod
     async def _sleep_until(deadline: float) -> None:
         delay = deadline - time.perf_counter()
-        if delay > 0:
-            await asyncio.sleep(delay)
+        if delay <= 0:
+            return
+        # O timer padrao do Windows arredonda sleeps curtos para ~15 ms.
+        # Dormir so' ate' ~1,5 ms antes do alvo e girar o resto mantem o
+        # ritmo de 60 fps (o spin e' curto e so' afeta a thread do video).
+        if delay > 0.0015:
+            await asyncio.sleep(delay - 0.0015)
+        while time.perf_counter() < deadline:
+            pass
 
     # -------------------------------------------------------------- entrada
 
@@ -1935,11 +1956,29 @@ def configure_pin(tls_enabled: bool, provided: str) -> int:
     return 0
 
 
+def _set_timer_resolution(high: bool) -> None:
+    """Ativa/desativa o timer de 1 ms do Windows.
+
+    Sem isso, `asyncio.sleep` arredonda sleeps curtos para ~15 ms e o loop de
+    video nao sustenta 60 fps, mesmo com trabalho abaixo de 16,7 ms.
+    """
+    try:
+        import ctypes
+
+        fn = ctypes.windll.winmm.timeBeginPeriod
+        if not high:
+            fn = ctypes.windll.winmm.timeEndPeriod
+        fn(1)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def main() -> None:
     if sys.platform != "win32":
         print("Este servidor usa APIs do Windows (SendInput). Rode no Windows.")
         raise SystemExit(1)
 
+    _set_timer_resolution(True)
     setup_logging()
     _silence_comtypes_shutdown()
 
@@ -2045,6 +2084,7 @@ def main() -> None:
         # libera dxcam/mss antes do interpretador desmontar os objetos COM
         if server is not None:
             server.grabber.close()
+        _set_timer_resolution(False)
         logging.shutdown()
 
 
