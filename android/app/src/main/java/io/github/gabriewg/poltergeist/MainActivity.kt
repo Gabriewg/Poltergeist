@@ -4,6 +4,7 @@ package io.github.gabriewg.poltergeist
 import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.DownloadManager
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.ActivityInfo
@@ -11,10 +12,12 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Matrix
 import android.graphics.SurfaceTexture
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
@@ -26,10 +29,12 @@ import android.view.animation.AnimationUtils
 import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
 import com.google.zxing.integration.android.IntentIntegrator
 import org.json.JSONObject
+import java.util.Locale
 
 class MainActivity : Activity(), RemoteView.Listener {
 
@@ -88,6 +93,12 @@ class MainActivity : Activity(), RemoteView.Listener {
     private lateinit var keysPanel: View
     private lateinit var keysRow: LinearLayout
     private lateinit var kbInput: EditText
+    private lateinit var filesBtn: TextView
+    private lateinit var filesPanel: View
+    private lateinit var filesTitle: TextView
+    private lateinit var filesInfo: TextView
+    private lateinit var filesProgress: ProgressBar
+    private lateinit var filesOpenBtn: TextView
 
     private var client: RemoteClient? = null
     private var presetIndex = 1
@@ -102,6 +113,21 @@ class MainActivity : Activity(), RemoteView.Listener {
     private var requestedFps = 0
     private var deviceName = ""
 
+    // canal de arquivos (segunda conexao TLS, mesma porta)
+    private var fileClient: FileClient? = null
+    private var filesSupported = false
+    private var filesReady = false
+    private var pickAfterReady = false
+    private var pendingFileFetch = false
+    private var lastFileUi = 0L
+    private var activeHost = ""
+    private var activePort = 8765
+    private var activePin: String? = null
+    private var activeFingerprint: String? = null
+    private var activeDevice: Pair<String, String>? = null
+
+    private val stopFileService = Runnable { FileTransferService.stop(this) }
+
     // video: H.264 via MediaCodec no TextureView, ou JPEG no RemoteView
     private var h264Supported = false
     private var videoMode = false
@@ -111,6 +137,8 @@ class MainActivity : Activity(), RemoteView.Listener {
     private var surfaceTexture: SurfaceTexture? = null
     private var pendingPair: Pairing.Info? = null
     private val REQ_CAMERA = 1001
+    private val REQ_FILES = 4001
+    private val REQ_NOTIFY = 4002
     private val MAX_RETRIES = 10
 
     private val sticky = LinkedHashSet<String>()
@@ -230,6 +258,8 @@ class MainActivity : Activity(), RemoteView.Listener {
         hideBtn.setOnClickListener { setBarsVisible(false) }
         showBtn.setOnClickListener { setBarsVisible(true) }
         monitorBtn.setOnClickListener { cycleMonitor() }
+        filesBtn.setOnClickListener { pickFiles() }
+        filesOpenBtn.setOnClickListener { openDownloads() }
 
         setupKeyboard()
         buildKeys()
@@ -271,10 +301,17 @@ class MainActivity : Activity(), RemoteView.Listener {
         keysPanel = findViewById(R.id.keysPanel)
         keysRow = findViewById(R.id.keysRow)
         kbInput = findViewById(R.id.kbInput)
+        filesBtn = findViewById(R.id.filesBtn)
+        filesPanel = findViewById(R.id.filesPanel)
+        filesTitle = findViewById(R.id.filesTitle)
+        filesInfo = findViewById(R.id.filesInfo)
+        filesProgress = findViewById(R.id.filesProgress)
+        filesOpenBtn = findViewById(R.id.filesOpenBtn)
     }
 
     override fun onDestroy() {
         cancelRetry()
+        stopFiles()
         client?.stop()
         client = null
         decoder?.stop()
@@ -353,6 +390,7 @@ class MainActivity : Activity(), RemoteView.Listener {
         grantResults: IntArray
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_NOTIFY) return
         if (requestCode != REQ_CAMERA) return
         if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
             launchScanner()
@@ -364,6 +402,10 @@ class MainActivity : Activity(), RemoteView.Listener {
 
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode == REQ_FILES) {
+            if (resultCode == RESULT_OK) handlePickedFiles(data)
+            return
+        }
         val result = IntentIntegrator.parseActivityResult(requestCode, resultCode, data)
         if (result != null) {
             val contents = result.contents
@@ -678,6 +720,11 @@ class MainActivity : Activity(), RemoteView.Listener {
         pairToken: String? = null,
         device: Pair<String, String>? = null
     ) {
+        activeHost = host
+        activePort = port
+        activePin = pin
+        activeFingerprint = fingerprint
+        activeDevice = device
         val c = RemoteClient(
             host, port, pin, fingerprint,
             preset.width, preset.quality, preset.fps, preset.bitrate,
@@ -723,6 +770,10 @@ class MainActivity : Activity(), RemoteView.Listener {
                 monitorBtn.text = "MON $monitorIndex"
                 requestedFps = info.optInt("fps", 0)
 
+                filesSupported = info.optBoolean("files_ok", false)
+                filesBtn.alpha = if (filesSupported) 1f else 0.45f
+                if (info.optInt("files", 0) > 0) ensureFileChannel()
+
                 val codec = info.optString("codec", "jpeg")
                 if (codec == "h264") {
                     enterH264(
@@ -764,6 +815,24 @@ class MainActivity : Activity(), RemoteView.Listener {
                 showWarning(kind, on)
             }
 
+            override fun onFilesAvailable(count: Int, from: String) {
+                if (client !== c) return
+                if (count <= 0) return
+                if (filesSupported && connected) {
+                    toast("O PC quer enviar $count arquivo(s)")
+                    // As ofertas so' saem quando um canal de arquivos abre; se o
+                    // atual esta ocioso, reabre para buscá-las.
+                    val atual = fileClient
+                    if (atual == null) {
+                        ensureFileChannel()
+                    } else if (!atual.isBusy) {
+                        reopenFileChannel()
+                    } else {
+                        pendingFileFetch = true
+                    }
+                }
+            }
+
             override fun onError(message: String) {
                 if (client !== c) return
                 handleFailure(message)
@@ -777,6 +846,7 @@ class MainActivity : Activity(), RemoteView.Listener {
             override fun onFingerprintMismatch(expected: String, actual: String) {
                 if (client !== c) return
                 cancelRetry()
+                stopFiles()
                 val eraPareamento = pendingPair != null
                 pendingPair = null
                 client = null
@@ -894,6 +964,7 @@ class MainActivity : Activity(), RemoteView.Listener {
         keysPanel.visibility = View.GONE
         keysBtn.setBackgroundResource(R.drawable.bg_btn)
         warningBanner.visibility = View.GONE
+        filesPanel.visibility = View.GONE
     }
 
     /**
@@ -934,6 +1005,7 @@ class MainActivity : Activity(), RemoteView.Listener {
 
     private fun handleFailure(message: String) {
         cancelRetry()
+        stopFiles()
         val c = client
         client = null
         c?.stop()
@@ -996,6 +1068,7 @@ class MainActivity : Activity(), RemoteView.Listener {
 
     private fun disconnect() {
         cancelRetry()
+        stopFiles()
         val c = client
         client = null
         c?.stop()
@@ -1045,6 +1118,331 @@ class MainActivity : Activity(), RemoteView.Listener {
         }
         warningBanner.text = texto
         warningBanner.visibility = View.VISIBLE
+    }
+
+    // ------------------------------------------------------------ arquivos
+
+    /**
+     * Abre a segunda conexao TLS (mesma porta) que carrega as transferencias.
+     * O video e os toques continuam na conexao de controle.
+     */
+    private fun ensureFileChannel() {
+        if (!connected || !filesSupported) return
+        if (fileClient != null) return
+        val fingerprint = activeFingerprint ?: return
+        if (activeHost.isEmpty() || fingerprint.isEmpty()) return
+        val device = activeDevice ?: loadDevice()
+        val c = FileClient(
+            applicationContext,
+            activeHost,
+            activePort,
+            activePin,
+            fingerprint,
+            pairToken = null,
+            deviceId = device?.first,
+            deviceKey = device?.second
+        )
+        c.listener = makeFileListener(c)
+        fileClient = c
+        c.start()
+    }
+
+    private fun reopenFileChannel() {
+        if (!connected || !filesSupported) return
+        val c = fileClient
+        fileClient = null
+        filesReady = false
+        try {
+            c?.stop()
+        } catch (_: Exception) {
+        }
+        ensureFileChannel()
+    }
+
+    private fun maybeFetchPending() {
+        if (!pendingFileFetch) return
+        val c = fileClient
+        if (c == null) {
+            pendingFileFetch = false
+            ensureFileChannel()
+        } else if (!c.isBusy) {
+            pendingFileFetch = false
+            reopenFileChannel()
+        }
+    }
+
+    private fun makeFileListener(c: FileClient): FileClient.Listener =
+        object : FileClient.Listener {
+            override fun onReady(ready: FileClient.Ready) {
+                if (fileClient !== c) return
+                filesReady = true
+                if (pickAfterReady) {
+                    pickAfterReady = false
+                    launchFilesPicker()
+                }
+            }
+
+            override fun onOffers(
+                batch: Long,
+                from: String,
+                offers: List<FileClient.Offer>
+            ) {
+                if (fileClient !== c) return
+                showOffersDialog(c, batch, offers)
+            }
+
+            override fun onProgress(
+                sending: Boolean,
+                name: String,
+                done: Long,
+                total: Long
+            ) {
+                if (fileClient !== c) return
+                updateFileProgress(sending, name, done, total)
+            }
+
+            override fun onSaved(name: String, size: Long) {
+                if (fileClient !== c) return
+                filesPanel.visibility = View.VISIBLE
+                filesTitle.text = "Salvo: $name"
+                filesProgress.progress = 100
+                filesInfo.text = "Download/Poltergeist • ${formatSize(size)}"
+                FileTransferService.notifySaved(this@MainActivity, name)
+                toast("Salvo em Download/Poltergeist: $name")
+                touchFileService()
+                maybeFetchPending()
+            }
+
+            override fun onSent(name: String, size: Long) {
+                if (fileClient !== c) return
+                toast("Enviado para o PC: $name")
+                touchFileService()
+            }
+
+            override fun onBatchDone(sending: Boolean, ok: Boolean) {
+                if (fileClient !== c) return
+                if (sending && ok) toast("Envio concluído")
+                ui.postDelayed({
+                    if (filesPanel.visibility == View.VISIBLE) {
+                        filesPanel.visibility = View.GONE
+                    }
+                }, 2500)
+                touchFileService()
+                maybeFetchPending()
+            }
+
+            override fun onError(message: String) {
+                if (fileClient !== c) return
+                toast(message)
+                filesInfo.text = message
+                maybeFetchPending()
+            }
+
+            override fun onClosed() {
+                if (fileClient !== c) return
+                filesReady = false
+                pickAfterReady = false
+                fileClient = null
+                // Se um aviso de arquivos chegou enquanto o canal estava
+                // ocupado, agora e' a hora de reabrir para buscar as ofertas.
+                maybeFetchPending()
+            }
+        }
+
+    private fun stopFiles() {
+        filesReady = false
+        pickAfterReady = false
+        pendingFileFetch = false
+        fileClient?.stop()
+        fileClient = null
+        filesPanel.visibility = View.GONE
+        ui.removeCallbacks(stopFileService)
+        FileTransferService.stop(this)
+    }
+
+    private fun pickFiles() {
+        if (!connected) {
+            toast("Conecte ao PC primeiro")
+            return
+        }
+        if (!filesSupported) {
+            toast("Atualize o servidor no PC para transferir arquivos")
+            return
+        }
+        maybeRequestNotifications()
+        if (filesReady && fileClient != null) {
+            launchFilesPicker()
+            return
+        }
+        pickAfterReady = true
+        ensureFileChannel()
+        if (fileClient == null) {
+            pickAfterReady = false
+            toast("Canal de arquivos indisponível")
+        } else {
+            toast("Abrindo canal de arquivos…")
+        }
+    }
+
+    private fun launchFilesPicker() {
+        try {
+            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "*/*"
+                putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+            }
+            @Suppress("DEPRECATION")
+            startActivityForResult(intent, REQ_FILES)
+        } catch (_: Exception) {
+            toast("Nenhum seletor de arquivos disponível")
+        }
+    }
+
+    private fun maybeRequestNotifications() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(
+                arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIFY
+            )
+        }
+    }
+
+    private fun handlePickedFiles(data: Intent?) {
+        if (data == null) return
+        val uris = ArrayList<Uri>()
+        val clip = data.clipData
+        if (clip != null) {
+            for (i in 0 until clip.itemCount) {
+                clip.getItemAt(i)?.uri?.let { uris.add(it) }
+            }
+        } else {
+            data.data?.let { uris.add(it) }
+        }
+        if (uris.isEmpty()) {
+            toast("Nenhum arquivo selecionado")
+            return
+        }
+        // Metadados do SAF podem ser lentos; resolve fora da thread da UI.
+        Thread {
+            val picked = FileClient.describeAll(applicationContext, uris)
+            ui.post {
+                if (isFinishing || isDestroyed) return@post
+                if (picked.isEmpty()) {
+                    toast("Nenhum arquivo legível")
+                } else {
+                    showSendConfirm(picked)
+                }
+            }
+        }.start()
+    }
+
+    private fun showSendConfirm(picked: List<FileClient.Picked>) {
+        val total = picked.sumOf { it.size }
+        val linhas = picked.take(10)
+            .joinToString("\n") { "• ${it.name} (${formatSize(it.size)})" }
+        val extra = if (picked.size > 10) "\n… e mais ${picked.size - 10}" else ""
+        AlertDialog.Builder(this)
+            .setTitle("Enviar ${picked.size} arquivo(s) para o PC?")
+            .setMessage(
+                "$linhas$extra\n\nTotal: ${formatSize(total)}\n\n" +
+                    "O PC vai pedir confirmação antes de receber."
+            )
+            .setPositiveButton("Enviar") { _, _ -> beginSend(picked) }
+            .setNegativeButton("Cancelar", null)
+            .show()
+    }
+
+    private fun beginSend(picked: List<FileClient.Picked>) {
+        val c = fileClient
+        if (c == null || !filesReady) {
+            toast("Canal de arquivos ainda não está pronto")
+            return
+        }
+        filesPanel.visibility = View.VISIBLE
+        filesTitle.text = "Enviando ${picked.size} arquivo(s)…"
+        filesProgress.progress = 0
+        filesInfo.text = ""
+        FileTransferService.start(this, filesTitle.text.toString())
+        touchFileService()
+        c.sendFiles(picked)
+    }
+
+    private fun showOffersDialog(
+        c: FileClient,
+        batch: Long,
+        offers: List<FileClient.Offer>
+    ) {
+        if (isFinishing || isDestroyed) {
+            c.answerBatch(batch, false)
+            return
+        }
+        val total = offers.sumOf { it.size }
+        val linhas = offers.take(10)
+            .joinToString("\n") { "• ${it.name} (${formatSize(it.size)})" }
+        val extra = if (offers.size > 10) "\n… e mais ${offers.size - 10}" else ""
+        AlertDialog.Builder(this)
+            .setTitle("O PC quer enviar ${offers.size} arquivo(s)")
+            .setMessage(
+                "$linhas$extra\n\nTotal: ${formatSize(total)}\n\n" +
+                    "Salvar em Download/Poltergeist?\nA oferta expira em 2 minutos."
+            )
+            .setPositiveButton("Aceitar") { _, _ ->
+                maybeRequestNotifications()
+                FileTransferService.start(this, "Recebendo ${offers.size} arquivo(s)…")
+                touchFileService()
+                c.answerBatch(batch, true)
+            }
+            .setNegativeButton("Recusar") { _, _ ->
+                c.answerBatch(batch, false)
+                maybeFetchPending()
+            }
+            .setCancelable(false)
+            .show()
+    }
+
+    private fun updateFileProgress(
+        sending: Boolean,
+        name: String,
+        done: Long,
+        total: Long
+    ) {
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastFileUi < 120 && done < total) return
+        lastFileUi = now
+        filesPanel.visibility = View.VISIBLE
+        filesTitle.text = (if (sending) "Enviando " else "Recebendo ") + name
+        val pct = if (total > 0) ((done * 100) / total).toInt() else 0
+        filesProgress.progress = pct
+        filesInfo.text = "${formatSize(done)} de ${formatSize(total)} ($pct%)"
+        FileTransferService.update(filesTitle.text.toString())
+        touchFileService()
+    }
+
+    private fun touchFileService() {
+        ui.removeCallbacks(stopFileService)
+        ui.postDelayed(stopFileService, 6000)
+    }
+
+    private fun openDownloads() {
+        try {
+            startActivity(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS))
+        } catch (_: Exception) {
+            toast("Não foi possível abrir a pasta Downloads")
+        }
+    }
+
+    private fun formatSize(bytes: Long): String {
+        if (bytes < 1024) return "$bytes B"
+        val units = arrayOf("KB", "MB", "GB", "TB")
+        var value = bytes.toDouble() / 1024
+        var i = 0
+        while (value >= 1024 && i < units.size - 1) {
+            value /= 1024
+            i++
+        }
+        return String.format(Locale.US, "%.1f %s", value, units[i])
     }
 
     // ------------------------------------------------------------ descoberta

@@ -83,6 +83,13 @@ class RemoteClient(
          * "admin_window" (janela elevada). Servidores antigos nao mandam isso.
          */
         fun onWarning(kind: String, on: Boolean) {}
+
+        /**
+         * O PC enfileirou arquivos para este aparelho. O app abre o canal de
+         * arquivos (segunda conexao, mesma porta) para buscar as ofertas.
+         * Servidores antigos nao mandam esta mensagem.
+         */
+        fun onFilesAvailable(count: Int, from: String) {}
     }
 
     var listener: Listener? = null
@@ -302,6 +309,17 @@ class RemoteClient(
                             0
                         }
                         if (ts > 0) latency = (SystemClock.elapsedRealtime() - ts).toInt()
+                    }
+
+                    TYPE_FILES_AVAILABLE -> {
+                        val info = try {
+                            JSONObject(String(payload, Charsets.UTF_8))
+                        } catch (_: Exception) {
+                            JSONObject()
+                        }
+                        val count = info.optInt("count", 0)
+                        val from = info.optString("from", "")
+                        post { listener?.onFilesAvailable(count, from) }
                     }
                 }
             }
@@ -614,10 +632,11 @@ class RemoteClient(
         const val TYPE_PAIR_OK = 0x16
         const val TYPE_VIDEO_H264 = 0x17
         const val TYPE_VIDEO_CONFIG = 0x18
+        const val TYPE_FILES_AVAILABLE = 0x28
 
         private const val MAX_INCOMING = 16 * 1024 * 1024
 
-        private fun tlsContext(expected: String?): SSLContext {
+        internal fun tlsContext(expected: String?): SSLContext {
             val ctx = SSLContext.getInstance("TLS")
             ctx.init(null, arrayOf(PinningTrustManager(expected)), SecureRandom())
             return ctx
