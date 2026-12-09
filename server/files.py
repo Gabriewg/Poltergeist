@@ -651,6 +651,10 @@ class _Session:
 
     async def _ask_batch(self, ofertas: list[Offer]) -> None:
         ofertas.sort(key=lambda o: o.index)
+        log(
+            f"celular {self.device} quer enviar {len(ofertas)} arquivo(s) "
+            f"({sum(o.size for o in ofertas) / (1024 * 1024):.1f} MB)"
+        )
         destino = self.svc.dest_dir()
         dados = {
             "device": self.device,

@@ -312,7 +312,12 @@ class FileClient(
             }
         } catch (e: Exception) {
             if (running) {
-                post { listener?.onError(describe(e)) }
+                // O PC encerra o canal ocioso sem aviso. Nesse caso o EOF e'
+                // esperado e nao deve aparecer como erro para o usuario; so'
+                // avisamos quando havia transferencia em andamento.
+                if (!(e is java.io.EOFException && !isBusy)) {
+                    post { listener?.onError(describe(e)) }
+                }
             }
         } finally {
             running = false
@@ -1011,6 +1016,7 @@ class FileClient(
     }
 
     private fun describe(e: Exception): String = when (e) {
+        is java.io.EOFException -> "canal de arquivos encerrado pelo PC"
         is java.net.SocketTimeoutException -> "canal de arquivos: o PC nao respondeu"
         is java.net.ConnectException -> "canal de arquivos: conexao recusada"
         is java.net.UnknownHostException -> "canal de arquivos: endereco invalido"

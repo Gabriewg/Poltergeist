@@ -11,6 +11,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.IBinder
+import android.os.SystemClock
 
 /**
  * Foreground service que mantem o processo vivo durante uma transferencia.
@@ -87,6 +88,10 @@ class FileTransferService : Service() {
     }
 
     private var lastText = "Transferindo arquivos…"
+    // A barra da Activity atualiza varias vezes por segundo; a notificacao
+    // nao precisa (e o Android passa a descartar/limitar atualizacoes).
+    private var lastPublishedAt = 0L
+    private var lastPublishedText: String? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -110,6 +115,11 @@ class FileTransferService : Service() {
 
     private fun publish(text: String) {
         lastText = text
+        if (text == lastPublishedText) return
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastPublishedAt < 1000L) return
+        lastPublishedAt = now
+        lastPublishedText = text
         val nm = getSystemService(NotificationManager::class.java) ?: return
         try {
             nm.notify(ONGOING_ID, build(text))

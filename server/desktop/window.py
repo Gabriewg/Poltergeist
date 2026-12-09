@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import queue
 import random
@@ -89,6 +90,10 @@ class MainWindow:
         self.host = host
         self.log_queue = log_queue
         self.resource_dir = platform_win.resource_dir()
+        # Um erro dentro de um evento da interface nao pode matar o _poll:
+        # sem ele a janela continua "viva" mas para de receber ofertas,
+        # sessoes e log. Registramos o erro e seguimos.
+        root.report_callback_exception = self._tk_error
 
         self._queue: "queue.Queue" = queue.Queue()
         self._qr_photo = None
@@ -109,6 +114,10 @@ class MainWindow:
         self._last_download_dir = ""
         self._saved_toast: tk.Frame | None = None
         self._saved_toast_after = None
+        # Dialogo de oferta do celular: so' um por vez, e fecha junto com a
+        # oferta (o servidor desiste depois de OFFER_TTL segundos).
+        self._offer_modal: ConfirmModal | None = None
+        self._offer_after = None
 
         self._win_w, self._win_h = self._initial_size()
         # Telas baixas (768p) ou com DPI alto precisam de uma versao mais justa.
@@ -1158,14 +1167,46 @@ class MainWindow:
             self._tray.notify(
                 "Pedido de arquivos", f"{origem} quer enviar {len(arquivos)} arquivo(s)."
             )
-        ConfirmModal(
+        self._dismiss_offer_modal()
+        modal = ConfirmModal(
             self.root,
             "Receber arquivos",
             texto,
             confirm_label="Aceitar",
-            on_confirm=lambda: self.host.answer_file_offer(req, True),
-            on_cancel=lambda: self.host.answer_file_offer(req, False),
-        ).show()
+            on_confirm=lambda: self._answer_offer(req, True),
+            on_cancel=lambda: self._answer_offer(req, False),
+        )
+        self._offer_modal = modal
+        modal.show()
+        self._offer_after = self.root.after(122_000, self._dismiss_offer_modal)
+
+    def _answer_offer(self, req: int, accepted: bool) -> None:
+        self._offer_modal = None
+        if self._offer_after is not None:
+            try:
+                self.root.after_cancel(self._offer_after)
+            except Exception:  # noqa: BLE001
+                pass
+            self._offer_after = None
+        self.host.answer_file_offer(req, accepted)
+
+    def _dismiss_offer_modal(self) -> None:
+        """Fecha o dialogo de oferta (o servidor ja' desistiu ou veio outro)."""
+        modal = self._offer_modal
+        self._offer_modal = None
+        if self._offer_after is not None:
+            try:
+                self.root.after_cancel(self._offer_after)
+            except Exception:  # noqa: BLE001
+                pass
+            self._offer_after = None
+        if modal is None:
+            return
+        try:
+            if modal.winfo_exists():
+                modal.cancel()  # dispara on_cancel: recusa a oferta antiga
+        except tk.TclError:
+            pass
 
     def _notify_saved(self, evento: dict) -> None:
         nome = str(evento.get("name", "arquivo"))
@@ -1432,7 +1473,7 @@ class MainWindow:
     def _poll(self) -> None:
         try:
             while True:
-                self._queue.get_nowait()()
+                self._safe(self._queue.get_nowait())
         except queue.Empty:
             pass
         except tk.TclError:
@@ -1443,13 +1484,13 @@ class MainWindow:
 
         try:
             while True:
-                self._on_event(self.host.events.get_nowait())
+                self._safe(self._on_event, self.host.events.get_nowait())
         except queue.Empty:
             pass
 
         try:
             while True:
-                self._append_log(self.log_queue.get_nowait())
+                self._safe(self._append_log, self.log_queue.get_nowait())
         except queue.Empty:
             pass
 
@@ -1459,6 +1500,20 @@ class MainWindow:
             self.root.after(120, self._poll)
         except tk.TclError:
             pass
+
+    def _safe(self, fn, *args) -> None:
+        """Chama `fn` sem deixar um evento ruim derrubar o _poll."""
+        try:
+            fn(*args)
+        except tk.TclError:
+            pass
+        except Exception as exc:  # noqa: BLE001
+            logging.getLogger("poltergeist").exception("erro na janela: %r", exc)
+
+    def _tk_error(self, exc, val, tb) -> None:
+        logging.getLogger("poltergeist").error(
+            "erro no Tkinter: %r", val, exc_info=(exc, val, tb)
+        )
 
     def _refresh_fingerprint(self) -> None:
         """A chave publica so' existe depois que o servidor sobe (TLS)."""

@@ -119,7 +119,12 @@ class MainActivity : Activity(), RemoteView.Listener {
     private var filesReady = false
     private var pickAfterReady = false
     private var pendingFileFetch = false
+    // Escolha do SAF feita quando o canal estava fechado: reabre e envia sozinho.
+    private var pendingSend: List<FileClient.Picked>? = null
+    private var pendingSendTries = 0
     private var lastFileUi = 0L
+    private var offerDialog: AlertDialog? = null
+    private var offerDialogBatch = 0L
     private var activeHost = ""
     private var activePort = 8765
     private var activePin: String? = null
@@ -1180,6 +1185,11 @@ class MainActivity : Activity(), RemoteView.Listener {
                     pickAfterReady = false
                     launchFilesPicker()
                 }
+                // Lote confirmado enquanto o canal estava fechado: envia agora.
+                val pendente = pendingSend ?: return
+                pendingSend = null
+                pendingSendTries = 0
+                beginSend(pendente)
             }
 
             override fun onOffers(
@@ -1243,6 +1253,18 @@ class MainActivity : Activity(), RemoteView.Listener {
                 filesReady = false
                 pickAfterReady = false
                 fileClient = null
+                // Envio confirmado e canal caiu no meio: tenta reabrir uma vez
+                // para nao perder a escolha do usuario.
+                val pendente = pendingSend
+                if (pendente != null && pendingSendTries < 2) {
+                    pendingSendTries++
+                    ensureFileChannel()
+                    return
+                }
+                if (pendente != null) {
+                    pendingSend = null
+                    toast("O PC encerrou o canal de arquivos; tente enviar de novo")
+                }
                 // Se um aviso de arquivos chegou enquanto o canal estava
                 // ocupado, agora e' a hora de reabrir para buscar as ofertas.
                 maybeFetchPending()
@@ -1253,6 +1275,8 @@ class MainActivity : Activity(), RemoteView.Listener {
         filesReady = false
         pickAfterReady = false
         pendingFileFetch = false
+        pendingSend = null
+        pendingSendTries = 0
         fileClient?.stop()
         fileClient = null
         filesPanel.visibility = View.GONE
@@ -1357,7 +1381,25 @@ class MainActivity : Activity(), RemoteView.Listener {
     private fun beginSend(picked: List<FileClient.Picked>) {
         val c = fileClient
         if (c == null || !filesReady) {
-            toast("Canal de arquivos ainda não está pronto")
+            // O PC encerra o canal ocioso. Em vez de perder a escolha feita no
+            // SAF, reabre o canal e envia assim que o READY chegar.
+            if (!connected || !filesSupported) {
+                toast("Canal de arquivos indisponível")
+                return
+            }
+            pendingSend = picked
+            pendingSendTries = 0
+            filesPanel.visibility = View.VISIBLE
+            filesTitle.text = "Reconectando ao PC…"
+            filesProgress.progress = 0
+            filesInfo.text = ""
+            FileTransferService.start(this, filesTitle.text.toString())
+            touchFileService(200_000L)
+            ensureFileChannel()
+            if (fileClient == null) {
+                pendingSend = null
+                toast("Canal de arquivos indisponível")
+            }
             return
         }
         filesPanel.visibility = View.VISIBLE
@@ -1365,7 +1407,9 @@ class MainActivity : Activity(), RemoteView.Listener {
         filesProgress.progress = 0
         filesInfo.text = ""
         FileTransferService.start(this, filesTitle.text.toString())
-        touchFileService()
+        // O PC pode levar ate' 2 min para aceitar; sem progresso nesse meio
+        // tempo o servico deixaria de segurar o app em segundo plano.
+        touchFileService(200_000L)
         c.sendFiles(picked)
     }
 
@@ -1378,28 +1422,43 @@ class MainActivity : Activity(), RemoteView.Listener {
             c.answerBatch(batch, false)
             return
         }
+        offerDialog?.let { antigo ->
+            // So' um dialogo por vez: ofertas antigas nao podem ficar
+            // empilhadas atras da nova (o toque cairia no lote errado).
+            c.answerBatch(offerDialogBatch, false)
+            antigo.dismiss()
+            offerDialog = null
+        }
         val total = offers.sumOf { it.size }
         val linhas = offers.take(10)
             .joinToString("\n") { "• ${it.name} (${formatSize(it.size)})" }
         val extra = if (offers.size > 10) "\n… e mais ${offers.size - 10}" else ""
-        AlertDialog.Builder(this)
+        val dlg = AlertDialog.Builder(this)
             .setTitle("O PC quer enviar ${offers.size} arquivo(s)")
             .setMessage(
                 "$linhas$extra\n\nTotal: ${formatSize(total)}\n\n" +
                     "Salvar em Download/Poltergeist?\nA oferta expira em 2 minutos."
             )
             .setPositiveButton("Aceitar") { _, _ ->
+                offerDialog = null
                 maybeRequestNotifications()
                 FileTransferService.start(this, "Recebendo ${offers.size} arquivo(s)…")
                 touchFileService()
                 c.answerBatch(batch, true)
             }
             .setNegativeButton("Recusar") { _, _ ->
+                offerDialog = null
                 c.answerBatch(batch, false)
                 maybeFetchPending()
             }
             .setCancelable(false)
-            .show()
+            .create()
+        dlg.setOnDismissListener {
+            if (offerDialog === dlg) offerDialog = null
+        }
+        offerDialog = dlg
+        offerDialogBatch = batch
+        dlg.show()
     }
 
     private fun updateFileProgress(
@@ -1416,13 +1475,15 @@ class MainActivity : Activity(), RemoteView.Listener {
         val pct = if (total > 0) ((done * 100) / total).toInt() else 0
         filesProgress.progress = pct
         filesInfo.text = "${formatSize(done)} de ${formatSize(total)} ($pct%)"
-        FileTransferService.update(filesTitle.text.toString())
+        FileTransferService.update(
+            (if (sending) "Enviando " else "Recebendo ") + "$name ($pct%)"
+        )
         touchFileService()
     }
 
-    private fun touchFileService() {
+    private fun touchFileService(delayMs: Long = 6000L) {
         ui.removeCallbacks(stopFileService)
-        ui.postDelayed(stopFileService, 6000)
+        ui.postDelayed(stopFileService, delayMs)
     }
 
     private fun openDownloads() {
