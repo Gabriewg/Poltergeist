@@ -25,6 +25,14 @@ Protocolo (os dois sentidos): [4 bytes tamanho][1 byte tipo][payload]
   0x16 PAIR_OK  : JSON {"id","key","name"} apos pareamento por QR (so uma vez)
   0x17 VIDEO_H264: 2 bytes cursorX + 2 bytes cursorY + 1 byte flags + Annex-B
   0x18 VIDEO_CFG : 2 bytes largura + 2 bytes altura + SPS/PPS (Annex-B)
+  0x19 FILE_READY: JSON do canal de arquivos (limite, chunk, pasta de destino)
+  0x20..0x28    : arquivos (OFFER/ACCEPT/DATA/ACK/END/RESULT/CANCEL/AVAILABLE)
+  0x30..0x32    : reservados para navegar pastas do PC (v2, opt-in)
+
+Arquivos usam uma SEGUNDA conexao TLS na mesma porta: o HELLO leva
+"purpose":"files" e o servidor atende o canal sem criar sessao de video. Assim
+o backlog e o controle de fluxo do video nunca sao afetados. App antigo e
+servidor antigo continuam exatamente como antes.
 
 Quando o app anuncia "h264" no HELLO e ha encoder disponivel, o video sai em
 H.264 (0x17/0x18) em vez de JPEG (0x01). App antigo, servidor sem PyAV ou
@@ -78,6 +86,7 @@ from PIL import Image
 
 import security
 import wininput
+from files import FileService, MSG_FILES_AVAILABLE
 
 try:
     import h264
@@ -911,6 +920,7 @@ class Conn:
 @dataclass
 class Session:
     name: str = "celular"
+    ip: str = ""
     width: int = 1600
     quality: int = 70
     fps: int = 30
@@ -969,6 +979,7 @@ class Server:
         fingerprint: str = "",
         activity_cb=None,
         ready_cb=None,
+        file_cb=None,
     ) -> None:
         self.args = args
         self.pin_record = pin_record
@@ -999,6 +1010,14 @@ class Server:
         self.fingerprint = fingerprint
         self.activity_cb = activity_cb
         self.ready_cb = ready_cb
+        self._file_cb = file_cb
+        self._controls: dict[str, Conn] = {}
+        # Canal de arquivos: socket proprio, com o proprio limite de banda.
+        self.files = FileService(
+            DEVICES_PATH.parent,
+            video_active=lambda: bool(self._sessions),
+            notify=self._file_event,
+        )
 
         self.loop: asyncio.AbstractEventLoop | None = None
         self.tray = None
@@ -1056,6 +1075,70 @@ class Server:
             log("janela de administrador em primeiro plano; entrada pode ser ignorada")
         else:
             log("tela normalizada; video e controle remoto de volta")
+
+    # -------------------------------------------------------------- arquivos
+
+    def _file_event(self, evento: dict) -> None:
+        """Evento do canal de arquivos para a janela (no console, so' o log)."""
+        if self._file_cb is not None:
+            try:
+                self._file_cb(evento)
+                return
+            except Exception:  # noqa: BLE001
+                pass
+        tipo = evento.get("kind")
+        if tipo == "offer" and self._file_cb is None:
+            # Sem janela nao ha como perguntar: recusa na hora (sem prender o
+            # celular por 2 minutos) e registra no log.
+            self.files.answer(int(evento.get("req", 0)), False)
+            log(
+                "arquivo oferecido recusado: abra a janela do Poltergeist "
+                "para aceitar transferencias"
+            )
+            return
+        if tipo == "saved":
+            log(f"arquivo salvo: {evento.get('name')} (de {evento.get('from')})")
+        elif tipo == "failed":
+            log(f"arquivo falhou: {evento.get('name')}: {evento.get('error')}")
+
+    def send_files(self, ip: str, paths: list[Path]) -> int:
+        """Enfileira arquivos do PC para o aparelho `ip` (chamar dentro do loop)."""
+        ofertas = self.files.queue(ip, [Path(p) for p in paths])
+        if not ofertas:
+            return 0
+        conn = self._controls.get(ip)
+        if conn is not None:
+            asyncio.create_task(self._announce_files(conn, ofertas))
+        log(
+            f"{len(ofertas)} arquivo(s) na fila para {ip} "
+            f"({sum(o.size for o in ofertas) / (1024 * 1024):.1f} MB)"
+        )
+        return len(ofertas)
+
+    async def _announce_files(self, conn: Conn, ofertas: list) -> None:
+        try:
+            await conn.send_json(
+                MSG_FILES_AVAILABLE,
+                {
+                    "count": len(ofertas),
+                    "from": socket.gethostname(),
+                    "first": ofertas[0].name,
+                },
+                drain=False,
+            )
+        except (ConnectionError, OSError):
+            pass
+
+    def answer_file_offer(self, req: int, accepted: bool) -> None:
+        """Resposta da janela do PC a uma oferta do celular (no loop)."""
+        self.files.answer(req, accepted)
+
+    def file_rate(self) -> float:
+        return self.files.rate_mbps
+
+    def set_file_rate(self, mbps: float) -> None:
+        self.files.set_rate_mbps(mbps)
+        log(f"limite de arquivos: {'sem limite' if mbps <= 0 else f'{mbps:g} MB/s'}")
 
     # -------------------------------------------------------------- pareamento
 
@@ -1243,6 +1326,10 @@ class Server:
             "bitrate": session.bitrate,
             "vw": view_w,
             "vh": view_h,
+            # Canal de arquivos disponivel (app novo mostra o botao). App
+            # antigo ignora as chaves; servidor antigo nao manda nenhuma delas.
+            "files_ok": True,
+            "files": self.files.pending_count(session.ip),
         }
         if auto:
             payload["auto"] = True
@@ -1803,8 +1890,15 @@ class Server:
             if not await self.authenticate(conn, ip, nonce, hello):
                 return
 
+            # Canal de arquivos: conexao propria, sem sessao de video. App
+            # antigo nunca manda "purpose" e continua caindo no fluxo normal.
+            if str(hello.get("purpose", "")).strip().lower() == "files":
+                await self.files.serve(conn, ip, str(hello.get("name", "celular"))[:32])
+                return
+
             session = Session(
                 name=str(hello.get("name", "celular"))[:32],
+                ip=ip,
                 width=_clamp_int(hello.get("width"), self.args.width, 320, 2560),
                 quality=_clamp_int(hello.get("quality"), self.args.quality, 20, 95),
                 fps=_clamp_int(hello.get("fps"), self.args.fps, 5, 60),
@@ -1825,6 +1919,7 @@ class Server:
                 session.video = "jpeg"
 
             session_key = self._session_started(session.name, ip)
+            self._controls[ip] = conn
             monitors = self.grabber.monitors()
             session.monitors = monitors
             ultimo = len(monitors) - 1
@@ -1875,6 +1970,8 @@ class Server:
                     pass
             if session_key is not None:
                 self._session_ended(session_key)
+            if self._controls.get(ip) is conn:
+                self._controls.pop(ip, None)
             conn.close()
             log(f"desconectado {ip}")
 

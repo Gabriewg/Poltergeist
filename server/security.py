@@ -298,6 +298,9 @@ class DeviceRecord:
     key: bytes
     created: int = 0
     last_seen: int = 0
+    # Reservado para a v2 (navegar pastas do PC). Padrao: negado; o usuario
+    # libera por aparelho quando a funcionalidade existir.
+    allow_browse: bool = False
 
 
 class DeviceStore:
@@ -331,6 +334,7 @@ class DeviceStore:
                     key=key,
                     created=int(entry.get("created", 0)),
                     last_seen=int(entry.get("last_seen", 0)),
+                    allow_browse=bool(entry.get("allow_browse", False)),
                 )
         except (OSError, ValueError, TypeError):
             # arquivo corrompido nao pode impedir o servidor de subir
@@ -345,6 +349,7 @@ class DeviceStore:
                     "key": b64e(rec.key),
                     "created": rec.created,
                     "last_seen": rec.last_seen,
+                    "allow_browse": rec.allow_browse,
                 }
                 for rec in self._items.values()
             },
@@ -393,6 +398,15 @@ class DeviceStore:
         if device_id not in self._items:
             return False
         del self._items[device_id]
+        self._save()
+        return True
+
+    def set_allow_browse(self, device_id: str, allow: bool) -> bool:
+        """Permissao por aparelho (v2: navegar pastas do PC)."""
+        rec = self._items.get(device_id)
+        if rec is None:
+            return False
+        rec.allow_browse = bool(allow)
         self._save()
         return True
 
