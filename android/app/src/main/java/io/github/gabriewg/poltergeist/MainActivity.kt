@@ -1231,12 +1231,18 @@ class MainActivity : Activity(), RemoteView.Listener {
 
             override fun onBatchDone(sending: Boolean, ok: Boolean) {
                 if (fileClient !== c) return
-                if (sending && ok) toast("Envio concluído")
+                if (sending && ok) {
+                    toast("Envio concluído")
+                } else if (sending) {
+                    // O motivo especifico ja' foi mostrado no onError; aqui
+                    // garantimos que o painel nao fique com "Enviando...".
+                    filesTitle.text = "Envio não concluído"
+                }
                 ui.postDelayed({
                     if (filesPanel.visibility == View.VISIBLE) {
                         filesPanel.visibility = View.GONE
                     }
-                }, 2500)
+                }, if (sending && ok) 2500L else 8000L)
                 touchFileService()
                 maybeFetchPending()
             }

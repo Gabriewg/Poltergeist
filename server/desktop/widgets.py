@@ -600,7 +600,10 @@ class Modal(tk.Toplevel):
         self.withdraw()
         self.overrideredirect(True)
         self.configure(bg=T.BG)
-        self.transient(parent)
+        # Nao usar transient(): no Windows uma janela "owned" some junto com
+        # a principal e, ao restaurar, pode voltar atras dela. O modal e'
+        # topmost e segura o grab, entao fica visivel mesmo se a janela
+        # principal for minimizada.
         self._parent = parent
         self._width = T.px(430) if width is None else width
         self._pad = T.px(22)
@@ -658,11 +661,20 @@ class Modal(tk.Toplevel):
         py = max(0, py)
         self.geometry(f"{self._width}x{h}+{px}+{py}")
         self.deiconify()
+        # O modal e' uma pergunta bloqueante: ele precisa ficar acima da
+        # janela principal mesmo se ela for minimizada/restaurada ou marcada
+        # como topmost por outro programa. Sem isso a oferta de arquivo
+        # ficava invisivel atras da janela (que ainda segurava o grab).
+        self.attributes("-topmost", True)
         self.lift()
         self.grab_set()
         self.focus_force()
 
     def cancel(self) -> None:
+        try:
+            self.attributes("-topmost", False)
+        except Exception:  # noqa: BLE001
+            pass
         try:
             self.grab_release()
         except Exception:  # noqa: BLE001

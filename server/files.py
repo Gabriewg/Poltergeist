@@ -665,24 +665,27 @@ class _Session:
             "total_size": sum(o.size for o in ofertas),
         }
         aceito = False
+        motivo = "recusado pelo PC"
         futuro = self.svc.question(dados)
         try:
             aceito = bool(await asyncio.wait_for(futuro, OFFER_TTL))
         except asyncio.TimeoutError:
             aceito = False
+            motivo = "a oferta expirou no PC"
             log(f"oferta de {self.device} expirou sem resposta")
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001
             log(f"pergunta sobre arquivos falhou: {exc!r}")
             aceito = False
+            motivo = "o PC nao conseguiu perguntar"
         finally:
             self.svc.forget(futuro)
 
         livre = free_bytes(destino)
         for oferta in ofertas:
             if not aceito:
-                await self._reject(oferta.id, "recusado pelo PC")
+                await self._reject(oferta.id, motivo)
                 continue
             parte = part_path(
                 destino, oferta.name, oferta.size, oferta.mtime

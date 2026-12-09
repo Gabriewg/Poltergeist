@@ -94,6 +94,13 @@ class MainWindow:
         # sem ele a janela continua "viva" mas para de receber ofertas,
         # sessoes e log. Registramos o erro e seguimos.
         root.report_callback_exception = self._tk_error
+        # Se algo externo (automacao, gerenciador de janelas) deixou a janela
+        # topmost, o modal de oferta fica atras dela e a janela parece presa.
+        # A janela do servidor nunca precisa ficar acima das outras.
+        try:
+            root.attributes("-topmost", False)
+        except tk.TclError:
+            pass
 
         self._queue: "queue.Queue" = queue.Queue()
         self._qr_photo = None
@@ -1163,6 +1170,11 @@ class MainWindow:
             + "\n\nSalvar em Downloads\\Poltergeist?"
         )
         self.show_window()
+        # Nada de janela principal acima do modal: a oferta precisa aparecer.
+        try:
+            self.root.attributes("-topmost", False)
+        except tk.TclError:
+            pass
         if self._tray is not None:
             self._tray.notify(
                 "Pedido de arquivos", f"{origem} quer enviar {len(arquivos)} arquivo(s)."

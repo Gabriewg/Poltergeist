@@ -148,6 +148,7 @@ class FileClient(
     private var outFiles: List<Picked> = emptyList()
     private var outIds: Set<Int> = emptySet()
     private val outAccepted = HashMap<Int, Long>()
+    private val outRefused = HashMap<Int, String>()
     private val outAcked = HashMap<Int, Long>()
     private val outResults = HashMap<Int, JSONObject>()
     private val outCancelled = HashSet<Int>()
@@ -753,6 +754,9 @@ class FileClient(
 
     private fun runOutgoing(ids: List<Int>, files: List<Picked>) {
         var ok = true
+        var problema: String? = null
+        var motivoRecusa: String? = null
+        var recusados = 0
         try {
             synchronized(outLock) {
                 val deadline = SystemClock.elapsedRealtime() + 130_000
@@ -767,28 +771,54 @@ class FileClient(
                 if (!running) return
                 val oid = ids[i]
                 val offset = synchronized(outLock) { outAccepted[oid] ?: -1L }
-                if (offset < 0) continue
-                if (synchronized(outLock) { oid in outCancelled }) {
+                if (offset < 0) {
+                    // Rejeitado (ou oferta expirada) no PC. Nao e' sucesso:
+                    // guarda o motivo para avisar o usuario no final.
                     ok = false
+                    recusados++
+                    if (motivoRecusa == null) {
+                        motivoRecusa = synchronized(outLock) { outRefused[oid] }
+                            ?: "sem resposta do PC"
+                    }
+                    if (problema == null) {
+                        problema = "O PC não aceitou o envio: $motivoRecusa"
+                    }
                     continue
                 }
-                if (!sendOne(oid, p, offset)) ok = false
+                if (synchronized(outLock) { oid in outCancelled }) {
+                    ok = false
+                    if (problema == null) problema = "o envio foi cancelado"
+                    continue
+                }
+                val erro = sendOne(oid, p, offset)
+                if (erro != null) {
+                    ok = false
+                    if (problema == null) problema = erro
+                }
+            }
+            if (recusados > 1 && motivoRecusa != null) {
+                problema = "O PC não aceitou $recusados arquivos: $motivoRecusa"
             }
         } catch (e: Exception) {
             ok = false
-            if (running) post { listener?.onError(e.message ?: "envio interrompido") }
+            if (running) problema = e.message ?: "envio interrompido"
         } finally {
             synchronized(outLock) {
                 sending = false
                 outPending = 0
                 outIds = emptySet()
+                outRefused.clear()
                 outLock.notifyAll()
+            }
+            if (running && !ok) {
+                val msg = problema ?: "o envio nao foi concluido"
+                post { listener?.onError(msg) }
             }
             post { listener?.onBatchDone(true, ok) }
         }
     }
 
-    private fun sendOne(oid: Int, picked: Picked, offset: Long): Boolean {
+    private fun sendOne(oid: Int, picked: Picked, offset: Long): String? {
         val size = picked.size
         synchronized(outLock) { outAcked[oid] = offset }
         val digest = MessageDigest.getInstance("SHA-256")
@@ -828,7 +858,7 @@ class FileClient(
                         post { listener?.onProgress(true, name, done, size) }
                     }
                 }
-                if (!running) return false
+                if (!running) return "${picked.name}: envio interrompido"
 
                 val sha = hex(digest.digest())
                 sendJson(TYPE_FILE_END, JSONObject().put("id", oid).put("sha256", sha))
@@ -836,21 +866,14 @@ class FileClient(
                 val sucesso = result?.optBoolean("ok", false) ?: false
                 if (sucesso) {
                     post { listener?.onSent(picked.name, size) }
-                } else {
-                    val erro = result?.optString("error", "").orEmpty()
-                        .ifEmpty { "o PC nao confirmou" }
-                    post { listener?.onError("${picked.name}: $erro") }
+                    return null
                 }
-                return sucesso
-            } ?: run {
-                post { listener?.onError("${picked.name}: sem acesso ao arquivo") }
-                return false
-            }
+                val erro = result?.optString("error", "").orEmpty()
+                    .ifEmpty { "o PC nao confirmou" }
+                return "${picked.name}: $erro"
+            } ?: return "${picked.name}: sem acesso ao arquivo"
         } catch (e: Exception) {
-            if (running) {
-                post { listener?.onError("${picked.name}: ${e.message ?: "envio falhou"}") }
-            }
-            return false
+            return "${picked.name}: ${e.message ?: "envio falhou"}"
         }
     }
 
@@ -917,6 +940,13 @@ class FileClient(
         }
         synchronized(outLock) {
             outAccepted[oid] = offset
+            if (offset < 0) {
+                // O PC mandou o motivo no proprio ACCEPT (recusa, expiracao,
+                // falta de espaco...). Sem guardar, o app dizia "Envio
+                // concluido" mesmo sem nada ter sido transferido.
+                outRefused[oid] = msg.optString("error", "")
+                    .ifBlank { "o PC nao aceitou o envio" }
+            }
             if (outPending > 0) outPending--
             outLock.notifyAll()
         }
