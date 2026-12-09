@@ -43,8 +43,9 @@ O histórico detalhado de cada mudança fica no `git log`.
   marca, tagline "Assombre seu PC" e status. O fantasminha flutua na tela de
   conexão, estrelas à deriva ficam no fundo e o status "Servidor ativo" pulsa
   de leve. Vermelho ficou reservado para ações destrutivas (Sair, Revogar,
-  Cancelar); avisos como "QR expirado" passam a usar amarelo. Nada muda no
-  pareamento, na autenticação, no TLS ou no protocolo.
+  Cancelar); avisos como "QR expirado" passam a usar amarelo. No site, o botão
+  primário e os números dos passos também deixaram o vermelho vinho e adotaram
+  o azul. Nada muda no pareamento, na autenticação, no TLS ou no protocolo.
 
 ### Versões
 

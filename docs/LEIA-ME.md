@@ -31,8 +31,8 @@ docs/
     │   ├── icone.png         favicon e logotipo do topo (256×256)
     │   ├── icone-180.png     ícone para "Adicionar à tela inicial" (iOS)
     │   ├── fantasma.png      fantasma do topo (fundo transparente)
-    │   ├── janela-pc.jpg     print da janela do PC (1196×662)
-    │   └── tela-app.jpg      print do app no celular (1600×649)
+    │   ├── janela-pc.jpg     print da janela do PC (1180×658)
+    │   └── tela-app.jpg      print do app no celular (1600×720)
 ```
 
 ## O que trocar quando quiser atualizar
@@ -48,9 +48,10 @@ Mantenha a proporção parecida com a atual para o layout não quebrar. Os texto
 alternativos das imagens estão no `index.html` (atributo `alt`) — atualize se o
 conteúdo mudar.
 
-Os prints atuais usam dados neutros de demonstração: computador `NOTEBOOK`,
-endereço `127.0.0.1:18765`, aparelho `Celular Android`, QR e certificado de teste.
-Nada ali aponta para a máquina ou para o celular de quem mantém o projeto.
+Os prints atuais são capturas reais do app e do servidor, sem nome, e-mail,
+chave privada ou outro dado pessoal visível: computador `DESKTOP-HNUJHQV`,
+aparelho `moto g86 5G` pareado por USB em `127.0.0.1` e QR do momento. As
+originais em resolução cheia ficam em `../capturas/`, fora do site.
 
 ### Fantasma do topo
 

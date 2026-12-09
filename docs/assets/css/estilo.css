@@ -15,9 +15,8 @@
   --fantasma: #c9d7ec;
   --fantasma-forte: #eaf2ff;
   --azul: #9dc0ee;
-  --vermelho: #c02b4e;
-  --vermelho-claro: #e13a62;
-  --vermelho-suave: rgba(192, 43, 78, .14);
+  --azul-claro: #b5d1f6;
+  --azul-suave: rgba(157, 192, 238, .14);
   --raio: 18px;
   --raio-pequeno: 12px;
   --wrap: 1120px;
@@ -288,13 +287,13 @@ p { margin: 0 0 1em; }
 .btn:hover { transform: translateY(-1px); }
 
 .btn--primario {
-  background: linear-gradient(180deg, var(--vermelho-claro), var(--vermelho));
-  color: #fff;
-  box-shadow: 0 10px 26px rgba(192, 43, 78, .3);
+  background: linear-gradient(180deg, var(--azul-claro), var(--azul));
+  color: #0b0c15;
+  box-shadow: 0 10px 26px rgba(157, 192, 238, .26);
 }
 .btn--primario:hover {
-  color: #fff;
-  box-shadow: 0 14px 32px rgba(192, 43, 78, .42);
+  color: #0b0c15;
+  box-shadow: 0 14px 32px rgba(157, 192, 238, .38);
 }
 
 .btn--fantasma {
@@ -372,10 +371,10 @@ p { margin: 0 0 1em; }
   width: 46px;
   height: 46px;
   margin-bottom: 16px;
-  border: 1px solid rgba(192, 43, 78, .45);
+  border: 1px solid rgba(157, 192, 238, .45);
   border-radius: 12px;
-  background: var(--vermelho-suave);
-  color: #f3a6b8;
+  background: var(--azul-suave);
+  color: var(--fantasma-forte);
   font-family: var(--pixel);
   font-size: 1.5rem;
   font-weight: 700;
