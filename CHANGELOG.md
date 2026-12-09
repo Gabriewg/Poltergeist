@@ -36,6 +36,16 @@ O histórico detalhado de cada mudança fica no `git log`.
   (`video retomou apos Xs parado`) e da latência da resposta a um clique
   (`resposta a entrada: N ms`).
 
+### Mudado
+
+- **Nova identidade visual no app e na janela do servidor**, a mesma do site:
+  fundo azul-noite, acento azul e fonte pixel (Pixelify Sans) nos títulos,
+  marca, tagline "Assombre seu PC" e status. O fantasminha flutua na tela de
+  conexão, estrelas à deriva ficam no fundo e o status "Servidor ativo" pulsa
+  de leve. Vermelho ficou reservado para ações destrutivas (Sair, Revogar,
+  Cancelar); avisos como "QR expirado" passam a usar amarelo. Nada muda no
+  pareamento, na autenticação, no TLS ou no protocolo.
+
 ### Versões
 
 - Servidor `2.2.2`, app `2.2.2` (versionCode 14).

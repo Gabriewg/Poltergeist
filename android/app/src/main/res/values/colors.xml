@@ -1,13 +1,25 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="bg">#0B0508</color>
-    <color name="panel">#1B0D13</color>
-    <color name="panel_border">#341A24</color>
-    <color name="text">#F4EAEE</color>
-    <color name="muted">#B49AA4</color>
-    <color name="accent">#7E1836</color>
-    <color name="accent_dim">#360B16</color>
-    <color name="btn">#251119</color>
-    <color name="danger">#FF6B7A</color>
-    <color name="icon_bg">#12121E</color>
+    <!-- Paleta do site (docs/assets/css/estilo.css): azul-noite e fantasma. -->
+    <color name="bg">#0B0C15</color>
+    <color name="bg_deep">#080910</color>
+    <color name="panel">#14172A</color>
+    <color name="panel_soft">#181C31</color>
+    <color name="panel_border">#262B45</color>
+    <color name="border_strong">#39406A</color>
+    <color name="text">#E9EEF8</color>
+    <color name="muted">#9AA8C0</color>
+    <color name="dim">#63708A</color>
+    <color name="fantasma">#C9D7EC</color>
+    <color name="fantasma_forte">#EAF2FF</color>
+    <color name="accent">#9DC0EE</color>
+    <color name="accent_hover">#B5D1F6</color>
+    <color name="accent_dim">#1B2740</color>
+    <color name="accent_text">#0B0C15</color>
+    <color name="btn">#181C31</color>
+    <color name="danger">#E5646B</color>
+    <color name="danger_soft">#33141A</color>
+    <color name="warn">#E5B45A</color>
+    <color name="warn_soft">#33280F</color>
+    <color name="icon_bg">#0B0C15</color>
 </resources>

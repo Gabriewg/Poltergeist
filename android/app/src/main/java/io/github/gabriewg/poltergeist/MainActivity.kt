@@ -22,7 +22,9 @@ import android.view.TextureView
 import android.view.View
 import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
+import android.view.animation.AnimationUtils
 import android.widget.EditText
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
@@ -56,6 +58,8 @@ class MainActivity : Activity(), RemoteView.Listener {
 
     private lateinit var connectRoot: View
     private lateinit var remoteRoot: View
+    private lateinit var starfield: View
+    private lateinit var ghost: ImageView
     private lateinit var hostInput: EditText
     private lateinit var portInput: EditText
     private lateinit var pinInput: EditText
@@ -161,6 +165,8 @@ class MainActivity : Activity(), RemoteView.Listener {
         prefs = getSharedPreferences("poltergeist", MODE_PRIVATE)
 
         bindViews()
+        // Fantasminha flutuando na tela de conexao (como no site).
+        ghost.startAnimation(AnimationUtils.loadAnimation(this, R.anim.flutuar))
 
         // Migra o endereco unico antigo para o perfil "Casa" (so na primeira vez).
         if (!prefs.contains("host_casa")) {
@@ -235,6 +241,8 @@ class MainActivity : Activity(), RemoteView.Listener {
     private fun bindViews() {
         connectRoot = findViewById(R.id.connectRoot)
         remoteRoot = findViewById(R.id.remoteRoot)
+        starfield = findViewById(R.id.starfield)
+        ghost = findViewById(R.id.ghost)
         hostInput = findViewById(R.id.hostInput)
         portInput = findViewById(R.id.portInput)
         pinInput = findViewById(R.id.pinInput)
@@ -782,6 +790,7 @@ class MainActivity : Activity(), RemoteView.Listener {
                 requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
                 connectRoot.visibility = View.VISIBLE
                 remoteRoot.visibility = View.GONE
+                starfield.visibility = View.VISIBLE
                 connectStatus.text = "Conexão bloqueada: a chave do PC não confere"
                 showMitmDialog(expected, actual, allowRepair = !eraPareamento)
             }
@@ -800,6 +809,7 @@ class MainActivity : Activity(), RemoteView.Listener {
     private fun showRemote() {
         connected = true
         connectRoot.visibility = View.GONE
+        starfield.visibility = View.GONE
         remoteRoot.visibility = View.VISIBLE
         remoteView.resetZoom()
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
@@ -937,6 +947,7 @@ class MainActivity : Activity(), RemoteView.Listener {
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         connectRoot.visibility = View.VISIBLE
         remoteRoot.visibility = View.GONE
+        starfield.visibility = View.VISIBLE
         val dica = hintForFailure(message)
         connectStatus.text = if (dica != null) "Falha: $message\n$dica" else "Falha: $message"
     }
@@ -999,6 +1010,7 @@ class MainActivity : Activity(), RemoteView.Listener {
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         connectRoot.visibility = View.VISIBLE
         remoteRoot.visibility = View.GONE
+        starfield.visibility = View.VISIBLE
         connectStatus.text = "Desconectado"
     }
 

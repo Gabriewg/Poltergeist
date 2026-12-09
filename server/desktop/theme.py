@@ -1,50 +1,59 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Paleta e medidas do Poltergeist Desktop.
 
-A identidade e' preto profundo com vinho escuro: o fundo fica quase preto, os
-cartoes um tom acima e o vinho aparece so' no que importa (acao principal,
-estado ligado, destaque do QR).
+Mesma identidade do site (docs/assets/css/estilo.css): fundo azul-noite, cartoes
+um tom acima, fantasma azul/cinza e o azul claro so' no que importa (acao
+principal, estado ligado, destaque do QR). O vermelho fica reservado para o que
+e' destrutivo (sair, revogar, cancelar).
 """
 
 from __future__ import annotations
 
+import ctypes
+import sys
+from pathlib import Path
+
 # ------------------------------------------------------------------ cores
 
-BG = "#0A0608"          # fundo da janela
-BG_DEEP = "#070405"     # faixas e rodape
-CARD = "#150D11"        # cartoes
-CARD_SOFT = "#1B1117"   # campos, areas internas
-CARD_HOVER = "#201419"
-BORDER = "#2A1A21"      # contorno dos cartoes
-BORDER_SOFT = "#201319"
+BG = "#0B0C15"          # fundo da janela
+BG_DEEP = "#080910"     # faixas e rodape
+CARD = "#14172A"        # cartoes
+CARD_SOFT = "#181C31"   # campos, areas internas
+CARD_HOVER = "#1D2238"
+BORDER = "#262B45"      # contorno dos cartoes
+BORDER_SOFT = "#1F2438"
 
-WINE = "#4A0F1E"
-WINE_DEEP = "#330A14"
-ACCENT = "#8E1B36"      # botao principal / estado ligado
-ACCENT_HOVER = "#A82443"
-ACCENT_PRESS = "#6E1329"
-ACCENT_SOFT = "#3A1220"
+ACCENT = "#9DC0EE"      # botao principal / estado ligado
+ACCENT_HOVER = "#B5D1F6"
+ACCENT_PRESS = "#7FA6DA"
+ACCENT_SOFT = "#1B2740"
+ACCENT_TEXT = "#0B0C15"  # texto sobre o azul claro
 
-TEXT = "#F4EDEA"
-TEXT_MUTED = "#A08E94"
-TEXT_DIM = "#6E5D63"
+TEXT = "#E9EEF8"
+TEXT_MUTED = "#9AA8C0"
+TEXT_DIM = "#63708A"
+
+GHOST = "#C9D7EC"
+GHOST_STRONG = "#EAF2FF"
 
 GREEN = "#3ECF8E"
 GREEN_SOFT = "#12352A"
 RED = "#E5646B"
 RED_SOFT = "#33141A"
 YELLOW = "#E5B45A"
+YELLOW_SOFT = "#33280F"
 
 WHITE = "#FFFFFF"
 
 # ------------------------------------------------------------------ fontes
 
 FONT = "Segoe UI"
+FONT_PIXEL = "Pixelify Sans"
 FONT_MONO = "Consolas"
 
 # Tamanhos em pontos (o Tk converte para pixels conforme o DPI).
-F_DISPLAY = (FONT, 21, "bold")
-F_TITLE = (FONT, 13, "bold")
+F_DISPLAY = (FONT_PIXEL, 26, "bold")
+F_TITLE = (FONT_PIXEL, 15, "bold")
 F_SUBTITLE = (FONT, 11, "bold")
 F_BODY = (FONT, 10)
 F_BODY_BOLD = (FONT, 10, "bold")
@@ -53,6 +62,38 @@ F_SMALL_BOLD = (FONT, 9, "bold")
 F_TINY = (FONT, 8)
 F_MONO = (FONT_MONO, 9)
 F_MONO_SMALL = (FONT_MONO, 8)
+
+# Titulos de secao, selo de status e marca usam a fonte do site.
+F_LABEL = (FONT_PIXEL, 9, "bold")
+F_PIXEL_SMALL = (FONT_PIXEL, 11, "bold")
+
+# ------------------------------------------------------------------ assets
+
+ASSETS = Path(__file__).resolve().parent.parent / "assets"
+
+
+def asset_path(name: str) -> Path:
+    """Caminho de um recurso visual (funciona no repo e no .exe)."""
+    return ASSETS / name
+
+
+def load_fonts() -> bool:
+    """Registra a Pixelify Sans no processo (Windows/GDI).
+
+    A fonte vai junto do .exe em assets/. Sem ela o Tk cai para a fonte do
+    sistema: o visual continua funcionando, so' perde a letra em pixel.
+    """
+    caminho = asset_path("PixelifySans-SemiBold.ttf")
+    if sys.platform != "win32" or not caminho.exists():
+        return False
+    try:
+        # FR_PRIVATE: vale so' para este processo, sem instalar no Windows.
+        return bool(
+            ctypes.windll.gdi32.AddFontResourceExW(str(caminho), 0x10, None)
+        )
+    except Exception:  # noqa: BLE001
+        return False
+
 
 # ------------------------------------------------------------------ medidas
 

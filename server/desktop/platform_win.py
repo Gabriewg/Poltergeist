@@ -162,8 +162,9 @@ def enable_dpi_awareness() -> float:
 
 
 def apply_dark_titlebar(root) -> None:
-    """Barra de titulo escura (e vinho no Windows 11)."""
+    """Barra de titulo escura no mesmo azul-noite da janela."""
     try:
+        root.update_idletasks()
         user32 = ctypes.windll.user32
         hwnd = user32.GetParent(root.winfo_id()) or root.winfo_id()
         dwm = ctypes.windll.dwmapi
@@ -179,9 +180,9 @@ def apply_dark_titlebar(root) -> None:
             dwm.DwmSetWindowAttribute(hwnd, attr, ctypes.byref(v), ctypes.sizeof(v))
 
         set_attr(20, 1)                     # DWMWA_USE_IMMERSIVE_DARK_MODE
-        set_attr(35, colorref("#150D11"))   # DWMWA_CAPTION_COLOR (Win11)
-        set_attr(36, colorref("#F4EDEA"))   # DWMWA_TEXT_COLOR
-        set_attr(34, colorref("#2A1A21"))   # DWMWA_BORDER_COLOR
+        set_attr(35, colorref("#0B0C15"))   # DWMWA_CAPTION_COLOR (Win11)
+        set_attr(36, colorref("#E9EEF8"))   # DWMWA_TEXT_COLOR
+        set_attr(34, colorref("#262B45"))   # DWMWA_BORDER_COLOR
     except Exception:  # noqa: BLE001
         pass
 

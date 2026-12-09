@@ -76,6 +76,7 @@ def main(argv=None) -> int:
     srv._set_timer_resolution(True)  # noqa: SLF001 - mesmo pacote
     escala = platform_win.enable_dpi_awareness()
     T.set_scale(escala)
+    T.load_fonts()
     _app_user_model_id()
 
     data = platform_win.data_dir()

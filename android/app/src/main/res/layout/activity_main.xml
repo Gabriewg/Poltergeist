@@ -5,6 +5,12 @@
     android:layout_height="match_parent"
     android:background="@color/bg">
 
+    <!-- Estrelinhas a deriva no fundo (so' na tela de conexao). -->
+    <io.github.gabriewg.poltergeist.StarfieldView
+        android:id="@+id/starfield"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent" />
+
     <!-- ============================ TELA DE CONEXAO ============================ -->
     <ScrollView
         android:id="@+id/connectRoot"
@@ -19,24 +25,25 @@
             android:orientation="vertical"
             android:padding="24dp">
 
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="32dp"
-                android:letterSpacing="0.02"
-                android:text="@string/title"
-                android:textColor="@color/text"
-                android:textSize="30sp"
-                android:textStyle="bold" />
+            <ImageView
+                android:id="@+id/ghost"
+                android:layout_width="142dp"
+                android:layout_height="142dp"
+                android:layout_marginTop="18dp"
+                android:contentDescription="@null"
+                android:scaleType="fitCenter"
+                android:src="@drawable/fantasma" />
 
             <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
+                style="@style/AppTitle"
                 android:layout_marginTop="4dp"
-                android:layout_marginBottom="28dp"
-                android:text="@string/subtitle"
-                android:textColor="@color/muted"
-                android:textSize="14sp" />
+                android:text="@string/title" />
+
+            <TextView
+                style="@style/Tagline"
+                android:layout_marginTop="2dp"
+                android:layout_marginBottom="26dp"
+                android:text="@string/tagline" />
 
             <LinearLayout
                 android:layout_width="match_parent"
@@ -126,7 +133,7 @@
                     android:foreground="?android:attr/selectableItemBackground"
                     android:gravity="center"
                     android:text="@string/connect"
-                    android:textColor="#FBEEF2"
+                    android:textColor="@color/accent_text"
                     android:textSize="16sp"
                     android:textStyle="bold" />
 
@@ -176,12 +183,11 @@
 
             <TextView
                 android:id="@+id/connectStatus"
+                style="@style/StatusText"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="16dp"
-                android:gravity="center"
-                android:textColor="@color/muted"
-                android:textSize="13sp" />
+                android:gravity="center" />
 
             <TextView
                 android:layout_width="match_parent"
@@ -250,7 +256,7 @@
             android:shadowDx="0"
             android:shadowDy="1"
             android:shadowRadius="2"
-            android:textColor="#FBEEF2"
+            android:textColor="@color/text"
             android:textSize="13sp"
             android:visibility="gone" />
 
@@ -273,6 +279,7 @@
                 android:shadowColor="#CC000000"
                 android:shadowDx="0"
                 android:shadowDy="1"
+                android:fontFamily="@font/pixelify_sans"
                 android:shadowRadius="3"
                 android:text="conectando…"
                 android:textColor="@color/text"
@@ -332,8 +339,8 @@
             android:layout_height="wrap_content"
             android:layout_gravity="bottom"
             android:layout_marginBottom="64dp"
-            android:background="#CC000000"
-            android:padding="4dp"
+            android:background="@drawable/bg_keys"
+            android:padding="6dp"
             android:visibility="gone">
 
             <LinearLayout

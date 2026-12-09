@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Widgets desenhados no Canvas para o tema preto/vinho.
+"""Widgets desenhados no Canvas para o tema azul-noite do site.
 
 O Tk classico tem cara de Windows 95; aqui os cartoes, botoes, chaves e barras
 sao desenhados com cantos arredondados e as cores do `theme.py`.
@@ -7,6 +7,8 @@ sao desenhados com cantos arredondados e as cores do `theme.py`.
 
 from __future__ import annotations
 
+import math
+import time
 import tkinter as tk
 from tkinter import font as tkfont
 
@@ -222,9 +224,9 @@ class Button(tk.Canvas):
     """Botao com hover/press e quatro variantes visuais."""
 
     VARIANTS = {
-        "primary": (T.ACCENT, T.ACCENT_HOVER, T.ACCENT_PRESS, "", T.WHITE),
-        "secondary": (T.CARD_SOFT, T.CARD_HOVER, T.WINE_DEEP, T.BORDER, T.TEXT),
-        "ghost": (T.CARD, T.CARD_HOVER, T.WINE_DEEP, "", T.TEXT_MUTED),
+        "primary": (T.ACCENT, T.ACCENT_HOVER, T.ACCENT_PRESS, "", T.ACCENT_TEXT),
+        "secondary": (T.CARD_SOFT, T.CARD_HOVER, T.ACCENT_SOFT, T.BORDER, T.TEXT),
+        "ghost": (T.CARD, T.CARD_HOVER, T.ACCENT_SOFT, "", T.TEXT_MUTED),
         "danger": (T.CARD, T.RED_SOFT, T.RED_SOFT, T.BORDER, T.RED),
         "success": (T.GREEN_SOFT, "#184634", "#0E2A20", "", T.GREEN),
     }
@@ -449,7 +451,7 @@ class Toggle(tk.Canvas):
         x0 = T.px(4) + self._pos * (w - knob - T.px(8))
         self.create_oval(
             x0, T.px(4), x0 + knob, T.px(4) + knob,
-            fill=T.WHITE if self._value else T.TEXT_MUTED, outline="",
+            fill=T.BG if self._value else T.TEXT_MUTED, outline="",
         )
 
 
@@ -457,7 +459,7 @@ class Toggle(tk.Canvas):
 
 
 class StatusPill(tk.Canvas):
-    """Selo de estado com bolinha colorida."""
+    """Selo de estado com bolinha colorida e pulso suave quando ativo."""
 
     def __init__(self, master, *, bg: str = T.BG) -> None:
         super().__init__(
@@ -466,31 +468,81 @@ class StatusPill(tk.Canvas):
         )
         self._active = False
         self._text = "Servidor parado"
+        self._pulse_t0 = 0.0
+        self._pulse_after = None
         self.bind("<Configure>", lambda _e: self._draw())
 
     def set(self, active: bool, text: str) -> None:
-        self._active = bool(active)
+        active = bool(active)
+        mudou = active != self._active
+        self._active = active
         self._text = text
+        if active:
+            if mudou or self._pulse_after is None:
+                self._start_pulse()
+        else:
+            self._stop_pulse()
         self._draw()
+
+    # ---------------------------------------------------------- pulso
+
+    def _start_pulse(self) -> None:
+        self._stop_pulse()
+        self._pulse_t0 = time.monotonic()
+        self._step_pulse()
+
+    def _stop_pulse(self) -> None:
+        if self._pulse_after is not None:
+            try:
+                self.after_cancel(self._pulse_after)
+            except Exception:  # noqa: BLE001
+                pass
+            self._pulse_after = None
+
+    def _step_pulse(self) -> None:
+        if not self._active or not _exists(self):
+            self._pulse_after = None
+            return
+        self._draw()
+        try:
+            self._pulse_after = self.after(70, self._step_pulse)
+        except tk.TclError:
+            self._pulse_after = None
+
+    def destroy(self) -> None:
+        self._stop_pulse()
+        super().destroy()
 
     def _draw(self) -> None:
         if not _exists(self):
             return
         self.delete("all")
         h = T.px(30)
-        f = tkfont.Font(font=T.F_SMALL_BOLD)
-        w = f.measure(self._text) + T.px(40)
+        f = tkfont.Font(font=T.F_LABEL)
+        w = f.measure(self._text) + T.px(44)
         self.configure(width=w)
         round_rect(
             self, 0, 0, w - 1, h - 1, h / 2,
             fill=T.GREEN_SOFT if self._active else T.CARD_SOFT,
             outline=T.GREEN if self._active else T.BORDER, width=1,
         )
-        cor = T.GREEN if self._active else T.TEXT_DIM
-        self.create_oval(T.px(12), h / 2 - 3, T.px(18), h / 2 + 3, fill=cor, outline="")
+        cx = T.px(15)
+        r = T.px(3)
+        if self._active:
+            fase = (math.sin((time.monotonic() - self._pulse_t0) * 3.0) + 1) / 2
+            halo = T.px(4) + fase * T.px(3)
+            self.create_oval(
+                cx - halo, h / 2 - halo, cx + halo, h / 2 + halo,
+                outline="#1E5C43", width=max(1, T.px(1)),
+            )
+            r = T.px(3) + fase * T.px(1)
+            cor = "#7CF0BE"
+        else:
+            cor = T.TEXT_DIM
+        self.create_oval(cx - r, h / 2 - r, cx + r, h / 2 + r, fill=cor, outline="")
         self.create_text(
-            T.px(26), h / 2, text=self._text, anchor="w",
-            fill=T.GREEN if self._active else T.TEXT_MUTED, font=T.F_SMALL_BOLD,
+            T.px(28), h / 2, text=self._text, anchor="w",
+            fill=T.GREEN if self._active else T.TEXT_MUTED, font=T.F_LABEL,
         )
 
 

@@ -2,10 +2,10 @@
 <resources>
     <string name="app_name">Poltergeist</string>
     <string name="title">Poltergeist</string>
-    <string name="subtitle">Controle seu PC pela rede local</string>
+    <string name="tagline">Assombre seu PC</string>
     <string name="host_hint">IP do PC (ex: 192.168.0.10)</string>
     <string name="port_hint">Porta</string>
-    <string name="pin_hint">PIN do PC (definido com --set-pin)</string>
+    <string name="pin_hint">PIN do PC</string>
     <string name="connect">Conectar</string>
     <string name="pair_qr">Parear com QR Code</string>
     <string name="scan">Procurar na rede</string>

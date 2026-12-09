@@ -102,6 +102,6 @@ class GuiTray:
 
         # Bolinha de estado no canto (verde = alguem conectado).
         draw = ImageDraw.Draw(base)
-        cor = (62, 207, 142, 255) if active else (110, 93, 99, 255)
-        draw.ellipse((44, 44, 62, 62), fill=cor, outline=(10, 6, 8, 255), width=3)
+        cor = (62, 207, 142, 255) if active else (99, 112, 138, 255)
+        draw.ellipse((44, 44, 62, 62), fill=cor, outline=(11, 12, 21, 255), width=3)
         return base

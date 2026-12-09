@@ -11,6 +11,31 @@
         <item name="android:textColorHint">@color/muted</item>
     </style>
 
+    <!-- Titulo e assinatura: a mesma Pixelify Sans do site. -->
+    <style name="AppTitle">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:fontFamily">@font/pixelify_sans</item>
+        <item name="android:textColor">@color/fantasma_forte</item>
+        <item name="android:textSize">40sp</item>
+        <item name="android:letterSpacing">0.02</item>
+    </style>
+
+    <style name="Tagline">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:fontFamily">@font/pixelify_sans</item>
+        <item name="android:textColor">@color/accent</item>
+        <item name="android:textSize">15sp</item>
+        <item name="android:letterSpacing">0.14</item>
+    </style>
+
+    <style name="StatusText">
+        <item name="android:fontFamily">@font/pixelify_sans</item>
+        <item name="android:textColor">@color/muted</item>
+        <item name="android:textSize">13sp</item>
+    </style>
+
     <style name="RemoteButton">
         <item name="android:layout_width">wrap_content</item>
         <item name="android:layout_height">33dp</item>
@@ -29,10 +54,11 @@
     <style name="PanelLabel">
         <item name="android:layout_width">match_parent</item>
         <item name="android:layout_height">wrap_content</item>
+        <item name="android:fontFamily">@font/pixelify_sans</item>
         <item name="android:textColor">@color/muted</item>
-        <item name="android:textSize">12sp</item>
-        <item name="android:letterSpacing">0.06</item>
-        <item name="android:layout_marginBottom">6dp</item>
+        <item name="android:textSize">11sp</item>
+        <item name="android:letterSpacing">0.12</item>
+        <item name="android:layout_marginBottom">7dp</item>
     </style>
 
     <style name="InputField">
@@ -42,7 +68,7 @@
         <item name="android:paddingStart">14dp</item>
         <item name="android:paddingEnd">14dp</item>
         <item name="android:textColor">@color/text</item>
-        <item name="android:textColorHint">@color/muted</item>
+        <item name="android:textColorHint">@color/dim</item>
         <item name="android:textSize">15sp</item>
         <item name="android:singleLine">true</item>
     </style>

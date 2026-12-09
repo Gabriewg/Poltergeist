@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 import queue
+import random
 import threading
 import time
 import tkinter as tk
@@ -31,7 +32,7 @@ def _label(parent, text, font=T.F_BODY, fg=T.TEXT, bg=T.CARD, **kwargs) -> tk.La
 
 def _section(parent, text: str, bg: str = T.CARD) -> tk.Label:
     return tk.Label(
-        parent, text=text, font=T.F_TINY, fg=T.TEXT_DIM, bg=bg,
+        parent, text=text, font=T.F_LABEL, fg=T.TEXT_DIM, bg=bg,
     )
 
 
@@ -145,6 +146,8 @@ class MainWindow:
         root.geometry(f"{largura}x{altura}+{x}+{y}")
         platform_win.apply_dark_titlebar(root)
         platform_win.set_window_icon(root)
+        # No Windows 11 o DWM as vezes so' aplica depois que a janela aparece.
+        root.after(150, lambda: platform_win.apply_dark_titlebar(root))
         root.protocol("WM_DELETE_WINDOW", self.hide_to_tray)
         root.bind("<Control-q>", lambda _e: self.quit())
         root.bind("<F5>", lambda _e: self.generate_qr())
@@ -159,7 +162,7 @@ class MainWindow:
         self._build_header()
 
         self._toast = tk.Label(
-            self.root, text="", bg=T.WINE, fg=T.TEXT, font=T.F_SMALL_BOLD,
+            self.root, text="", bg=T.ACCENT_SOFT, fg=T.TEXT, font=T.F_SMALL_BOLD,
             padx=T.px(16), pady=T.px(9), bd=0,
         )
 
@@ -264,39 +267,114 @@ class MainWindow:
     # ---------------------------------------------------------------- topo
 
     def _build_header(self) -> None:
-        header = tk.Frame(self.root, bg=T.BG, height=self._m(86, 76))
-        header.pack(fill="x", padx=T.px(24), pady=(self._m(16, 10), self._m(6, 4)))
-        header.pack_propagate(False)
+        # Canvas para as estrelinhas do site passarem atras da marca.
+        header = tk.Canvas(
+            self.root, bg=T.BG, height=self._m(98, 88),
+            highlightthickness=0, bd=0, takefocus=0,
+        )
+        header.pack(fill="x", padx=T.px(24), pady=(self._m(14, 8), self._m(4, 2)))
+        self._header = header
+        self._header_size = (0, 0)
+        self._header_stars: list[list] = []
+        self._header_rnd = random.Random(0x504F4C)
+        self._header_last = 0.0
 
-        logo = tk.Canvas(
-            header, width=T.px(44), height=T.px(44), bg=T.BG, highlightthickness=0,
-        )
-        logo.pack(side="left", pady=T.px(8))
-        round_rect(logo, 0, 0, T.px(44) - 1, T.px(44) - 1, T.px(12),
-                   fill=T.ACCENT, outline=T.ACCENT_HOVER, width=1)
-        lw = T.px(44)
-        logo.create_rectangle(
-            T.px(11), T.px(14), lw - T.px(11), T.px(27),
-            outline=T.WHITE, width=max(1, T.px(2)),
-        )
-        logo.create_line(
-            lw / 2, T.px(27), lw / 2, T.px(32), fill=T.WHITE, width=max(1, T.px(2)),
-        )
-        logo.create_line(
-            T.px(15), T.px(33), lw - T.px(15), T.px(33),
-            fill=T.WHITE, width=max(1, T.px(2)),
-        )
+        # Fantasminha da marca (o mesmo do site), com fallback desenhado.
+        self._ghost_photo = None
+        self._ghost_item = None
+        self._ghost_px = self._m(58, 50)
+        try:
+            from PIL import Image, ImageTk
+
+            img = Image.open(T.asset_path("fantasma.png")).convert("RGBA")
+            img = img.resize((self._ghost_px, self._ghost_px), Image.LANCZOS)
+            self._ghost_photo = ImageTk.PhotoImage(img)
+            self._ghost_item = header.create_image(
+                T.px(2), 0, anchor="w", image=self._ghost_photo,
+            )
+        except Exception:  # noqa: BLE001
+            self._ghost_item = None
 
         titulos = tk.Frame(header, bg=T.BG)
-        titulos.pack(side="left", padx=(T.px(14), 0), pady=self._m(6, 2))
-        _label(titulos, "Poltergeist", T.F_DISPLAY, T.TEXT, T.BG).pack(anchor="w")
-        _label(
-            titulos, "Controle remoto local - sem nuvem, sem conta",
-            T.F_SMALL, T.TEXT_MUTED, T.BG,
+        tk.Label(
+            titulos, text="Poltergeist", bg=T.BG, fg=T.GHOST_STRONG,
+            font=T.F_DISPLAY, anchor="w",
         ).pack(anchor="w")
+        tk.Label(
+            titulos, text="Assombre seu PC", bg=T.BG, fg=T.ACCENT,
+            font=T.F_PIXEL_SMALL, anchor="w",
+        ).pack(anchor="w")
+        self._titles_win = header.create_window(0, 0, anchor="w", window=titulos)
 
         self.pill = StatusPill(header, bg=T.BG)
-        self.pill.pack(side="right", pady=self._m(16, 12))
+        self._pill_win = header.create_window(0, 0, anchor="e", window=self.pill)
+
+        header.bind("<Configure>", self._layout_header)
+        self._tick_stars()
+
+    # ---------------------------------------------------------------- estrelas
+
+    def _layout_header(self, _event=None) -> None:
+        try:
+            largura = self._header.winfo_width()
+            altura = self._header.winfo_height()
+        except tk.TclError:
+            return
+        if largura <= 1 or altura <= 1:
+            return
+        meio = altura / 2
+        if self._ghost_item is not None:
+            self._header.coords(self._ghost_item, T.px(2), meio)
+            x_texto = T.px(2) + self._ghost_px + T.px(14)
+        else:
+            x_texto = T.px(8)
+        self._header.coords(self._titles_win, x_texto, meio)
+        self._header.coords(self._pill_win, largura - T.px(2), meio)
+        if (largura, altura) != self._header_size:
+            self._header_size = (largura, altura)
+            self._seed_header_stars(largura, altura)
+
+    def _seed_header_stars(self, largura: int, altura: int) -> None:
+        self._header.delete("star")
+        self._header_stars = []
+        cores = ("#51648C", "#8FA7CE", "#C9D7EC")
+        for indice in range(38):
+            x = self._header_rnd.uniform(0, largura)
+            y = self._header_rnd.uniform(0, altura)
+            raio = T.px(0.6 + self._header_rnd.random() * 1.3)
+            velocidade = T.px(3 + self._header_rnd.random() * 8)
+            item = self._header.create_oval(
+                x - raio, y - raio, x + raio, y + raio,
+                fill=cores[indice % len(cores)], outline="", tags="star",
+            )
+            self._header_stars.append([x, y, raio, velocidade, item])
+        self._header.tag_lower("star")
+
+    def _tick_stars(self) -> None:
+        if not self._alive():
+            return
+        agora = time.monotonic()
+        if self._header_last == 0.0:
+            self._header_last = agora
+        dt = min(0.08, max(0.0, agora - self._header_last))
+        self._header_last = agora
+        try:
+            largura = self._header.winfo_width()
+            altura = self._header.winfo_height()
+            for estrela in self._header_stars:
+                estrela[1] -= estrela[3] * dt
+                if estrela[1] < -T.px(4):
+                    estrela[1] = altura + T.px(4)
+                    estrela[0] = self._header_rnd.uniform(0, max(1, largura))
+                raio = estrela[2]
+                self._header.coords(
+                    estrela[4],
+                    estrela[0] - raio, estrela[1] - raio,
+                    estrela[0] + raio, estrela[1] + raio,
+                )
+            self.root.after(70, self._tick_stars)
+        except tk.TclError:
+            pass
 
     # ---------------------------------------------------------------- rodape
 
@@ -340,7 +418,7 @@ class MainWindow:
         ).pack(side="right")
 
         Button(
-            linha, "Sair", self.quit, variant="ghost", height=T.px(34),
+            linha, "Sair", self.quit, variant="danger", height=T.px(34),
             bg=T.BG_DEEP, font=T.F_SMALL_BOLD,
         ).pack(side="right", padx=(0, T.px(12)))
 
@@ -492,7 +570,7 @@ class MainWindow:
         card.pack(fill="x")
         topo = tk.Frame(card.body, bg=T.CARD)
         topo.pack(fill="x")
-        _section(topo, "APARELHOS PARECIDOS").pack(side="left")
+        _section(topo, "APARELHOS PAREADOS").pack(side="left")
         self.devices_count = tk.Label(
             topo, text="", bg=T.CARD_SOFT, fg=T.TEXT_MUTED,
             font=T.F_TINY, padx=T.px(8), pady=T.px(2),
@@ -661,7 +739,7 @@ class MainWindow:
             alvo = T.px(self._qr_target)
             modulos = qr.modules_count + 4
             qr.box_size = max(3, alvo // modulos)
-            img = qr.make_image(fill_color="#2A0A14", back_color="#FFFFFF").convert("RGB")
+            img = qr.make_image(fill_color="#0B0C15", back_color="#FFFFFF").convert("RGB")
             photo = ImageTk.PhotoImage(img)
             self.qr_label.configure(image=photo)
             self._qr_photo = photo
@@ -689,13 +767,21 @@ class MainWindow:
         size = T.px(self._qr_target)
         img = Image.new("RGB", (size, size), "#FFFFFF")
         draw = ImageDraw.Draw(img)
+        fonte = None
         try:
             fonte = ImageFont.truetype(
-                str(Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts" / "segoeui.ttf"),
-                T.px(13),
+                str(T.asset_path("PixelifySans-SemiBold.ttf")), T.px(16),
             )
         except Exception:  # noqa: BLE001
-            fonte = ImageFont.load_default()
+            pass
+        if fonte is None:
+            try:
+                fonte = ImageFont.truetype(
+                    str(Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts" / "segoeui.ttf"),
+                    T.px(13),
+                )
+            except Exception:  # noqa: BLE001
+                fonte = ImageFont.load_default()
 
         # Quebra em ate duas linhas para caber no quadro.
         palavras = text.split()
@@ -716,7 +802,7 @@ class MainWindow:
         y = (size - total) / 2
         for linha in linhas:
             largura = draw.textlength(linha, font=fonte)
-            draw.text(((size - largura) / 2, y), linha, fill="#8E1B36", font=fonte)
+            draw.text(((size - largura) / 2, y), linha, fill="#5A6B8C", font=fonte)
             y += altura_linha
 
         photo = ImageTk.PhotoImage(img)
@@ -730,8 +816,8 @@ class MainWindow:
         if restante <= 0:
             if not self._qr_expired:
                 self._qr_expired = True
-                self.qr_status.configure(text="QR expirado", fg=T.RED)
-                self.qr_time.configure(text="gere um novo", fg=T.RED)
+                self.qr_status.configure(text="QR expirado", fg=T.YELLOW)
+                self.qr_time.configure(text="gere um novo", fg=T.YELLOW)
                 self.qr_progress.set(0)
             return
         minutos, segundos = divmod(int(restante), 60)
@@ -985,7 +1071,7 @@ class MainWindow:
 
     def show_toast(self, texto: str, kind: str = "info") -> None:
         cores = {
-            "info": (T.WINE, T.TEXT),
+            "info": (T.ACCENT_SOFT, T.TEXT),
             "ok": (T.GREEN_SOFT, T.GREEN),
             "error": (T.RED_SOFT, T.RED),
         }
