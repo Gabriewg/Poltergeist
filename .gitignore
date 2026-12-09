@@ -13,6 +13,7 @@ server/pin.txt
 server/auth_state.json
 server/devices.json
 server/pair.png
+server/files.json
 frame.jpg
 server/frame.jpg
 frame.h264
