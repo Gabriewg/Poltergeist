@@ -110,10 +110,12 @@ class ConfirmModal(Modal):
         *,
         confirm_label: str = "Confirmar",
         on_confirm=None,
+        on_cancel=None,
         danger: bool = False,
     ) -> None:
         super().__init__(parent, title, width=T.px(430))
         self._on_confirm = on_confirm
+        self._on_cancel_cb = on_cancel
         _label(
             self.content, text, T.F_BODY, T.TEXT_MUTED,
             wraplength=T.px(380), justify="left",
@@ -133,7 +135,17 @@ class ConfirmModal(Modal):
 
     def _confirm(self) -> None:
         callback = self._on_confirm
+        # Aceitar nao pode disparar o callback de "recusado".
+        self._on_cancel_cb = None
         self.cancel()
+        if callback is not None:
+            callback()
+
+    def cancel(self) -> None:
+        if self.winfo_exists():
+            super().cancel()
+        callback = self._on_cancel_cb
+        self._on_cancel_cb = None
         if callback is not None:
             callback()
 

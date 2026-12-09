@@ -54,6 +54,16 @@ def _prepare_streams() -> None:
         sys.stderr = open(os.devnull, "w", encoding="utf-8")
 
 
+def _make_root():
+    """Raiz do Tk com arrastar-e-soltar quando o tkinterdnd2 esta disponivel."""
+    try:
+        from tkinterdnd2 import TkinterDnD
+
+        return TkinterDnD.Tk()
+    except Exception:  # noqa: BLE001
+        return tk.Tk()
+
+
 def _app_user_model_id() -> None:
     try:
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Poltergeist")
@@ -94,7 +104,7 @@ def main(argv=None) -> int:
         platform_win.focus_existing()
         return 0
 
-    root = tk.Tk()
+    root = _make_root()
     try:
         root.tk.call("tk", "scaling", escala * 96.0 / 72.0)
     except tk.TclError:

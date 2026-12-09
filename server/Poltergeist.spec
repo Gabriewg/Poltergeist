@@ -22,14 +22,28 @@ MARCA = RAIZ / "brand.png"
 if not ICONE.exists() or not MARCA.exists():
     raise SystemExit("Rode 'python gerar_icone_exe.py' antes do PyInstaller.")
 
+# Arrastar-e-soltar e' opcional: se o tkinterdnd2 estiver instalado, entra no
+# .exe com as DLLs do tkdnd; sem ele o app sobe normal, so' sem drag-and-drop.
+dnd_datas = []
+dnd_bins = []
+dnd_hidden = []
+try:
+    from PyInstaller.utils.hooks import collect_all
+
+    _dnd_datas, _dnd_bins, _dnd_hidden = collect_all("tkinterdnd2")
+    dnd_datas, dnd_bins, dnd_hidden = _dnd_datas, _dnd_bins, _dnd_hidden
+except Exception:  # noqa: BLE001
+    pass
+
 a = Analysis(
     [str(RAIZ / "app.py")],
     pathex=[str(RAIZ)],
-    binaries=[],
-    datas=[(str(MARCA), "."), (str(RAIZ / "assets"), "assets")],
+    binaries=dnd_bins,
+    datas=[(str(MARCA), "."), (str(RAIZ / "assets"), "assets"), *dnd_datas],
     hiddenimports=[
         "pystray._win32",
         "PIL._tkinter_finder",
+        *dnd_hidden,
     ],
     hookspath=[],
     hooksconfig={},

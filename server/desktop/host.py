@@ -171,6 +171,7 @@ class ServerHost:
             fingerprint=self.fingerprint,
             activity_cb=self._on_activity,
             ready_cb=self._on_ready,
+            file_cb=self._on_file,
         )
         self.host = servidor.pairing_host()
         self.server = servidor
@@ -200,6 +201,9 @@ class ServerHost:
 
     def _on_activity(self, count: int, names: str) -> None:
         self.events.put(("activity", count, names))
+
+    def _on_file(self, evento: dict) -> None:
+        self.events.put(("file", evento))
 
     # ------------------------------------------------------------ acoes
 
@@ -232,6 +236,46 @@ class ServerHost:
             return self._in_loop(lambda: self.server.session_list(), timeout=2.0)
         except Exception:  # noqa: BLE001
             return []
+
+    # ------------------------------------------------------------ arquivos
+
+    def send_files(self, ip: str, paths: list) -> int:
+        """Enfileira arquivos para o aparelho com aquele IP. 0 = nada enviado."""
+        try:
+            return int(
+                self._in_loop(
+                    lambda: self.server.send_files(ip, list(paths)),  # type: ignore[union-attr]
+                    timeout=8.0,
+                )
+            )
+        except Exception as exc:  # noqa: BLE001
+            raise HostError(f"Nao consegui enviar os arquivos: {exc}") from exc
+
+    def answer_file_offer(self, req: int, accepted: bool) -> None:
+        try:
+            self._in_loop(
+                lambda: self.server.answer_file_offer(req, accepted),  # type: ignore[union-attr]
+                timeout=2.0,
+            )
+        except Exception:  # noqa: BLE001
+            pass
+
+    def file_rate(self) -> float:
+        if self.server is None:
+            return 4.0
+        try:
+            return float(self._in_loop(lambda: self.server.file_rate(), timeout=2.0))
+        except Exception:  # noqa: BLE001
+            return 4.0
+
+    def set_file_rate(self, mbps: float) -> None:
+        try:
+            self._in_loop(
+                lambda: self.server.set_file_rate(mbps),  # type: ignore[union-attr]
+                timeout=3.0,
+            )
+        except Exception:  # noqa: BLE001
+            pass
 
     def device_list(self) -> list[dict]:
         return [

@@ -26,6 +26,7 @@ class GuiTray:
             menu = pystray.Menu(
                 pystray.MenuItem("Abrir Poltergeist", self._open, default=True),
                 pystray.MenuItem("Gerar novo QR", self._qr),
+                pystray.MenuItem("Enviar arquivo...", self._send),
                 pystray.Menu.SEPARATOR,
                 pystray.MenuItem("Sair", self._quit),
             )
@@ -71,8 +72,20 @@ class GuiTray:
     def _open(self, _icon=None, _item=None) -> None:
         self.app.post(self.app.show_window)
 
+    def notify(self, title: str, message: str) -> None:
+        """Notificacao nativa do Windows (sem bloquear a interface)."""
+        if self.icon is None:
+            return
+        try:
+            self.icon.notify(message, title)
+        except Exception:  # noqa: BLE001
+            pass
+
     def _qr(self, _icon=None, _item=None) -> None:
         self.app.post(self.app.generate_qr)
+
+    def _send(self, _icon=None, _item=None) -> None:
+        self.app.post(self.app.send_file_dialog)
 
     def _quit(self, _icon=None, _item=None) -> None:
         self.app.post(self.app.quit)

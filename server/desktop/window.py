@@ -11,6 +11,7 @@ import time
 import tkinter as tk
 from datetime import datetime
 from pathlib import Path
+from tkinter import filedialog
 
 from . import platform_win
 from . import theme as T
@@ -104,6 +105,10 @@ class MainWindow:
         self._placeholder_cache: dict[str, object] = {}
         self._tray: GuiTray | None = None
         self._bar_visible = False
+        self._file_progress_visible = False
+        self._last_download_dir = ""
+        self._saved_toast: tk.Frame | None = None
+        self._saved_toast_after = None
 
         self._win_w, self._win_h = self._initial_size()
         # Telas baixas (768p) ou com DPI alto precisam de uma versao mais justa.
@@ -112,6 +117,7 @@ class MainWindow:
 
         self._build()
         self._setup_window()
+        self._start_dnd()
         self._refresh_devices(force=True)
         self._refresh_sessions()
         self._set_state("off")
@@ -563,6 +569,27 @@ class MainWindow:
         self.sessions_box = tk.Frame(card.body, bg=T.CARD)
         self.sessions_box.pack(fill="both", expand=True, pady=(self._m(12, 10), 0))
 
+        # Linha de arquivos: estado/progresso, limite de banda e a pasta de
+        # downloads (com o botao "Abrir pasta" sempre a mao).
+        arquivos = tk.Frame(card.body, bg=T.CARD)
+        arquivos.pack(fill="x", pady=(self._m(8, 6), 0))
+        self.file_status = _label(
+            arquivos, "Arquivos: nenhuma transferencia.", T.F_TINY, T.TEXT_DIM,
+        )
+        self.file_status.pack(side="left")
+        self.downloads_link = LinkButton(
+            arquivos, "Abrir pasta", self._open_downloads, bg=T.CARD,
+        )
+        self.downloads_link.pack(side="right")
+        self.file_rate_link = LinkButton(
+            arquivos, "Limite 4 MB/s", self._cycle_file_rate, bg=T.CARD,
+        )
+        self.file_rate_link.pack(side="right", padx=(0, T.px(14)))
+
+        self.file_progress = ProgressBar(
+            card.body, height=T.px(5), bg=T.CARD,
+        )
+
     # ---------------------------------------------------------------- aparelhos
 
     def _build_devices_card(self, parent: tk.Frame) -> None:
@@ -623,6 +650,7 @@ class MainWindow:
                 fg=T.TEXT_MUTED,
             )
             self.pill.set(True, "Servidor ativo")
+            self._refresh_file_rate()
         elif state == "starting":
             self.toggle.set(True)
             self.server_state.configure(text="Ligando...", fg=T.TEXT)
@@ -888,7 +916,302 @@ class MainWindow:
             interno, _fmt_uptime(sessao["seconds"]), T.F_SMALL, T.TEXT_MUTED, T.CARD_SOFT,
         )
         tempo.pack(side="right")
+        LinkButton(
+            interno, "Enviar arquivo",
+            lambda ip=sessao["ip"]: self.send_files_to(ip),
+            bg=T.CARD_SOFT,
+        ).pack(side="right", padx=(0, T.px(14)))
         return tempo
+
+    # ---------------------------------------------------------------- arquivos
+
+    @staticmethod
+    def _fmt_bytes(valor: object) -> str:
+        try:
+            n = float(valor)  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            return "0 B"
+        for unidade in ("B", "KB", "MB", "GB", "TB"):
+            if n < 1024 or unidade == "TB":
+                return f"{n:.0f} {unidade}" if unidade == "B" else f"{n:.1f} {unidade}"
+            n /= 1024
+        return f"{n:.1f} TB"
+
+    def _refresh_file_rate(self) -> None:
+        try:
+            mbps = self.host.file_rate()
+        except Exception:  # noqa: BLE001
+            mbps = 4.0
+        texto = "Limite: sem limite" if mbps <= 0 else f"Limite {mbps:g} MB/s"
+        if self.file_rate_link.cget("text") != texto:
+            self.file_rate_link.configure(text=texto)
+
+    def _cycle_file_rate(self) -> None:
+        if not self.host.ready:
+            self.show_toast("Ligue o servidor para ajustar o limite.", "info")
+            return
+        atual = self.host.file_rate()
+        opcoes = [2.0, 4.0, 8.0, 0.0]
+        try:
+            indice = opcoes.index(atual)
+        except ValueError:
+            indice = 1
+        novo = opcoes[(indice + 1) % len(opcoes)]
+        self.host.set_file_rate(novo)
+        self._refresh_file_rate()
+        if novo <= 0:
+            self.show_toast(
+                "Sem limite: a transferencia pode derrubar o FPS do video.",
+                "error",
+            )
+        else:
+            self.show_toast(f"Limite de arquivos: {novo:g} MB/s", "ok")
+
+    def _open_downloads(self) -> None:
+        pasta = Path(self._last_download_dir) if self._last_download_dir else None
+        if pasta is None or not pasta.is_dir():
+            try:
+                from files import destination_dir
+
+                pasta = destination_dir()
+            except Exception:  # noqa: BLE001
+                pasta = None
+        if pasta is None:
+            self.show_toast("Nao encontrei a pasta de downloads.", "error")
+            return
+        platform_win.open_path(pasta)
+
+    def _set_file_status(self, texto: str) -> None:
+        try:
+            self.file_status.configure(text=texto)
+        except tk.TclError:
+            pass
+
+    def _set_file_progress(self, fraction: float | None) -> None:
+        if not self._alive():
+            return
+        if fraction is None:
+            if self._file_progress_visible:
+                self.file_progress.pack_forget()
+                self._file_progress_visible = False
+            return
+        if not self._file_progress_visible:
+            self.file_progress.pack(fill="x", pady=(self._m(6, 4), 0))
+            self.file_progress.lift()
+            self._file_progress_visible = True
+        self.file_progress.set(max(0.0, min(1.0, fraction)))
+
+    def send_files_to(self, ip: str) -> None:
+        """Botao "Enviar arquivo" de uma sessao ativa."""
+        caminhos = filedialog.askopenfilenames(
+            parent=self.root,
+            title="Enviar para o celular",
+            filetypes=[("Todos os arquivos", "*.*")],
+        )
+        if caminhos:
+            self._send_paths(ip, [Path(c) for c in caminhos])
+
+    def send_file_dialog(self) -> None:
+        """Atalho da bandeja: escolhe o aparelho e abre o seletor de arquivos."""
+        self.show_window()
+        sessoes = self.host.session_list() if self.host.ready else []
+        if not sessoes:
+            self.show_toast("Conecte um celular para enviar arquivos.", "error")
+            return
+        if len(sessoes) == 1:
+            self.send_files_to(str(sessoes[0]["ip"]))
+            return
+        caminhos = filedialog.askopenfilenames(
+            parent=self.root,
+            title="Enviar para o celular",
+            filetypes=[("Todos os arquivos", "*.*")],
+        )
+        if caminhos:
+            self._choose_and_send([Path(c) for c in caminhos])
+
+    def _send_paths(self, ip: str, paths: list[Path]) -> None:
+        if not self.host.ready:
+            self.show_toast("Ligue o servidor antes de enviar arquivos.", "error")
+            return
+        validos = [p for p in paths if p.is_file()]
+        if not validos:
+            self.show_toast("Nenhum arquivo valido para enviar.", "error")
+            return
+        try:
+            quantidade = self.host.send_files(ip, validos)
+        except HostError as exc:
+            self.show_toast(str(exc), "error")
+            return
+        if quantidade:
+            self._set_file_status(
+                f"{quantidade} arquivo(s) oferecidos; aceite no celular."
+            )
+            self.show_toast(
+                f"{quantidade} arquivo(s) oferecidos. Aceite no celular.", "ok"
+            )
+        else:
+            self.show_toast("Nada foi enviado (arquivo grande demais?).", "error")
+
+    def _choose_and_send(self, paths: list[Path]) -> None:
+        """Escolhe o aparelho (1 sessao = direto; varias = menu no cursor)."""
+        sessoes = self.host.session_list() if self.host.ready else []
+        if not sessoes:
+            self.show_toast("Nenhum celular conectado.", "error")
+            return
+        if len(sessoes) == 1:
+            self._send_paths(str(sessoes[0]["ip"]), paths)
+            return
+        menu = tk.Menu(self.root, tearoff=0)
+        for sessao in sessoes:
+            menu.add_command(
+                label=f"{sessao['name']} ({sessao['ip']})",
+                command=lambda ip=str(sessao["ip"]): self._send_paths(ip, paths),
+            )
+        try:
+            menu.tk_popup(self.root.winfo_pointerx(), self.root.winfo_pointery())
+        finally:
+            menu.grab_release()
+
+    def _start_dnd(self) -> None:
+        """Arrastar-e-soltar opcional (tkinterdnd2); sem ele o botao funciona."""
+        if not hasattr(self.root, "drop_target_register"):
+            return
+        try:
+            from tkinterdnd2 import DND_FILES
+
+            self.root.drop_target_register(DND_FILES)
+            self.root.dnd_bind("<<Drop>>", self._on_drop)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _on_drop(self, event) -> None:
+        try:
+            itens = self.root.tk.splitlist(event.data)
+        except (tk.TclError, AttributeError):
+            itens = [getattr(event, "data", "")]
+        paths = [Path(item) for item in itens if str(item).strip()]
+        paths = [p for p in paths if p.is_file()]
+        if paths:
+            self._choose_and_send(paths)
+            return
+        self.show_toast("Solte arquivos (pastas ainda nao sao suportadas).", "error")
+
+    def _on_file_event(self, evento: dict) -> None:
+        tipo = str(evento.get("kind", ""))
+        if tipo == "offer":
+            self._ask_file_offer(evento)
+        elif tipo == "progress":
+            total = max(1, int(evento.get("total", 0) or 0))
+            feito = max(0, int(evento.get("done", 0) or 0))
+            fase = "Recebendo" if evento.get("phase") == "recebendo" else "Enviando"
+            self._set_file_progress(feito / total)
+            self._set_file_status(
+                f"{fase} {evento.get('name', 'arquivo')} - "
+                f"{feito * 100 // total}% de {self._fmt_bytes(total)}"
+            )
+        elif tipo == "saved":
+            self._set_file_progress(None)
+            self._set_file_status(f"Salvo: {evento.get('name', 'arquivo')}")
+            self._notify_saved(evento)
+        elif tipo == "sent":
+            self._set_file_progress(None)
+            self._set_file_status(
+                f"Celular salvou {evento.get('saved') or evento.get('name')}."
+            )
+            self.show_toast(
+                f"O celular salvou {evento.get('saved') or evento.get('name')}.", "ok"
+            )
+        elif tipo == "failed":
+            self._set_file_progress(None)
+            self._set_file_status(f"Falhou: {evento.get('name', 'arquivo')}")
+            self.show_toast(
+                f"Arquivo falhou: {evento.get('error', 'erro desconhecido')}", "error"
+            )
+        elif tipo == "batch_done":
+            self._set_file_progress(None)
+        elif tipo == "error":
+            self.show_toast(str(evento.get("error", "erro no envio")), "error")
+        elif tipo == "rate":
+            self._refresh_file_rate()
+
+    def _ask_file_offer(self, evento: dict) -> None:
+        """O celular quer enviar arquivos: o PC sempre pergunta (e mostra o nome)."""
+        req = int(evento.get("req", 0) or 0)
+        arquivos = evento.get("files") or []
+        total = evento.get("total_size", 0)
+        origem = str(evento.get("device") or evento.get("ip") or "celular")
+        linhas = [
+            f"- {a.get('name')} ({self._fmt_bytes(a.get('size', 0))})"
+            for a in arquivos[:8]
+            if isinstance(a, dict)
+        ]
+        if len(arquivos) > 8:
+            linhas.append(f"... e mais {len(arquivos) - 8}")
+        texto = (
+            f"{origem} quer enviar {len(arquivos)} arquivo(s) "
+            f"({self._fmt_bytes(total)}):\n\n"
+            + "\n".join(linhas)
+            + "\n\nSalvar em Downloads\\Poltergeist?"
+        )
+        self.show_window()
+        if self._tray is not None:
+            self._tray.notify(
+                "Pedido de arquivos", f"{origem} quer enviar {len(arquivos)} arquivo(s)."
+            )
+        ConfirmModal(
+            self.root,
+            "Receber arquivos",
+            texto,
+            confirm_label="Aceitar",
+            on_confirm=lambda: self.host.answer_file_offer(req, True),
+            on_cancel=lambda: self.host.answer_file_offer(req, False),
+        ).show()
+
+    def _notify_saved(self, evento: dict) -> None:
+        nome = str(evento.get("name", "arquivo"))
+        pasta = str(evento.get("dir") or self._last_download_dir or "")
+        if pasta:
+            self._last_download_dir = pasta
+        self.show_toast(f"Arquivo salvo: {nome}", "ok")
+        if self._tray is not None:
+            self._tray.notify("Arquivo recebido", f"{nome}\n{pasta}".strip())
+        self._show_saved_card(nome)
+
+    def _show_saved_card(self, nome: str) -> None:
+        """Cartao flutuante com o botao "Abrir pasta" depois de salvar."""
+        if not self._alive():
+            return
+        if self._saved_toast is not None:
+            try:
+                self._saved_toast.destroy()
+            except tk.TclError:
+                pass
+        if self._saved_toast_after is not None:
+            try:
+                self.root.after_cancel(self._saved_toast_after)
+            except Exception:  # noqa: BLE001
+                pass
+        cartao = tk.Frame(self.root, bg=T.ACCENT_SOFT, padx=T.px(14), pady=T.px(10))
+        tk.Label(
+            cartao, text=f"Recebido: {nome}", bg=T.ACCENT_SOFT, fg=T.TEXT,
+            font=T.F_SMALL_BOLD,
+        ).pack(side="left")
+        LinkButton(
+            cartao, "Abrir pasta", self._open_downloads, bg=T.ACCENT_SOFT,
+        ).pack(side="right", padx=(T.px(16), 0))
+        cartao.place(relx=1.0, rely=1.0, anchor="se", x=-T.px(26), y=-T.px(86))
+        cartao.lift()
+        self._saved_toast = cartao
+        self._saved_toast_after = self.root.after(12000, self._hide_saved_card)
+
+    def _hide_saved_card(self) -> None:
+        self._saved_toast_after = None
+        if self._saved_toast is not None:
+            try:
+                self._saved_toast.destroy()
+            except tk.TclError:
+                pass
+            self._saved_toast = None
 
     # ---------------------------------------------------------------- aparelhos
 
@@ -1182,6 +1505,8 @@ class MainWindow:
                 self._tray.update(quantidade > 0, quantidade)
             if quantidade > 0:
                 self.show_toast(f"{nomes} conectado.", "ok")
+        elif tipo == "file":
+            self._on_file_event(evento[1])
         elif tipo == "error":
             self._set_state("off")
             self.show_toast(str(evento[1]), "error")

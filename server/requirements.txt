@@ -10,6 +10,10 @@ cryptography>=50.0.2
 qrcode>=8.2
 pystray>=0.19.5
 
+# Arrastar-e-soltar arquivos na janela do PC. Opcional: sem ele o botao
+# "Enviar arquivo" continua funcionando.
+tkinterdnd2>=0.4.2
+
 # Video H.264 in-process (PyAV/FFmpeg). Sem ele o video continua em JPEG.
 # O wheel do PyPI ja traz o FFmpeg e os encoders de hardware disponiveis.
 av>=19.0.2
