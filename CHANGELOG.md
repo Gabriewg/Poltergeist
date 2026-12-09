@@ -3,6 +3,53 @@
 Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 O histórico detalhado de cada mudança fica no `git log`.
 
+## [Em desenvolvimento]
+
+### Adicionado
+
+- **Transferência de arquivos PC ↔ celular**, sem nuvem e sem serviço de
+  terceiros. Arquivos usam uma **segunda conexão TLS na mesma porta**, com
+  `HELLO {"purpose":"files"}`: o vídeo e os toques continuam na conexão de
+  controle, então uma transferência grande não mexe em FPS ou latência.
+  - No PC: link **Enviar arquivo** na linha do aparelho (sessão ativa) e
+    arrastar-e-soltar na janela. O destino é `Downloads\Poltergeist`; ao salvar,
+    aparece a notificação com **Abrir pasta**.
+  - No celular: botão **Arquivos** → seletor do Android (SAF) → resumo do lote.
+    O destino é `Download/Poltergeist` via MediaStore, sem novas permissões de
+    armazenamento.
+  - Nos dois sentidos o receptor pergunta antes, mostrando nome, tamanho e
+    quantidade; a oferta expira em ~2 min.
+- **Retomada e integridade**: `.part` identificado por nome+tamanho+mtime,
+  retoma do offset salvo nos dois lados e só entrega o arquivo final depois de
+  conferir o **SHA-256**.
+- **Limite de banda** próprio do canal de arquivos: 4 MB/s com vídeo ativo
+  (ajustável na janela do PC em 2/4/8 MB/s ou sem limite, com aviso e valor
+  salvo) e ~32 MB/s sem sessão de vídeo. Vale nos dois sentidos; de celular para
+  PC o servidor freia atrasando o `FILE_ACK`.
+- Até **4 GB por arquivo**, offsets de 64 bits, blocos de 64 KiB, janela de
+  2 MiB em voo e ACK a cada 512 KiB. O receptor exige espaço livre além do
+  arquivo.
+- O **foreground service** (`FileTransferService`) mantém o app vivo durante a
+  transferência e publica a notificação de progresso e a de arquivo salvo.
+
+### Protocolo
+
+- Novos tipos `0x19`–`0x26` na conexão de arquivos (`FILE_READY`, `FILE_OFFER`,
+  `FILE_ACCEPT`, `FILE_DATA`, `FILE_ACK`, `FILE_END`, `FILE_RESULT`,
+  `FILE_CANCEL`) e `0x28 FILES_AVAILABLE` na conexão de controle.
+- `SCREEN` ganhou `files_ok` e `files` (ofertas pendentes). App novo com servidor
+  antigo mostra o botão de arquivos desabilitado com a dica de atualizar o PC;
+  servidor novo com app antigo continua funcionando normalmente.
+- `0x30`–`0x32` e `allow_browse` em `devices.json` ficam reservados para a
+  navegação de pastas na v2 (opt-in por aparelho).
+
+### Notas
+
+- A versão continua **2.2.2 (versionCode 14)** durante o desenvolvimento; sobe
+  só na release.
+- No modo console (`--no-window`) não há como perguntar ao usuário: ofertas do
+  celular são recusadas na hora e registradas no log.
+
 ## [2.2.2] - 2026-12-08
 
 ### Corrigido

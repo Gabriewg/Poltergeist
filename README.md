@@ -113,6 +113,11 @@ antiga. Só o link novo, `poltergeist://`, é gerado daqui em diante.
 - **Pareamento por QR Code** com token de uso único (2–5 min): o app lê o QR,
   fixa a chave do PC e recebe uma credencial exclusiva do aparelho — sem digitar
   PIN e sem comparar impressão digital à mão.
+- **Transferência de arquivos nos dois sentidos** (PC ↔ celular), sem nuvem:
+  canal TLS próprio na mesma porta, `.part` retomável, SHA-256 conferido e
+  limite de banda que não atrapalha o vídeo. O celular envia pelo seletor do
+  Android (SAF) e recebe em `Download/Poltergeist`; o PC recebe em
+  `Downloads\Poltergeist`.
 - **Credencial por aparelho** (`devices.json`): as conexões seguintes não pedem
   PIN; cada aparelho pode ser revogado no PC.
 - **TLS 1.3** com certificado ECDSA P-256 e *pinning* da chave pública no app.
@@ -137,6 +142,7 @@ antiga. Só o link novo, `poltergeist://`, é gerado daqui em diante.
 │   ├── app.py                  # janela desktop (Poltergeist.exe)
 │   ├── desktop/                # tema, widgets, host, bandeja e diálogos
 │   ├── server.py               # TCP/TLS, captura, protocolo, descoberta e pareamento
+│   ├── files.py                # canal de arquivos (protocolo, .part, SHA-256, banda)
 │   ├── security.py             # PIN (PBKDF2), desafio HMAC, tokens, aparelhos e TLS
 │   ├── tray.py                 # ícone de bandeja do modo console
 │   ├── wininput.py             # injeção de mouse/teclado via SendInput
@@ -150,6 +156,7 @@ antiga. Só o link novo, `poltergeist://`, é gerado daqui em diante.
 │   ├── Poltergeist.spec        # receita do PyInstaller
 │   ├── gerar_icone_exe.py      # gera .ico e brand.png a partir do icon.jpg
 │   ├── test_client.py          # cliente de teste (sem celular)
+│   ├── test_files.py           # testes do canal de arquivos (sem celular)
 │   ├── test_pair.py            # testes do pareamento por QR e da credencial
 │   ├── bench*.py               # benchmarks de captura/codificação
 │   └── requirements.txt
@@ -157,6 +164,8 @@ antiga. Só o link novo, `poltergeist://`, é gerado daqui em diante.
 │   ├── app/src/main/java/io/github/gabriewg/poltergeist/
 │   │   ├── MainActivity.kt     # interface, perfis e pareamento/MITM
 │   │   ├── RemoteClient.kt     # TLS, handshake e recebimento do vídeo
+│   │   ├── FileClient.kt       # canal de arquivos (envio/recebimento e retomada)
+│   │   ├── FileTransferService.kt # foreground service + notificação de progresso
 │   │   ├── Pairing.kt          # parser do link poltergeist:// e token
 │   │   ├── LocalCrypto.kt      # PBKDF2, HMAC e impressão digital SPKI
 │   │   ├── PinningTrustManager.kt # confia só na chave pública pareada
@@ -502,6 +511,22 @@ Toda mensagem nos dois sentidos:
 | `0x16` PAIR_OK | servidor → app | JSON `{v, id, key, name}` (credencial do aparelho, só no pareamento) |
 | `0x17` VIDEO_H264 | servidor → app | `[2 bytes cursorX][2 bytes cursorY][1 byte flags][Annex-B]` (bit0 = keyframe) |
 | `0x18` VIDEO_CONFIG | servidor → app | `[2 bytes largura][2 bytes altura][SPS/PPS Annex-B]` |
+| `0x19` FILE_READY | servidor → app | JSON `{ok, max, chunk, rate, dir, resume}` |
+| `0x20` FILE_OFFER | ambos | JSON `{id, name, size, mtime, batch, index, total}` |
+| `0x21` FILE_ACCEPT | ambos | JSON `{id, offset}` (`offset < 0` = recusado) |
+| `0x22` FILE_DATA | ambos | `[4 bytes id][4 bytes seq][dados]` (blocos de 64 KiB) |
+| `0x23` FILE_ACK | ambos | JSON `{id, received}` (ack cumulativo) |
+| `0x24` FILE_END | ambos | JSON `{id, sha256}` |
+| `0x25` FILE_RESULT | ambos | JSON `{id, ok, saved, error}` |
+| `0x26` FILE_CANCEL | ambos | JSON `{id, reason}` |
+| `0x28` FILES_AVAILABLE | servidor → app | JSON `{count, from, first}` (só na conexão de controle) |
+| `0x30`–`0x32` | reservados | navegação de pastas (v2, opt-in por aparelho) |
+
+`0x19`–`0x26` só trafegam na **segunda conexão TLS** (mesma porta), aberta com
+`HELLO {"purpose":"files"}`. A conexão de controle continua só com vídeo,
+cursor, entrada e o aviso `0x28`. Servidores antigos não mandam
+`files_ok` no `SCREEN` nem `0x28`; nesse caso o botão de arquivos fica
+desabilitado com a dica de atualizar o servidor.
 
 O `INFO` com `{"warn":"secure_desktop","on":true}` (UAC/bloqueio/login) ou
 `{"warn":"admin_window","on":true}` (janela elevada) é **não fatal**: o app
@@ -536,6 +561,39 @@ avisa o app pelo `SCREEN` com `auto: true`.
 Trocar o preset em tempo real reancore o encoder: o servidor força um keyframe e
 reenvia o SPS/PPS, e o app reconfigura o decoder e refaz o enquadramento. Isso
 evita o quadro congelado e o vídeo "com zoom"/cortado ao mudar de resolução.
+
+### Transferência de arquivos (PC ↔ celular)
+
+Arquivos **não passam pela conexão de vídeo**: o app abre uma segunda conexão
+TLS na mesma porta, autenticada pelo mesmo CHALLENGE/HELLO, com
+`"purpose":"files"`. Assim o backlog do vídeo, o `drain()` e a captura nunca são
+afetados por uma transferência.
+
+- **PC → celular**: na sessão ativa, use o link **Enviar arquivo** na linha do
+  aparelho (ou arraste os arquivos para a janela). O celular mostra nome,
+  tamanho e quantidade do lote e pergunta antes de aceitar. O arquivo vai para
+  `Download/Poltergeist` via MediaStore (sem permissão de armazenamento).
+- **Celular → PC**: botão **Arquivos** na barra do app → seletor do Android
+  (SAF, aceita vários arquivos) → confirmação com o resumo do lote. O PC mostra
+  de qual aparelho veio e pede confirmação. O destino é
+  `Downloads\Poltergeist`, com o botão **Abrir pasta** e notificação ao salvar.
+- **Retomada**: o receptor grava um `.part` identificado por
+  nome+tamanho+mtime. Se a conexão cair, a próxima oferta retoma do ponto
+  salvo (`FILE_ACCEPT {"id","offset"}`). Só depois do SHA-256 bater o arquivo é
+  renomeado/copiado para o destino final.
+- **Banda**: limite padrão de **4 MB/s** com sessão de vídeo ativa, ajustável
+  na janela do PC (2/4/8 MB/s ou sem limite, com aviso) e salvo em
+  `files.json`. Sem ninguém controlando o PC o limite sobe para ~32 MB/s. O
+  limite vale nos dois sentidos; no sentido celular → PC o servidor freia
+  atrasando o `FILE_ACK`, sem depender do app.
+- **Limites**: até **4 GB por arquivo** (o teto vai no `FILE_READY`), tamanhos e
+  offsets em 64 bits, blocos de 64 KiB, janela de 2 MiB em voo e ACK a cada
+  512 KiB. O receptor exige espaço livre além do tamanho do arquivo.
+- **Sem pastas na v1**: vários arquivos por lote, mas sem navegação de pastas.
+  Os tipos `0x30`–`0x32` e o campo `allow_browse` em `devices.json` ficam
+  reservados para a v2 (opt-in por aparelho).
+- **Console sem janela**: não há como perguntar, então ofertas do celular são
+  recusadas na hora e registradas no log.
 
 ### Handshake (PIN por desafio-resposta e credencial)
 
@@ -582,6 +640,13 @@ Testes do pareamento por QR (não tocam no servidor real):
 ```powershell
 cd server
 .venv\Scripts\python.exe test_pair.py
+```
+
+Testes do canal de arquivos (protocolo, retomada, SHA-256 e nomes seguros; roda
+em loopback com sockets reais, sem celular):
+
+```powershell
+.venv\Scripts\python.exe test_files.py
 ```
 
 Cliente de vídeo, sem precisar do celular:
@@ -750,7 +815,8 @@ remoto.
       chegar a 60 fps estáveis em PCs sem encoder forte. Hoje o caminho é serial
       e um PC modesto entrega ~45–50 fps em 720p60; 30 fps segue garantido.
 - [ ] Áudio do PC → celular
-- [ ] Transferência de arquivos (arrastar e soltar)
+- [x] Transferência de arquivos (PC ↔ celular, sem nuvem, com retomada e limite
+      de banda que não atrapalha o vídeo)
 - [ ] Sincronização da área de transferência (copiar e colar entre PC e celular)
 - [ ] Barra de teclas especiais (Esc, Tab, Win, F1–F12)
 - [ ] Atalhos personalizados e macros
