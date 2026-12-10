@@ -4,7 +4,7 @@ opencv-python-headless>=5.1.0.95
 pillow>=13.0.0
 
 # TLS: gera o certificado ECDSA P-256 e calcula a impressao digital SPKI.
-cryptography>=50.0.2
+cryptography>=51.0.1
 
 # Pareamento por QR Code e aviso de conexao na bandeja do Windows.
 qrcode>=8.2
