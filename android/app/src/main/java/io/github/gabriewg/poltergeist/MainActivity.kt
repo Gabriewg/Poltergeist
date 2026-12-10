@@ -99,6 +99,7 @@ class MainActivity : Activity(), RemoteView.Listener {
     private lateinit var filesInfo: TextView
     private lateinit var filesProgress: ProgressBar
     private lateinit var filesOpenBtn: TextView
+    private lateinit var filesCloseBtn: TextView
 
     private var client: RemoteClient? = null
     private var presetIndex = 1
@@ -265,6 +266,7 @@ class MainActivity : Activity(), RemoteView.Listener {
         monitorBtn.setOnClickListener { cycleMonitor() }
         filesBtn.setOnClickListener { pickFiles() }
         filesOpenBtn.setOnClickListener { openDownloads() }
+        filesCloseBtn.setOnClickListener { hideFilesPanel() }
 
         setupKeyboard()
         buildKeys()
@@ -312,6 +314,7 @@ class MainActivity : Activity(), RemoteView.Listener {
         filesInfo = findViewById(R.id.filesInfo)
         filesProgress = findViewById(R.id.filesProgress)
         filesOpenBtn = findViewById(R.id.filesOpenBtn)
+        filesCloseBtn = findViewById(R.id.filesCloseBtn)
     }
 
     override fun onDestroy() {
@@ -969,7 +972,7 @@ class MainActivity : Activity(), RemoteView.Listener {
         keysPanel.visibility = View.GONE
         keysBtn.setBackgroundResource(R.drawable.bg_btn)
         warningBanner.visibility = View.GONE
-        filesPanel.visibility = View.GONE
+        hideFilesPanel()
     }
 
     /**
@@ -1240,7 +1243,7 @@ class MainActivity : Activity(), RemoteView.Listener {
                 }
                 ui.postDelayed({
                     if (filesPanel.visibility == View.VISIBLE) {
-                        filesPanel.visibility = View.GONE
+                        hideFilesPanel()
                     }
                 }, if (sending && ok) 2500L else 8000L)
                 touchFileService()
@@ -1285,9 +1288,16 @@ class MainActivity : Activity(), RemoteView.Listener {
         pendingSendTries = 0
         fileClient?.stop()
         fileClient = null
-        filesPanel.visibility = View.GONE
+        hideFilesPanel()
         ui.removeCallbacks(stopFileService)
         FileTransferService.stop(this)
+    }
+
+    /** Fecha o painel de progresso; uma nova transferencia volta a mostra-lo. */
+    private fun hideFilesPanel() {
+        filesPanel.visibility = View.GONE
+        filesProgress.progress = 0
+        filesInfo.text = ""
     }
 
     private fun pickFiles() {

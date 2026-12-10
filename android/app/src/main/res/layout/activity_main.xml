@@ -287,14 +287,15 @@
 
             <LinearLayout
                 android:id="@+id/filesPanel"
-                android:layout_width="match_parent"
+                android:layout_width="300dp"
                 android:layout_height="wrap_content"
+                android:layout_gravity="center_horizontal"
                 android:layout_marginStart="4dp"
                 android:layout_marginEnd="4dp"
                 android:layout_marginBottom="4dp"
                 android:background="@drawable/bg_keys"
                 android:orientation="vertical"
-                android:padding="8dp"
+                android:padding="6dp"
                 android:visibility="gone">
 
                 <LinearLayout
@@ -318,13 +319,25 @@
                         android:id="@+id/filesOpenBtn"
                         style="@style/RemoteButton"
                         android:text="Abrir pasta" />
+
+                    <TextView
+                        android:id="@+id/filesCloseBtn"
+                        style="@style/RemoteButton"
+                        android:layout_marginStart="4dp"
+                        android:contentDescription="Fechar"
+                        android:paddingStart="6dp"
+                        android:paddingEnd="6dp"
+                        android:text="×"
+                        android:textColor="@color/muted"
+                        android:textSize="16sp" />
                 </LinearLayout>
 
                 <ProgressBar
                     android:id="@+id/filesProgress"
                     style="?android:attr/progressBarStyleHorizontal"
-                    android:layout_width="match_parent"
-                    android:layout_height="8dp"
+                    android:layout_width="220dp"
+                    android:layout_height="6dp"
+                    android:layout_gravity="center_horizontal"
                     android:layout_marginTop="2dp"
                     android:max="100"
                     android:progress="0"
@@ -336,6 +349,7 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="2dp"
                     android:ellipsize="end"
+                    android:gravity="center_horizontal"
                     android:maxLines="1"
                     android:textColor="@color/muted"
                     android:textSize="11sp" />

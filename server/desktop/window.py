@@ -118,6 +118,10 @@ class MainWindow:
         self._tray: GuiTray | None = None
         self._bar_visible = False
         self._file_progress_visible = False
+        self._file_close_visible = False
+        # Usuario fechou a barra no meio do envio: nao reabrir sozinha pelos
+        # proximos eventos de progresso (volta na proxima transferencia).
+        self._file_bar_hidden = False
         self._last_download_dir = ""
         self._saved_toast: tk.Frame | None = None
         self._saved_toast_after = None
@@ -589,18 +593,27 @@ class MainWindow:
         # downloads (com o botao "Abrir pasta" sempre a mao).
         arquivos = tk.Frame(card.body, bg=T.CARD)
         arquivos.pack(fill="x", pady=(self._m(8, 6), 0))
-        self.file_status = _label(
-            arquivos, "Arquivos: nenhuma transferencia.", T.F_TINY, T.TEXT_DIM,
+        # Os botoes da direita sao empacotados antes do texto: assim o texto
+        # longo do progresso nao empurra o "x" (nem o "Abrir pasta") para fora.
+        # Botao para fechar a barra de progresso sem esperar a transferencia
+        # terminar (ou sumir sozinha). Aparece somente com a barra visivel.
+        self.file_close = LinkButton(
+            arquivos, "\u00d7", self._dismiss_file_progress, bg=T.CARD,
         )
-        self.file_status.pack(side="left")
+        self.file_close.pack(side="right", padx=(T.px(10), 0))
         self.downloads_link = LinkButton(
             arquivos, "Abrir pasta", self._open_downloads, bg=T.CARD,
         )
-        self.downloads_link.pack(side="right")
+        self.downloads_link.pack(side="right", padx=(T.px(14), 0))
         self.file_rate_link = LinkButton(
             arquivos, "Limite 4 MB/s", self._cycle_file_rate, bg=T.CARD,
         )
         self.file_rate_link.pack(side="right", padx=(0, T.px(14)))
+        self.file_status = _label(
+            arquivos, "Arquivos: nenhuma transferencia.", T.F_TINY, T.TEXT_DIM,
+            anchor="w",
+        )
+        self.file_status.pack(side="left", fill="x", expand=True)
 
         self.file_progress = ProgressBar(
             card.body, height=T.px(5), bg=T.CARD,
@@ -1007,15 +1020,52 @@ class MainWindow:
         if not self._alive():
             return
         if fraction is None:
+            mudou = False
             if self._file_progress_visible:
                 self.file_progress.pack_forget()
                 self._file_progress_visible = False
+                mudou = True
+            if self._file_close_visible:
+                self.file_close.pack_forget()
+                self._file_close_visible = False
+                mudou = True
+            if mudou:
+                self.root.after_idle(self._fit_content)
+            return
+        if self._file_bar_hidden:
             return
         if not self._file_progress_visible:
             self.file_progress.pack(fill="x", pady=(self._m(6, 4), 0))
-            self.file_progress.lift()
+            # ProgressBar e' um Canvas: lift()/tkraise() do Canvas significam
+            # tag_raise (e pedem tag); para subir o widget use o comando Tk.
+            self.file_progress.tk.call("raise", self.file_progress._w)
             self._file_progress_visible = True
+            # O cartao de arquivos e' o ultimo da tela; a barra extra cresce
+            # para baixo da area visivel. Recalcula o conteudo e rola ate' o
+            # fim para a barra (e o botao de fechar) aparecerem.
+            self.root.after_idle(self._reveal_file_bar)
+        if not self._file_close_visible:
+            # "before" mantem o "x" no canto direito mesmo depois de re-empacotar.
+            self.file_close.pack(
+                side="right", padx=(T.px(10), 0), before=self.downloads_link,
+            )
+            self._file_close_visible = True
         self.file_progress.set(max(0.0, min(1.0, fraction)))
+
+    def _reveal_file_bar(self) -> None:
+        if not self._alive() or not self._file_progress_visible:
+            return
+        self._fit_content()
+        try:
+            self.root.after_idle(lambda: self._scroll.yview_moveto(1.0))
+        except tk.TclError:
+            pass
+
+    def _dismiss_file_progress(self) -> None:
+        """Fecha a barra de progresso (e limpa o texto de status)."""
+        self._file_bar_hidden = True
+        self._set_file_progress(None)
+        self._set_file_status("Arquivos: nenhuma transferencia.")
 
     def send_files_to(self, ip: str) -> None:
         """Botao "Enviar arquivo" de uma sessao ativa."""
@@ -1059,6 +1109,7 @@ class MainWindow:
             self.show_toast(str(exc), "error")
             return
         if quantidade:
+            self._file_bar_hidden = False
             self._set_file_status(
                 f"{quantidade} arquivo(s) oferecidos; aceite no celular."
             )
@@ -1114,6 +1165,9 @@ class MainWindow:
 
     def _on_file_event(self, evento: dict) -> None:
         tipo = str(evento.get("kind", ""))
+        if tipo in ("offer", "saved", "sent", "failed"):
+            # Nova transferencia (ou fim da anterior): a barra volta a aparecer.
+            self._file_bar_hidden = False
         if tipo == "offer":
             self._ask_file_offer(evento)
         elif tipo == "progress":
@@ -1123,7 +1177,7 @@ class MainWindow:
             self._set_file_progress(feito / total)
             self._set_file_status(
                 f"{fase} {evento.get('name', 'arquivo')} - "
-                f"{feito * 100 // total}% de {self._fmt_bytes(total)}"
+                f"{feito * 100 // total}%"
             )
         elif tipo == "saved":
             self._set_file_progress(None)
@@ -1249,6 +1303,9 @@ class MainWindow:
             cartao, text=f"Recebido: {nome}", bg=T.ACCENT_SOFT, fg=T.TEXT,
             font=T.F_SMALL_BOLD,
         ).pack(side="left")
+        LinkButton(
+            cartao, "\u00d7", self._hide_saved_card, bg=T.ACCENT_SOFT,
+        ).pack(side="right", padx=(T.px(12), 0))
         LinkButton(
             cartao, "Abrir pasta", self._open_downloads, bg=T.ACCENT_SOFT,
         ).pack(side="right", padx=(T.px(16), 0))
