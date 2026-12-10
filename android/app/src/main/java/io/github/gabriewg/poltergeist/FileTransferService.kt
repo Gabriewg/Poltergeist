@@ -47,13 +47,16 @@ class FileTransferService : Service() {
         }
 
         /** Notificacao de arquivo recebido, com atalho para a pasta Downloads. */
-        fun notifySaved(context: Context, name: String) {
+        fun notifySaved(context: Context, name: String, count: Int = 1) {
             val nm = context.getSystemService(NotificationManager::class.java) ?: return
             ensureChannel(context, nm)
+            val titulo = if (count > 1) "$count arquivos recebidos" else "Arquivo recebido"
+            val texto = if (count > 1) "Último: $name em Download/Poltergeist"
+            else "$name em Download/Poltergeist"
             val notif = Notification.Builder(context, CHANNEL)
                 .setSmallIcon(android.R.drawable.stat_sys_download_done)
-                .setContentTitle("Arquivo recebido")
-                .setContentText("$name em Download/Poltergeist")
+                .setContentTitle(titulo)
+                .setContentText(texto)
                 .setAutoCancel(true)
                 .setContentIntent(openDownloads(context))
                 .build()

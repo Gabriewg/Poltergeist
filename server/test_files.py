@@ -18,6 +18,7 @@ import random
 import shutil
 import struct
 import tempfile
+import time
 from pathlib import Path
 
 import files
@@ -41,6 +42,7 @@ class Peer:
         self.window_ev = asyncio.Event()
         self.offers: dict[int, dict] = {}
         self.results: dict[int, dict] = {}
+        self.last_sha = ""
 
     async def send_json(self, mtype: int, obj: dict) -> None:
         self.writer.write(pack(mtype, json.dumps(obj).encode()))
@@ -102,6 +104,7 @@ class Peer:
                             {"id": oid, "received": recebido},
                         )
                 elif mtype == files.MSG_FILE_END:
+                    self.last_sha = str(json.loads(payload).get("sha256", ""))
                     await self.send_json(
                         files.MSG_FILE_ACK,
                         {"id": oid, "received": recebido},
@@ -325,6 +328,10 @@ async def main() -> int:
         "../../etc/passwd": "passwd",
         "C:\\Windows\\System32\\cmd.exe": "cmd.exe",
         "CON": "CON_",
+        "CON.txt": "CON_.txt",
+        "CON.a.b": "CON_.a.b",
+        ".poltergeist-abc.part": None,
+        "foto\u202egnp.exe": "fotognp.exe",
         "a\x00b.txt": "ab.txt",
         "..": None,
         "": None,
@@ -338,6 +345,374 @@ async def main() -> int:
     ok = not ruins
     print(f"5) nomes seguros: {'OK' if ok else 'FALHOU'} {ruins}")
     falhas += 0 if ok else 1
+
+    # ---------------------------------------------------------- 6) 100 fotos
+    fotos: list[Path] = []
+    for i in range(100):
+        foto = origem / f"IMG_{i:03d}.jpg"
+        _rand_file(foto, 900 + i * 37)
+        fotos.append(foto)
+    peer, writer = await conectar()
+    ids = [6000 + i for i in range(100)]
+    for i, foto in enumerate(fotos):
+        await peer.send_json(
+            files.MSG_FILE_OFFER,
+            {
+                "id": ids[i], "name": foto.name, "size": foto.stat().st_size,
+                "mtime": int(foto.stat().st_mtime), "batch": 6,
+                "index": i, "total": 100,
+            },
+        )
+    aceitos: dict[int, int] = {}
+    while len(aceitos) < 100:
+        mtype, payload = await asyncio.wait_for(peer.recv(), 30)
+        if mtype != files.MSG_FILE_ACCEPT:
+            continue
+        aceite = json.loads(payload)
+        aceitos[int(aceite["id"])] = int(aceite.get("offset", -1))
+    resultados: dict[int, dict] = {}
+
+    async def ler_lote() -> None:
+        while len(resultados) < 100:
+            mtype, payload = await peer.recv()
+            if mtype == files.MSG_FILE_RESULT:
+                info = json.loads(payload)
+                resultados[int(info["id"])] = info
+
+    tarefa = asyncio.create_task(ler_lote())
+    for i, foto in enumerate(fotos):
+        dados = foto.read_bytes()
+        for seq, off in enumerate(range(0, len(dados), CHUNK)):
+            peer.writer.write(
+                pack(
+                    files.MSG_FILE_DATA,
+                    struct.pack(">II", ids[i], seq) + dados[off : off + CHUNK],
+                )
+            )
+        await peer.writer.drain()
+        await peer.send_json(
+            files.MSG_FILE_END,
+            {"id": ids[i], "sha256": hashlib.sha256(dados).hexdigest()},
+        )
+    await asyncio.wait_for(tarefa, 60)
+    ok = (
+        len(aceitos) == 100
+        and all(v == 0 for v in aceitos.values())
+        and len(resultados) == 100
+        and all(r.get("ok") for r in resultados.values())
+        and all((destino / str(r.get("saved", ""))).exists()
+                for r in resultados.values())
+    )
+    print(f"6) lote de 100 fotos: {'OK' if ok else 'FALHOU'} "
+          f"({len(resultados)} resultados)")
+    falhas += 0 if ok else 1
+    writer.close()
+
+    # ---------------------------------------------------------- 7) lote grande demais
+    peer, writer = await conectar()
+    await peer.send_json(
+        files.MSG_FILE_OFFER,
+        {
+            "id": 7001, "name": "a.bin", "size": 10, "mtime": 0,
+            "batch": 7, "index": 0, "total": files.MAX_BATCH_FILES + 1,
+        },
+    )
+    mtype, payload = await asyncio.wait_for(peer.recv(), 10)
+    recusa = json.loads(payload) if mtype == files.MSG_FILE_ACCEPT else {}
+    ok = mtype == files.MSG_FILE_ACCEPT and int(recusa.get("offset", 0)) < 0
+    print(f"7) lote grande demais: {'OK' if ok else 'FALHOU'} {recusa}")
+    falhas += 0 if ok else 1
+    writer.close()
+
+    # ---------------------------------------------------------- 8) id repetido
+    peer, writer = await conectar()
+    for index in (0, 1):
+        await peer.send_json(
+            files.MSG_FILE_OFFER,
+            {
+                "id": 8001, "name": f"dup{index}.bin", "size": 10, "mtime": 0,
+                "batch": 8, "index": index, "total": 2,
+            },
+        )
+    mtype, payload = await asyncio.wait_for(peer.recv(), 10)
+    recusa = json.loads(payload) if mtype == files.MSG_FILE_ACCEPT else {}
+    ok = (
+        mtype == files.MSG_FILE_ACCEPT
+        and int(recusa.get("offset", 0)) < 0
+        and "repetido" in str(recusa.get("error", ""))
+    )
+    print(f"8) id repetido: {'OK' if ok else 'FALHOU'} {recusa}")
+    falhas += 0 if ok else 1
+    writer.close()
+
+    # ---------------------------------------------------------- 9) partes iguais no lote
+    peer, writer = await conectar()
+    conteudos = [b"primeiro", b"segundo!"]
+    mtime = 1234567
+    for index, oid in enumerate((9101, 9102)):
+        await peer.send_json(
+            files.MSG_FILE_OFFER,
+            {
+                "id": oid, "name": "dup.bin", "size": len(conteudos[index]),
+                "mtime": mtime, "batch": 9, "index": index, "total": 2,
+            },
+        )
+    aceites = []
+    while len(aceites) < 2:
+        mtype, payload = await asyncio.wait_for(peer.recv(), 10)
+        if mtype == files.MSG_FILE_ACCEPT:
+            aceites.append(json.loads(payload))
+    resultados = {}
+    for index, oid in enumerate((9101, 9102)):
+        dados = conteudos[index]
+        peer.writer.write(
+            pack(files.MSG_FILE_DATA, struct.pack(">II", oid, 0) + dados)
+        )
+        await peer.writer.drain()
+        await peer.send_json(
+            files.MSG_FILE_END,
+            {"id": oid, "sha256": hashlib.sha256(dados).hexdigest()},
+        )
+    while len(resultados) < 2:
+        mtype, payload = await asyncio.wait_for(peer.recv(), 10)
+        if mtype == files.MSG_FILE_RESULT:
+            info = json.loads(payload)
+            resultados[int(info["id"])] = info
+    salvos = {str(r.get("saved", "")) for r in resultados.values()}
+    ok = (
+        all(int(a.get("offset", -1)) == 0 for a in aceites)
+        and all(r.get("ok") for r in resultados.values())
+        and len(salvos) == 2
+        and all((destino / s).read_bytes() in conteudos for s in salvos)
+    )
+    print(f"9) partes iguais no lote: {'OK' if ok else 'FALHOU'} {sorted(salvos)}")
+    falhas += 0 if ok else 1
+    writer.close()
+
+    # ---------------------------------------------------------- 10) hash vazio
+    peer, writer = await conectar()
+    oid = 10001
+    await peer.send_json(
+        files.MSG_FILE_OFFER,
+        {
+            "id": oid, "name": "semhash.bin", "size": 10, "mtime": 0,
+            "batch": 10, "index": 0, "total": 1,
+        },
+    )
+    mtype, payload = await asyncio.wait_for(peer.recv(), 10)
+    assert mtype == files.MSG_FILE_ACCEPT, hex(mtype)
+    peer.writer.write(
+        pack(files.MSG_FILE_DATA, struct.pack(">II", oid, 0) + b"0123456789")
+    )
+    await peer.writer.drain()
+    await peer.send_json(files.MSG_FILE_END, {"id": oid, "sha256": ""})
+    while True:
+        mtype, payload = await asyncio.wait_for(peer.recv(), 10)
+        if mtype == files.MSG_FILE_RESULT:
+            break
+    resultado = json.loads(payload)
+    ok = not resultado.get("ok") and "SHA" in str(resultado.get("error", ""))
+    print(f"10) hash vazio: {'OK' if ok else 'FALHOU'} {resultado}")
+    falhas += 0 if ok else 1
+    writer.close()
+
+    # ---------------------------------------------------------- 11) arquivo cresce
+    cresce = origem / "cresce.bin"
+    _rand_file(cresce, 3 * 1024 * 1024)
+    tamanho_ofertado = cresce.stat().st_size
+    svc.queue("127.0.0.1", [cresce])
+    peer, writer = await conectar()
+    mtype, payload = await asyncio.wait_for(peer.recv(), 10)
+    assert mtype == files.MSG_FILE_OFFER, hex(mtype)
+    oferta = json.loads(payload)
+    oid = int(oferta["id"])
+    with open(cresce, "ab") as fh:
+        fh.write(random.randbytes(1024 * 1024))
+    await peer.send_json(files.MSG_FILE_ACCEPT, {"id": oid, "offset": 0})
+    recebido = origem / "cresce-recebido.bin"
+    await asyncio.wait_for(peer.receive_file(recebido, oid), 30)
+    dados = recebido.read_bytes()
+    ok = (
+        len(dados) == tamanho_ofertado
+        and peer.last_sha == hashlib.sha256(dados).hexdigest()
+    )
+    print(f"11) arquivo cresceu: {'OK' if ok else 'FALHOU'} "
+          f"({len(dados)} de {tamanho_ofertado} bytes)")
+    falhas += 0 if ok else 1
+    writer.close()
+
+    # ---------------------------------------------------------- 12) oferta com invalido no meio
+    validos: list[Path] = []
+    for i in range(3):
+        p = origem / f"loteok{i}.bin"
+        _rand_file(p, 100 + i)
+        validos.append(p)
+    vazio = origem / "vazio.bin"
+    vazio.write_bytes(b"")
+    ofertas = svc.queue("10.0.0.9", [validos[0], vazio, validos[1], validos[2]])
+    ok = (
+        len(ofertas) == 3
+        and [o.total for o in ofertas] == [3, 3, 3]
+        and [o.index for o in ofertas] == [0, 1, 2]
+    )
+    print(f"12) invalido no meio do lote: {'OK' if ok else 'FALHOU'} "
+          f"({len(ofertas)} ofertas)")
+    falhas += 0 if ok else 1
+    svc.take_pending("10.0.0.9")
+
+    # ---------------------------------------------------------- 13) fila sem lote pela metade
+    ip_fila = "10.0.0.10"
+    for _ in range(5):
+        svc.queue(ip_fila, [validos[0]] * files.MAX_BATCH_FILES)
+    pendentes = svc.take_pending(ip_fila)
+    por_lote: dict[int, int] = {}
+    for oferta in pendentes:
+        por_lote[oferta.batch] = por_lote.get(oferta.batch, 0) + 1
+    ok = (
+        len(pendentes) <= files.MAX_PENDING_OFFERS
+        and bool(por_lote)
+        and all(v == files.MAX_BATCH_FILES for v in por_lote.values())
+    )
+    print(f"13) fila limitada sem lote pela metade: {'OK' if ok else 'FALHOU'} "
+          f"({len(pendentes)} ofertas, {len(por_lote)} lote(s))")
+    falhas += 0 if ok else 1
+
+    # ---------------------------------------------------------- 14) limite de canais
+    await asyncio.sleep(0.4)
+    presos = []
+    for _ in range(files.MAX_FILE_SESSIONS):
+        _, w = await conectar()
+        presos.append(w)
+    extra_reader, extra_writer = await asyncio.open_connection("127.0.0.1", porta)
+    recusado = False
+    try:
+        await asyncio.wait_for(extra_reader.readexactly(1), 5)
+    except (asyncio.IncompleteReadError, ConnectionError):
+        recusado = True
+    extra_writer.close()
+    for w in presos:
+        w.close()
+    ok = recusado
+    print(f"14) limite de canais: {'OK' if ok else 'FALHOU'}")
+    falhas += 0 if ok else 1
+    await asyncio.sleep(0.4)
+
+    # ---------------------------------------------------------- 15) lote interrompido
+    # O aparelho aceita e some no meio do envio: o PC nao pode ficar com a
+    # barra presa. O lote tem que terminar (batch_done) e o arquivo falhar.
+    eventos.clear()
+    queda = origem / "queda.bin"
+    _rand_file(queda, 8 * 1024 * 1024)
+    svc.queue("127.0.0.1", [queda])
+    peer, writer = await conectar()
+    mtype, payload = await asyncio.wait_for(peer.recv(), 10)
+    assert mtype == files.MSG_FILE_OFFER, hex(mtype)
+    oid = int(json.loads(payload)["id"])
+    await peer.send_json(files.MSG_FILE_ACCEPT, {"id": oid, "offset": 0})
+    while True:
+        mtype, _ = await asyncio.wait_for(peer.recv(), 10)
+        if mtype == files.MSG_FILE_DATA:
+            break
+    writer.close()
+    limite = time.monotonic() + 20
+    while time.monotonic() < limite:
+        if any(e.get("kind") == "batch_done" for e in eventos):
+            break
+        await asyncio.sleep(0.05)
+    tipos = [e.get("kind") for e in eventos]
+    ok = "batch_done" in tipos and "failed" in tipos
+    print(f"15) lote interrompido termina: {'OK' if ok else 'FALHOU'} {tipos}")
+    falhas += 0 if ok else 1
+    await asyncio.sleep(0.2)
+
+    # ---------------------------------------------------------- 16) recusa
+    # Quando o celular recusa, o PC precisa receber um "failed": sem isso a
+    # barra fica presa em "oferecidos; aceite no celular".
+    eventos.clear()
+    recusado_arq = origem / "recusado.bin"
+    _rand_file(recusado_arq, 4096)
+    svc.queue("127.0.0.1", [recusado_arq])
+    peer, writer = await conectar()
+    mtype, payload = await asyncio.wait_for(peer.recv(), 10)
+    assert mtype == files.MSG_FILE_OFFER, hex(mtype)
+    oid = int(json.loads(payload)["id"])
+    await peer.send_json(
+        files.MSG_FILE_ACCEPT,
+        {"id": oid, "offset": -1, "error": "recusado pelo celular"},
+    )
+    limite = time.monotonic() + 20
+    while time.monotonic() < limite:
+        if any(
+            e.get("kind") == "batch_done" and int(e.get("count", 0)) > 0
+            for e in eventos
+        ):
+            break
+        await asyncio.sleep(0.05)
+    falhas_lote = [
+        e for e in eventos
+        if e.get("kind") == "failed" and e.get("name") == recusado_arq.name
+    ]
+    tipos = [
+        e.get("kind") for e in eventos
+        if int(e.get("count", -1) or 0) != 0
+    ]
+    ok = (
+        tipos[-1:] == ["batch_done"]
+        and len(falhas_lote) == 1
+        and "recusado" in str(falhas_lote[0].get("error", ""))
+    )
+    print(f"16) recusa avisa o PC: {'OK' if ok else 'FALHOU'} {tipos}")
+    falhas += 0 if ok else 1
+    writer.close()
+
+    # ---------------------------------------------------------- 17) expiracao
+    # Oferta sem resposta tambem nao pode deixar a barra presa.
+    eventos.clear()
+    ttl_original = files.OFFER_TTL
+    files.OFFER_TTL = 0.3
+    expirado = origem / "expirado.bin"
+    _rand_file(expirado, 4096)
+    try:
+        svc.queue("127.0.0.1", [expirado])
+        peer, writer = await conectar()
+        mtype, payload = await asyncio.wait_for(peer.recv(), 10)
+        assert mtype == files.MSG_FILE_OFFER, hex(mtype)
+        oid = int(json.loads(payload)["id"])
+        cancelado = False
+        limite = time.monotonic() + 20
+        while time.monotonic() < limite:
+            try:
+                mtype, payload = await asyncio.wait_for(peer.recv(), 0.2)
+            except asyncio.TimeoutError:
+                mtype, payload = -1, b""
+            if mtype == files.MSG_FILE_CANCEL:
+                cancelado = int(json.loads(payload)["id"]) == oid
+            # Ignora o batch_done atrasado do canal anterior (count 0).
+            if any(
+                e.get("kind") == "batch_done" and int(e.get("count", 0)) > 0
+                for e in eventos
+            ):
+                break
+        falhas_lote = [
+            e for e in eventos
+            if e.get("kind") == "failed" and e.get("name") == expirado.name
+        ]
+        tipos = [
+            e.get("kind") for e in eventos
+            if int(e.get("count", -1) or 0) != 0
+        ]
+        ok = (
+            cancelado
+            and tipos[-1:] == ["batch_done"]
+            and len(falhas_lote) == 1
+            and "expirou" in str(falhas_lote[0].get("error", ""))
+        )
+        print(f"17) expiracao avisa o PC: {'OK' if ok else 'FALHOU'} {tipos}")
+        falhas += 0 if ok else 1
+        writer.close()
+    finally:
+        files.OFFER_TTL = ttl_original
+    await asyncio.sleep(0.2)
 
     servidor.close()
     await servidor.wait_closed()

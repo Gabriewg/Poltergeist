@@ -30,11 +30,13 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import hmac
 import json
 import logging
 import os
 import secrets
 import shutil
+import stat
 import struct
 import time
 from dataclasses import dataclass, field
@@ -65,6 +67,15 @@ MSG_FILE_GET = 0x32        # reservado (v2)
 
 # Teto por arquivo. O valor vai no READY para o app recusar antes de comecar.
 MAX_FILE_SIZE = 4 * 1024**3
+# Teto de arquivos por lote. 200 cobre lotes grandes (100 fotos, por exemplo)
+# sem deixar um cliente abrir milhares de arquivos/handles de uma vez.
+MAX_BATCH_FILES = 200
+# Lotes incompletos (cliente sumiu no meio da lista) ficam limitados e expiram.
+MAX_PENDING_BATCHES = 8
+# Canais de arquivos simultaneos (um por aparelho; o app usa um so').
+MAX_FILE_SESSIONS = 4
+# Ofertas PC -> celular esperando o proximo canal.
+MAX_PENDING_OFFERS = MAX_BATCH_FILES * 3
 # Espaco livre que precisa sobrar no disco de destino alem do proprio arquivo.
 MIN_FREE_BYTES = 512 * 1024**2
 # 64 KiB equilibra syscalls e latencia; a janela limita o quanto vai em voo.
@@ -95,6 +106,11 @@ _WINDOWS_RESERVED = {
     *(f"LPT{i}" for i in range(1, 10)),
 }
 _INVALID_CHARS = set('<>:"/\\|?*')
+# Controles invisiveis usados para disfarcar extensao (ex.: foto<RLO>gnp.exe).
+_BIDI_CONTROLS = {
+    "\u200e", "\u200f", "\u202a", "\u202b", "\u202c", "\u202d", "\u202e",
+    "\u2066", "\u2067", "\u2068", "\u2069", "\ufeff",
+}
 
 
 def pack_msg(mtype: int, payload: bytes = b"") -> bytes:
@@ -123,15 +139,24 @@ def safe_filename(raw: object, limit: int = 120) -> str | None:
     if not isinstance(raw, str):
         return None
     base = raw.replace("\\", "/").split("/")[-1]
-    base = "".join(ch for ch in base if ord(ch) >= 32 and ch not in _INVALID_CHARS)
+    base = "".join(
+        ch for ch in base
+        if ord(ch) >= 32 and ch not in _INVALID_CHARS and ch not in _BIDI_CONTROLS
+    )
     base = base.strip().rstrip(" .")
     if not base or base in (".", ".."):
+        return None
+    # Nomes internos de transferencia (.part) nunca podem vir do outro lado.
+    if base.lower().startswith(".poltergeist-"):
         return None
     stem, dot, ext = base.rpartition(".")
     if not dot:
         stem, ext = base, ""
-    if stem.upper() in _WINDOWS_RESERVED:
-        stem = stem + "_"
+    # O Windows reserva CON, NUL... mesmo com extensao (CON.txt, CON.a.b).
+    partes = stem.split(".")
+    if partes[0].upper() in _WINDOWS_RESERVED:
+        partes[0] = partes[0] + "_"
+        stem = ".".join(partes)
     if len(ext) > 16:
         # Extensao gigante e' sinal de nome malicioso; corta.
         ext = ext[:16]
@@ -140,6 +165,12 @@ def safe_filename(raw: object, limit: int = 120) -> str | None:
         stem = stem[:max_stem]
     name = f"{stem}.{ext}" if ext else stem
     return name or None
+
+
+def _clean_label(raw: object, limit: int = 32) -> str:
+    """Nome de aparelho seguro para log/mensagem (sem controle nem quebra)."""
+    texto = "".join(ch for ch in str(raw or "") if 32 <= ord(ch) < 127)
+    return texto.strip()[:limit]
 
 
 def downloads_dir() -> Path:
@@ -216,17 +247,6 @@ def cleanup_parts(dest_dir: Path, max_age: float = PART_TTL) -> int:
     except OSError:
         pass
     return removidos
-
-
-def _sha256_file(path: Path) -> str:
-    h = hashlib.sha256()
-    with open(path, "rb") as fh:
-        while True:
-            bloco = fh.read(1024 * 1024)
-            if not bloco:
-                break
-            h.update(bloco)
-    return h.hexdigest()
 
 
 # ------------------------------------------------------------------ banda
@@ -351,6 +371,7 @@ class FileService:
         self.auto_accept = False
         self._pending: dict[str, list[Offer]] = {}
         self._answers: dict[int, asyncio.Future] = {}
+        self._sessions = 0
 
     # -- configuracao
 
@@ -391,10 +412,23 @@ class FileService:
 
     def queue(self, ip: str, paths: list[Path]) -> list[Offer]:
         """Enfileira arquivos para o aparelho `ip`. Devolve as ofertas criadas."""
+        if len(paths) > MAX_BATCH_FILES:
+            self._event(
+                {
+                    "kind": "error",
+                    "error": (
+                        f"no maximo {MAX_BATCH_FILES} arquivos por vez "
+                        f"({len(paths)} escolhidos)"
+                    ),
+                }
+            )
+            paths = paths[:MAX_BATCH_FILES]
         lote = secrets.randbits(32)
-        ofertas: list[Offer] = []
-        total = len(paths)
-        for index, caminho in enumerate(paths):
+        # Monta a lista valida ANTES de numerar: se um arquivo for pulado
+        # (vazio, >4 GB, nome invalido), o total precisa bater com o que vai
+        # ser oferecido, senao o app espera para sempre o arquivo que falta.
+        validos: list[tuple[Path, os.stat_result, str]] = []
+        for caminho in paths:
             try:
                 caminho = Path(caminho)
                 st = caminho.stat()
@@ -414,21 +448,42 @@ class FileService:
             except OSError as exc:
                 self._event({"kind": "error", "error": f"{caminho.name}: {exc}"})
                 continue
-            ofertas.append(
-                Offer(
-                    id=self._new_id(),
-                    name=nome,
-                    size=int(st.st_size),
-                    mtime=int(st.st_mtime),
-                    batch=lote,
-                    index=index,
-                    total=total,
-                    path=caminho,
-                )
+            validos.append((caminho, st, nome))
+        total = len(validos)
+        ofertas = [
+            Offer(
+                id=self._new_id(),
+                name=nome,
+                size=int(st.st_size),
+                mtime=int(st.st_mtime),
+                batch=lote,
+                index=index,
+                total=total,
+                path=caminho,
             )
+            for index, (caminho, st, nome) in enumerate(validos)
+        ]
         if ofertas:
             self._prune()
-            self._pending.setdefault(ip, []).extend(ofertas)
+            pendentes = self._pending.setdefault(ip, [])
+            pendentes.extend(ofertas)
+            if len(pendentes) > MAX_PENDING_OFFERS:
+                # Nao deixa a fila crescer sem limite se o celular demorar a
+                # voltar. Descarta lotes INTEIROS (do mais antigo): cortar
+                # ofertas soltas deixaria um lote incompleto para sempre.
+                excesso = len(pendentes) - MAX_PENDING_OFFERS
+                removidas = 0
+                while pendentes and removidas < excesso:
+                    antigo = pendentes[0].batch
+                    while pendentes and pendentes[0].batch == antigo:
+                        pendentes.pop(0)
+                        removidas += 1
+                self._event(
+                    {
+                        "kind": "error",
+                        "error": f"{removidas} oferta(s) antigas descartadas",
+                    }
+                )
         return ofertas
 
     def pending_count(self, ip: str) -> int:
@@ -492,11 +547,27 @@ class FileService:
     # -- sessao de arquivos
 
     async def serve(self, conn, ip: str, device: str) -> None:
-        sessao = _Session(self, conn, ip, device)
-        await sessao.run()
+        if self._sessions >= MAX_FILE_SESSIONS:
+            # Protege contra um aparelho (ou app quebrado) abrindo canais sem
+            # parar; o app normal usa um canal so'.
+            log(
+                f"canal de arquivos recusado para {ip}: "
+                f"{self._sessions} canais ja' abertos"
+            )
+            return
+        self._sessions += 1
+        try:
+            sessao = _Session(self, conn, ip, device)
+            await sessao.run()
+        finally:
+            self._sessions -= 1
 
 
 # ------------------------------------------------------------------ sessao
+
+
+class _SourceChanged(Exception):
+    """O arquivo de origem diminuiu/mudou no meio do envio."""
 
 
 class _Session:
@@ -504,15 +575,23 @@ class _Session:
         self.svc = svc
         self.conn = conn
         self.ip = ip
-        self.device = device or "celular"
+        self.device = _clean_label(device) or "celular"
 
         self.bucket = TokenBucket(svc.current_rate)
         self.incoming: dict[int, Incoming] = {}
         self.batches: dict[int, list[Offer]] = {}
+        self.batch_created: dict[int, float] = {}
+        self.batch_totals: dict[int, int] = {}
+        self.asked_batches: set[int] = set()
         self.expect: dict[int, Offer] = {}
         self.accepts: dict[int, int] = {}
         self.results: dict[int, asyncio.Future] = {}
         self.cancelled: set[int] = set()
+        self.sending: int | None = None
+        # Oferta em envio agora (usada para avisar a GUI se o canal cair).
+        self.current_offer: Offer | None = None
+        self.ask_lock = asyncio.Lock()
+        self.ask_tasks: set[asyncio.Task] = set()
 
         self.sent = 0
         self.acked = 0
@@ -575,6 +654,15 @@ class _Session:
             await self._cleanup()
 
     async def _cleanup(self) -> None:
+        # Guarda o que estava em andamento antes de cancelar: se o canal caiu
+        # no meio, a janela do PC precisa saber (senao a barra fica presa).
+        em_envio = self.current_offer
+        recebendo = list(self.incoming.values())
+        for task in list(self.ask_tasks):
+            task.cancel()
+        if self.ask_tasks:
+            await asyncio.gather(*self.ask_tasks, return_exceptions=True)
+            self.ask_tasks.clear()
         if self.out_task is not None:
             self.out_task.cancel()
             try:
@@ -587,8 +675,25 @@ class _Session:
             except Exception:  # noqa: BLE001
                 pass
         self.incoming.clear()
-        log(
-            f"canal de arquivos fechado ({self.device}): "
+        if em_envio is not None:
+            self._event(
+                {
+                    "kind": "failed", "name": em_envio.name,
+                    "error": "o aparelho desconectou no meio da transferencia",
+                    "total": em_envio.total,
+                }
+            )
+        for inc in recebendo:
+            self._event(
+                {
+                    "kind": "failed", "name": inc.offer.name,
+                    "error": "o aparelho desconectou no meio da transferencia",
+                    "total": inc.offer.total,
+                }
+            )
+        # Fecha o lote na GUI (limpa a barra e mostra os resumos pendentes).
+        self._event({"kind": "batch_done", "count": 0})
+        log(f"canal de arquivos fechado ({self.device}): "
             f"{self.bytes_in / (1024 * 1024):.1f} MB recebidos, "
             f"{self.bytes_out / (1024 * 1024):.1f} MB enviados"
         )
@@ -625,111 +730,221 @@ class _Session:
             size = int(msg["size"])
             lote = int(msg.get("batch", oid))
             index = int(msg.get("index", 0))
-            total = max(1, int(msg.get("total", 1)))
+            total = int(msg.get("total", 1))
             mtime = int(msg.get("mtime", 0))
         except (KeyError, TypeError, ValueError):
             return
-        nome = safe_filename(msg.get("name"))
-        if nome is None or size < 0 or oid in self.incoming:
-            await self._reject(oid, "nome ou tamanho invalido")
+        if oid <= 0 or size < 0 or size > MAX_FILE_SIZE:
+            if oid > 0:
+                await self._reject(oid, "nome ou tamanho invalido")
             return
-        if size > MAX_FILE_SIZE:
-            await self._reject(oid, "maior que o limite de 4 GB")
+        if not (1 <= total <= MAX_BATCH_FILES) or not (0 <= index < total):
+            await self._reject(oid, "lote invalido")
+            return
+        nome = safe_filename(msg.get("name"))
+        if nome is None:
+            await self._reject(oid, "nome invalido")
+            return
+
+        self._prune_batches()
+        if lote in self.asked_batches:
+            await self._reject(oid, "lote ja' perguntado")
+            return
+        if self._offer_in_use(oid):
+            await self._reject(oid, "id de arquivo repetido")
+            return
+
+        lista = self.batches.get(lote)
+        if lista is None:
+            if len(self.batches) >= MAX_PENDING_BATCHES:
+                await self._reject(oid, "muitos lotes pendentes")
+                return
+            lista = []
+            self.batches[lote] = lista
+            self.batch_created[lote] = time.time()
+        else:
+            total_anterior = self.batch_totals.get(lote)
+            if total_anterior is not None and total_anterior != total:
+                await self._reject(oid, "lote inconsistente")
+                return
+        self.batch_totals[lote] = total
+        if len(lista) >= total:
+            # Ja' temos esse lote completo; oferta extra nao aumenta a lista.
             return
 
         oferta = Offer(
             id=oid, name=nome, size=size, mtime=mtime,
             batch=lote, index=index, total=total,
         )
-        lista = self.batches.setdefault(lote, [])
-        if all(o.id != oid for o in lista):
-            lista.append(oferta)
+        lista.append(oferta)
         if len(lista) < total:
             return
         self.batches.pop(lote, None)
-        await self._ask_batch(lista)
+        self.batch_created.pop(lote, None)
+        self.batch_totals.pop(lote, None)
+        self.asked_batches.add(lote)
+        if len(self.asked_batches) > 128:
+            self.asked_batches.clear()
+        # A pergunta roda em task propria: o loop continua lendo ACKs/RESULTs
+        # (uma transferencia PC -> celular em andamento nao pode travar 2 min).
+        tarefa = asyncio.create_task(self._run_ask(lista))
+        self.ask_tasks.add(tarefa)
+        tarefa.add_done_callback(self.ask_tasks.discard)
 
-    async def _ask_batch(self, ofertas: list[Offer]) -> None:
-        ofertas.sort(key=lambda o: o.index)
-        log(
-            f"celular {self.device} quer enviar {len(ofertas)} arquivo(s) "
-            f"({sum(o.size for o in ofertas) / (1024 * 1024):.1f} MB)"
-        )
-        destino = self.svc.dest_dir()
-        dados = {
-            "device": self.device,
-            "ip": self.ip,
-            "files": [
-                {"name": o.name, "size": o.size} for o in ofertas
-            ],
-            "total_size": sum(o.size for o in ofertas),
-        }
-        aceito = False
-        motivo = "recusado pelo PC"
-        futuro = self.svc.question(dados)
+    def _prune_batches(self) -> None:
+        agora = time.time()
+        for lote in list(self.batches):
+            if agora - self.batch_created.get(lote, agora) > OFFER_TTL:
+                lista = self.batches.pop(lote, [])
+                self.batch_created.pop(lote, None)
+                self.batch_totals.pop(lote, None)
+                log(
+                    f"lote incompleto de {self.device} expirou "
+                    f"({len(lista)} arquivo(s))"
+                )
+
+    def _offer_in_use(self, oid: int) -> bool:
+        if oid in self.incoming:
+            return True
+        return any(o.id == oid for lista in self.batches.values() for o in lista)
+
+    async def _run_ask(self, ofertas: list[Offer]) -> None:
+        """Pergunta em background; erro inesperado recusa o que nao foi aceito."""
         try:
-            aceito = bool(await asyncio.wait_for(futuro, OFFER_TTL))
-        except asyncio.TimeoutError:
-            aceito = False
-            motivo = "a oferta expirou no PC"
-            log(f"oferta de {self.device} expirou sem resposta")
+            await self._ask_batch(ofertas)
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001
             log(f"pergunta sobre arquivos falhou: {exc!r}")
-            aceito = False
-            motivo = "o PC nao conseguiu perguntar"
-        finally:
-            self.svc.forget(futuro)
+            for oferta in ofertas:
+                if oferta.id not in self.incoming:
+                    await self._reject(
+                        oferta.id, "o PC nao conseguiu perguntar"
+                    )
 
-        livre = free_bytes(destino)
-        for oferta in ofertas:
-            if not aceito:
-                await self._reject(oferta.id, motivo)
-                continue
-            parte = part_path(
-                destino, oferta.name, oferta.size, oferta.mtime
+    @staticmethod
+    def _part_for(
+        destino: Path, oferta: Offer, usados: set[Path]
+    ) -> Path | None:
+        """Parte determinstica; nomes iguais no mesmo lote ganham sufixo."""
+        base = part_path(destino, oferta.name, oferta.size, oferta.mtime)
+        if base not in usados:
+            usados.add(base)
+            return base
+        for i in range(2, 1000):
+            candidato = base.with_name(f"{base.stem}-{i}{base.suffix}")
+            if candidato not in usados:
+                usados.add(candidato)
+                return candidato
+        return None
+
+    async def _ask_batch(self, ofertas: list[Offer]) -> None:
+        ofertas = [o for o in ofertas if 0 <= o.size <= MAX_FILE_SIZE]
+        ofertas = ofertas[:MAX_BATCH_FILES]
+        if not ofertas:
+            return
+        ofertas.sort(key=lambda o: o.index)
+        # Serializa perguntas/aceites de lotes diferentes sem parar a leitura.
+        async with self.ask_lock:
+            log(
+                f"celular {self.device} quer enviar {len(ofertas)} arquivo(s) "
+                f"({sum(o.size for o in ofertas) / (1024 * 1024):.1f} MB)"
             )
+            destino = self.svc.dest_dir()
+            dados = {
+                "device": self.device,
+                "ip": self.ip,
+                "files": [
+                    {"name": o.name, "size": o.size} for o in ofertas
+                ],
+                "total_size": sum(o.size for o in ofertas),
+            }
+            aceito = False
+            motivo = "recusado pelo PC"
+            futuro = self.svc.question(dados)
             try:
-                offset = parte.stat().st_size if parte.exists() else 0
-            except OSError:
-                offset = 0
-            if offset > oferta.size:
-                offset = 0
-            faltam = oferta.size - offset
-            if livre < faltam + MIN_FREE_BYTES:
-                await self._reject(oferta.id, "espaco livre insuficiente no PC")
-                continue
-            try:
-                modo = "r+b" if offset else "w+b"
-                fh = await asyncio.to_thread(open, parte, modo)
-                if offset:
-                    await asyncio.to_thread(fh.seek, offset)
-                    dig = await asyncio.to_thread(_hash_prefix, parte, offset)
-                else:
-                    dig = hashlib.sha256()
-            except OSError as exc:
-                await self._reject(oferta.id, f"nao consegui gravar: {exc}")
-                continue
-            self.incoming[oferta.id] = Incoming(
-                offer=oferta, part=parte, fh=fh, hash=dig,
-                received=offset, last_ack=offset,
-            )
-            self.active = True
-            await self.conn.send_json(
-                MSG_FILE_ACCEPT,
-                {
-                    "id": oferta.id,
-                    "offset": offset,
-                    "name": oferta.name,
-                    "dir": str(destino),
-                },
-            )
-            if offset:
-                log(
-                    f"retomando {oferta.name} de {self.device} "
-                    f"em {offset / (1024 * 1024):.1f} MB"
+                aceito = bool(await asyncio.wait_for(futuro, OFFER_TTL))
+            except asyncio.TimeoutError:
+                aceito = False
+                motivo = "a oferta expirou no PC"
+                log(f"oferta de {self.device} expirou sem resposta")
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                log(f"pergunta sobre arquivos falhou: {exc!r}")
+                aceito = False
+                motivo = "o PC nao conseguiu perguntar"
+            finally:
+                self.svc.forget(futuro)
+
+            livre = free_bytes(destino)
+            usados: set[Path] = set()
+            # Espaco ja' reservado pelo lote (bytes que ainda vao ser escritos)
+            # e o maior arquivo (a copia final ocupa o dobro por um instante).
+            reservado = 0
+            maior = 0
+            for oferta in ofertas:
+                if not aceito:
+                    await self._reject(oferta.id, motivo)
+                    continue
+                parte = self._part_for(destino, oferta, usados)
+                if parte is None:
+                    await self._reject(
+                        oferta.id, "arquivo duplicado no lote"
+                    )
+                    continue
+                try:
+                    offset = parte.stat().st_size if parte.exists() else 0
+                except OSError:
+                    offset = 0
+                if offset > oferta.size:
+                    offset = 0
+                falta = oferta.size - offset
+                necessidade = (
+                    reservado + falta
+                    + max(maior, oferta.size) + MIN_FREE_BYTES
                 )
+                if livre < necessidade:
+                    await self._reject(
+                        oferta.id, "espaco livre insuficiente no PC"
+                    )
+                    continue
+                try:
+                    if offset:
+                        fh = await asyncio.to_thread(open, parte, "r+b")
+                        await asyncio.to_thread(fh.seek, offset)
+                        dig = await asyncio.to_thread(
+                            _hash_prefix, parte, offset
+                        )
+                    else:
+                        fh = await asyncio.to_thread(open, parte, "w+b")
+                        dig = hashlib.sha256()
+                except OSError as exc:
+                    await self._reject(
+                        oferta.id, f"nao consegui gravar: {exc}"
+                    )
+                    continue
+                self.incoming[oferta.id] = Incoming(
+                    offer=oferta, part=parte, fh=fh, hash=dig,
+                    received=offset, last_ack=offset,
+                )
+                reservado += falta
+                maior = max(maior, oferta.size)
+                self.active = True
+                await self.conn.send_json(
+                    MSG_FILE_ACCEPT,
+                    {
+                        "id": oferta.id,
+                        "offset": offset,
+                        "name": oferta.name,
+                        "dir": str(destino),
+                    },
+                )
+                if offset:
+                    log(
+                        f"retomando {oferta.name} de {self.device} "
+                        f"em {offset / (1024 * 1024):.1f} MB"
+                    )
 
     async def _reject(self, oid: int, motivo: str) -> None:
         try:
@@ -773,7 +988,7 @@ class _Session:
         try:
             msg = json.loads(payload)
             oid = int(msg["id"])
-            esperado = str(msg.get("sha256", ""))
+            esperado = str(msg.get("sha256", "")).strip().lower()
         except (json.JSONDecodeError, KeyError, TypeError, ValueError):
             return
         inc = self.incoming.get(oid)
@@ -788,14 +1003,21 @@ class _Session:
             pass
 
         erro = ""
-        if inc.received != inc.offer.size:
+        # Hash vazio nao pode pular a conferencia: seria a porta para salvar um
+        # arquivo corrompido como se estivesse tudo bem.
+        if len(esperado) != 64 or any(
+            ch not in "0123456789abcdef" for ch in esperado
+        ):
+            erro = "SHA-256 ausente ou invalido"
+        elif inc.received != inc.offer.size:
             erro = (
                 f"tamanho diferente ({inc.received} de {inc.offer.size} bytes)"
             )
-        elif esperado and inc.hash.hexdigest() != esperado:
+        elif not hmac.compare_digest(inc.hash.hexdigest(), esperado):
             erro = "SHA-256 nao confere (arquivo corrompido)"
 
         salvo = ""
+        guardar_parte = False
         if not erro:
             destino = self.svc.dest_dir()
             try:
@@ -804,7 +1026,10 @@ class _Session:
                 salvo = final.name
             except OSError as exc:
                 erro = f"nao consegui salvar: {exc}"
-        if erro:
+                # Os bytes chegaram intactos; so' o destino falhou. Guardar o
+                # `.part` deixa a proxima tentativa concluir sem reenviar.
+                guardar_parte = True
+        if erro and not guardar_parte:
             try:
                 await asyncio.to_thread(inc.part.unlink)
             except OSError:
@@ -817,7 +1042,10 @@ class _Session:
         if erro:
             log(f"arquivo de {self.device} falhou: {inc.offer.name}: {erro}")
             self._event(
-                {"kind": "failed", "name": inc.offer.name, "error": erro}
+                {
+                    "kind": "failed", "name": inc.offer.name, "error": erro,
+                    "total": inc.offer.total,
+                }
             )
         else:
             log(
@@ -829,6 +1057,7 @@ class _Session:
                 {
                     "kind": "saved", "name": salvo, "size": inc.offer.size,
                     "dir": str(self.svc.dest_dir()), "from": self.device,
+                    "total": inc.offer.total,
                 }
             )
 
@@ -838,14 +1067,18 @@ class _Session:
             return
         self.active = bool(self.incoming)
         try:
+            await asyncio.to_thread(inc.fh.flush)
             await asyncio.to_thread(inc.fh.close)
         except OSError:
             pass
-        try:
-            await asyncio.to_thread(inc.part.unlink)
-        except OSError:
-            pass
-        self._event({"kind": "failed", "name": inc.offer.name, "error": motivo})
+        # O `.part` fica: um erro de escrita nao deve jogar fora o que ja'
+        # chegou. A proxima tentativa retoma do tamanho real do arquivo.
+        self._event(
+            {
+                "kind": "failed", "name": inc.offer.name, "error": motivo,
+                "total": inc.offer.total,
+            }
+        )
         try:
             await self.conn.send_json(
                 MSG_FILE_RESULT,
@@ -885,13 +1118,36 @@ class _Session:
                 )
             except (ConnectionError, OSError):
                 pass
+            # Sem isso a barra do PC fica presa em "aceite no celular": a
+            # oferta morreu sem ninguem responder, entao avisa a janela.
+            self._event(
+                {
+                    "kind": "failed", "name": oferta.name,
+                    "error": "oferta expirou sem resposta", "total": total,
+                }
+            )
 
+        interrompido = False
         for oferta in ofertas:
             if oferta.id not in self.expect:
                 continue
             offset = self.accepts.pop(oferta.id, -1)
             self.expect.pop(oferta.id, None)
             if offset < 0:
+                # O celular recusou: mesmo caminho da falha, para a barra sair
+                # de "aceite no celular" e o resumo sair no fim do lote.
+                self._event(
+                    {
+                        "kind": "failed", "name": oferta.name,
+                        "error": "recusado pelo celular", "total": total,
+                    }
+                )
+                continue
+            if interrompido:
+                # O canal parou de responder: os arquivos que faltavam nunca
+                # vao receber dados, entao o app precisa saber para nao ficar
+                # com um `.part` aberto esperando para sempre.
+                await self._fail_send(oferta, "lote interrompido")
                 continue
             try:
                 await self._send_one(oferta, offset)
@@ -899,12 +1155,13 @@ class _Session:
                 raise
             except (ConnectionError, OSError):
                 log(f"envio de {oferta.name} interrompido")
-                return
+                await self._fail_send(oferta, "a conexao com o aparelho caiu")
+                interrompido = True
             except Exception as exc:  # noqa: BLE001
                 log(f"envio de {oferta.name} falhou: {exc!r}")
-                self._event(
-                    {"kind": "failed", "name": oferta.name, "error": str(exc)}
-                )
+                await self._fail_send(oferta, str(exc))
+        # Sempre avisa o fim do lote: e' o que tira a barra do PC e libera a
+        # proxima transferencia (inclusive depois de uma falha no meio).
         self._event({"kind": "batch_done", "count": total})
 
     def _on_accept(self, payload: bytes) -> None:
@@ -931,27 +1188,54 @@ class _Session:
         caminho = oferta.path
         if caminho is None:
             return
+        try:
+            st = await asyncio.to_thread(os.stat, caminho)
+        except OSError as exc:
+            await self._fail_send(oferta, f"nao consegui ler: {exc}")
+            return
+        if not stat.S_ISREG(st.st_mode):
+            await self._fail_send(oferta, "a origem nao e' um arquivo regular")
+            return
+        if st.st_size < oferta.size:
+            await self._fail_send(oferta, "o arquivo mudou de tamanho")
+            return
+        # Nunca envia alem do tamanho combinado na oferta: se o arquivo crescer
+        # no meio, o app ficaria com bytes que ele nao pediu (e o hash mudaria).
+        limite = oferta.size
+        offset = max(0, min(offset, limite))
+        self.sending = oferta.id
+        self.current_offer = oferta
         self.sent = offset
         self.acked = offset
+        self.window_ev.clear()
         self._report(oferta, offset, "enviando")
         log(
             f"enviando {oferta.name} para {self.device}"
             + (f" (retomando em {offset / (1024 * 1024):.1f} MB)" if offset else "")
         )
-        hash_task = asyncio.create_task(asyncio.to_thread(_sha256_file, caminho))
         try:
+            # Hash do prefixo que o app ja' tem + dos bytes enviados agora.
+            if offset:
+                dig = await asyncio.to_thread(_hash_prefix, caminho, offset)
+            else:
+                dig = hashlib.sha256()
             with open(caminho, "rb") as fh:
                 if offset:
                     fh.seek(offset)
                 seq = 0
                 ultimo_drain = self.sent
-                while True:
+                restante = limite - offset
+                while restante > 0:
                     if oferta.id in self.cancelled:
                         raise ConnectionError("cancelado")
                     await self._wait_window()
-                    bloco = await asyncio.to_thread(fh.read, CHUNK)
+                    bloco = await asyncio.to_thread(
+                        fh.read, min(CHUNK, restante)
+                    )
                     if not bloco:
-                        break
+                        raise _SourceChanged("o arquivo diminuiu durante o envio")
+                    restante -= len(bloco)
+                    dig.update(bloco)
                     await self.bucket.take(len(bloco))
                     await self.conn.send(
                         MSG_FILE_DATA,
@@ -965,8 +1249,7 @@ class _Session:
                         await self.conn.writer.drain()
                         ultimo_drain = self.sent
                     self._report(oferta, self.sent, "enviando")
-            sha = await hash_task
-            hash_task = None
+            sha = dig.hexdigest()
             await self.conn.writer.drain()
             futuro = self._new_result(oferta.id)
             await self.conn.send_json(
@@ -984,19 +1267,41 @@ class _Session:
                     {
                         "kind": "sent", "name": oferta.name, "saved": salvo,
                         "size": oferta.size, "to": self.device,
+                        "total": oferta.total,
                     }
                 )
             else:
                 erro = str(resultado.get("error", "falhou"))
                 log(f"{self.device} nao salvou {oferta.name}: {erro}")
                 self._event(
-                    {"kind": "failed", "name": oferta.name, "error": erro}
+                    {
+                        "kind": "failed", "name": oferta.name, "error": erro,
+                        "total": oferta.total,
+                    }
                 )
+        except _SourceChanged as exc:
+            await self._fail_send(oferta, str(exc))
         finally:
-            if hash_task is not None:
-                hash_task.cancel()
+            self.sending = None
+            self.current_offer = None
             self.active = bool(self.incoming)
             self.sent = self.acked = 0
+
+    async def _fail_send(self, oferta: Offer, motivo: str) -> None:
+        """Falha em um arquivo sem derrubar o resto do lote."""
+        log(f"envio de {oferta.name} falhou: {motivo}")
+        try:
+            await self.conn.send_json(
+                MSG_FILE_CANCEL, {"id": oferta.id, "reason": motivo}
+            )
+        except (ConnectionError, OSError):
+            pass
+        self._event(
+            {
+                "kind": "failed", "name": oferta.name, "error": motivo,
+                "total": oferta.total,
+            }
+        )
 
     async def _wait_window(self) -> None:
         while self.sent - self.acked > WINDOW:
@@ -1010,8 +1315,19 @@ class _Session:
         try:
             msg = json.loads(payload)
             recebido = int(msg["received"])
+            oid = msg.get("id")
         except (json.JSONDecodeError, KeyError, TypeError, ValueError):
             return
+        if self.sending is None:
+            return
+        if oid is not None:
+            try:
+                if int(oid) != self.sending:
+                    return
+            except (TypeError, ValueError):
+                return
+        # O app nao pode inflar o ACK para destravar a janela sem receber nada.
+        recebido = max(0, min(recebido, self.sent))
         if recebido > self.acked:
             self.acked = recebido
             self.window_ev.set()
@@ -1050,7 +1366,21 @@ class _Session:
             oid = int(msg["id"])
         except (json.JSONDecodeError, KeyError, TypeError, ValueError):
             return
-        self.cancelled.add(oid)
+        # So' aceita cancelamento de algo que existe nesta sessao; ids
+        # aleatorios nao entram no conjunto (que tem teto).
+        if oid != self.sending and oid not in self.incoming and oid not in self.expect:
+            return
+        if oid == self.sending or oid in self.expect:
+            self.cancelled.add(oid)
+            if len(self.cancelled) > 512:
+                vivos = set(self.expect)
+                if self.sending is not None:
+                    vivos.add(self.sending)
+                self.cancelled &= vivos
+            if self.expect.pop(oid, None) is not None:
+                self.accepts[oid] = -1
+                if len(self.accepts) >= len(self.expect):
+                    self.answered.set()
         inc = self.incoming.pop(oid, None)
         if inc is not None:
             self.active = bool(self.incoming)

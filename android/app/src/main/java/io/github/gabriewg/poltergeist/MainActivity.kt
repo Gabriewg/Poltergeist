@@ -126,6 +126,13 @@ class MainActivity : Activity(), RemoteView.Listener {
     private var lastFileUi = 0L
     private var offerDialog: AlertDialog? = null
     private var offerDialogBatch = 0L
+    // Lotes grandes (100 fotos) geram um aviso so', nao 100 toasts/notificacoes.
+    private var savedCount = 0
+    private var savedBytes = 0L
+    private var savedLastName = ""
+    private var sentCount = 0
+    private var sentBytes = 0L
+    private val flushSaved = Runnable { flushSavedSummary() }
     private var activeHost = ""
     private var activePort = 8765
     private var activePin: String? = null
@@ -1220,27 +1227,45 @@ class MainActivity : Activity(), RemoteView.Listener {
                 filesTitle.text = "Salvo: $name"
                 filesProgress.progress = 100
                 filesInfo.text = "Download/Poltergeist • ${formatSize(size)}"
-                FileTransferService.notifySaved(this@MainActivity, name)
-                toast("Salvo em Download/Poltergeist: $name")
+                savedCount++
+                savedBytes += size
+                savedLastName = name
+                // 100 fotos chegam em rajada: o resumo sai no fim do lote
+                // (o timer aqui e' so' uma rede de seguranca).
+                ui.removeCallbacks(flushSaved)
+                ui.postDelayed(flushSaved, 20_000L)
                 touchFileService()
                 maybeFetchPending()
             }
 
             override fun onSent(name: String, size: Long) {
                 if (fileClient !== c) return
-                toast("Enviado para o PC: $name")
+                sentCount++
+                sentBytes += size
                 touchFileService()
             }
 
             override fun onBatchDone(sending: Boolean, ok: Boolean) {
                 if (fileClient !== c) return
+                if (!sending) {
+                    // Fim do lote recebido: um aviso so', com o total salvo.
+                    ui.removeCallbacks(flushSaved)
+                    flushSavedSummary()
+                }
                 if (sending && ok) {
-                    toast("Envio concluído")
+                    val n = sentCount
+                    val total = sentBytes
+                    toast(
+                        if (n > 1) "$n arquivos enviados para o PC (${formatSize(total)})"
+                        else "Envio concluído"
+                    )
                 } else if (sending) {
                     // O motivo especifico ja' foi mostrado no onError; aqui
                     // garantimos que o painel nao fique com "Enviando...".
                     filesTitle.text = "Envio não concluído"
                 }
+                sentCount = 0
+                sentBytes = 0
                 ui.postDelayed({
                     if (filesPanel.visibility == View.VISIBLE) {
                         hideFilesPanel()
@@ -1262,6 +1287,15 @@ class MainActivity : Activity(), RemoteView.Listener {
                 filesReady = false
                 pickAfterReady = false
                 fileClient = null
+                // Canal caiu no meio: mostra o que ja' chegou e nao deixa o
+                // painel preso em "Recebendo...".
+                ui.removeCallbacks(flushSaved)
+                flushSavedSummary()
+                ui.postDelayed({
+                    if (fileClient == null && filesPanel.visibility == View.VISIBLE) {
+                        hideFilesPanel()
+                    }
+                }, 5000L)
                 // Envio confirmado e canal caiu no meio: tenta reabrir uma vez
                 // para nao perder a escolha do usuario.
                 val pendente = pendingSend
@@ -1281,11 +1315,15 @@ class MainActivity : Activity(), RemoteView.Listener {
         }
 
     private fun stopFiles() {
+        ui.removeCallbacks(flushSaved)
+        flushSavedSummary()
         filesReady = false
         pickAfterReady = false
         pendingFileFetch = false
         pendingSend = null
         pendingSendTries = 0
+        sentCount = 0
+        sentBytes = 0
         fileClient?.stop()
         fileClient = null
         hideFilesPanel()
@@ -1379,6 +1417,13 @@ class MainActivity : Activity(), RemoteView.Listener {
     }
 
     private fun showSendConfirm(picked: List<FileClient.Picked>) {
+        if (picked.size > FileClient.MAX_BATCH_FILES) {
+            toast(
+                "No máximo ${FileClient.MAX_BATCH_FILES} arquivos por vez " +
+                    "(${picked.size} escolhidos)"
+            )
+            return
+        }
         val total = picked.sumOf { it.size }
         val linhas = picked.take(10)
             .joinToString("\n") { "• ${it.name} (${formatSize(it.size)})" }
@@ -1434,6 +1479,9 @@ class MainActivity : Activity(), RemoteView.Listener {
         batch: Long,
         offers: List<FileClient.Offer>
     ) {
+        // Fecha o resumo do lote anterior antes de comecar outro.
+        ui.removeCallbacks(flushSaved)
+        flushSavedSummary()
         if (isFinishing || isDestroyed) {
             c.answerBatch(batch, false)
             return
@@ -1475,6 +1523,28 @@ class MainActivity : Activity(), RemoteView.Listener {
         offerDialog = dlg
         offerDialogBatch = batch
         dlg.show()
+    }
+
+    /** Um aviso para o lote inteiro (100 fotos nao viram 100 toasts). */
+    private fun flushSavedSummary() {
+        val n = savedCount
+        if (n <= 0) return
+        val nome = savedLastName
+        val bytes = savedBytes
+        savedCount = 0
+        savedBytes = 0L
+        savedLastName = ""
+        if (n == 1) {
+            filesTitle.text = "Salvo: $nome"
+            filesInfo.text = "Download/Poltergeist • ${formatSize(bytes)}"
+            FileTransferService.notifySaved(this, nome, 1)
+            toast("Salvo em Download/Poltergeist: $nome")
+        } else {
+            filesTitle.text = "Salvos: $n arquivos"
+            filesInfo.text = "Download/Poltergeist • ${formatSize(bytes)}"
+            FileTransferService.notifySaved(this, nome, n)
+            toast("$n arquivos salvos em Download/Poltergeist (${formatSize(bytes)})")
+        }
     }
 
     private fun updateFileProgress(

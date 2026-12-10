@@ -128,8 +128,14 @@ class FileClient(
     // Recebimento (PC -> celular)
     private val lock = Any()
     private val inBatches = HashMap<Long, MutableList<Offer>>()
+    private val batchTotals = HashMap<Long, Int>()
+    private val batchCreated = HashMap<Long, Long>()
     private val awaiting = HashMap<Long, List<Offer>>()
     private val incoming = HashMap<Int, Incoming>()
+    // Quantos arquivos de cada lote ainda faltam terminar: 100 fotos viram UM
+    // aviso no fim, nao 100 toasts/notificacoes em sequencia.
+    private val recvLeft = HashMap<Long, Int>()
+    private val recvFailed = HashSet<Long>()
     private val cancelledOffers = HashSet<Int>()
 
     private class Incoming(
@@ -140,7 +146,8 @@ class FileClient(
         var received: Long,
         var lastAck: Long,
         var lastPosted: Long = received,
-        var finished: Boolean = false
+        var finished: Boolean = false,
+        var failed: String? = null
     )
 
     // Envio (celular -> PC)
@@ -151,6 +158,7 @@ class FileClient(
     private val outRefused = HashMap<Int, String>()
     private val outAcked = HashMap<Int, Long>()
     private val outResults = HashMap<Int, JSONObject>()
+    private val outSizes = HashMap<Int, Long>()
     private val outCancelled = HashSet<Int>()
     private var outPending = 0
     private var sending = false
@@ -194,6 +202,10 @@ class FileClient(
             incoming.clear()
             awaiting.clear()
             inBatches.clear()
+            batchTotals.clear()
+            batchCreated.clear()
+            recvLeft.clear()
+            recvFailed.clear()
             cancelledOffers.clear()
             lista
         }
@@ -399,7 +411,8 @@ class FileClient(
     private fun onReady(payload: ByteArray) {
         val info = JSONObject(String(payload, Charsets.UTF_8))
         val r = Ready(
-            max = info.optLong("max", MAX_FILE_SIZE),
+            max = info.optLong("max", MAX_FILE_SIZE)
+                .coerceIn(0L, MAX_FILE_SIZE),
             chunk = info.optInt("chunk", CHUNK),
             rate = info.optLong("rate", 0),
             dir = info.optString("dir", "Downloads\\Poltergeist"),
@@ -411,28 +424,68 @@ class FileClient(
 
     private fun onOffer(payload: ByteArray) {
         val msg = JSONObject(String(payload, Charsets.UTF_8))
+        val batch = msg.optLong("batch", -1)
+        val total = msg.optInt("total", 0)
+        val index = msg.optInt("index", -1)
+        val size = msg.optLong("size", -1)
+        val id = msg.optInt("id", 0)
+        // O PC nunca manda lote fora destes limites; se mandar, e' bug ou
+        // abuso, e nao pode encher memoria/disco do aparelho.
+        if (id <= 0 || batch < 0 || size < 0 || size > (ready?.max ?: MAX_FILE_SIZE)) {
+            return
+        }
+        if (total !in 1..MAX_BATCH_FILES || index < 0 || index >= total) return
         val offer = Offer(
-            id = msg.optInt("id", 0),
+            id = id,
             name = safeName(msg.optString("name", "arquivo")),
-            size = msg.optLong("size", 0),
+            size = size,
             mtime = msg.optLong("mtime", 0),
-            batch = msg.optLong("batch", 0),
-            index = msg.optInt("index", 0),
-            total = msg.optInt("total", 1).coerceAtLeast(1)
+            batch = batch,
+            index = index,
+            total = total
         )
-        if (offer.id == 0) return
         val lote: List<Offer>
         synchronized(lock) {
-            val list = inBatches.getOrPut(offer.batch) { ArrayList() }
-            if (list.none { it.id == offer.id }) list.add(offer)
+            pruneBatchesLocked()
+            if (cancelledOffers.remove(id)) return
+            val anterior = batchTotals[batch]
+            if (anterior != null && anterior != total) return
+            if (inBatches[batch] == null && inBatches.size >= MAX_PENDING_BATCHES) return
+            val list = inBatches.getOrPut(batch) { ArrayList() }
+            if (batchCreated[batch] == null) {
+                batchCreated[batch] = SystemClock.elapsedRealtime()
+            }
+            batchTotals[batch] = total
+            if (list.any { it.id == id }) return
+            if (list.size >= total) return
+            // Id repetido em outro lote (ou numa transferencia em andamento)
+            // sobrescreveria o .part errado.
+            val repetido = incoming.containsKey(id) ||
+                inBatches.any { (b, l) -> b != batch && l.any { it.id == id } }
+            if (repetido) return
+            list.add(offer)
             list.sortBy { it.index }
-            if (list.size < offer.total) return
-            inBatches.remove(offer.batch)
+            if (list.size < total) return
+            inBatches.remove(batch)
+            batchTotals.remove(batch)
+            batchCreated.remove(batch)
             lote = list.toList()
-            awaiting[offer.batch] = lote
+            awaiting[batch] = lote
         }
-        val batch = offer.batch
         post { listener?.onOffers(batch, "PC", lote) }
+    }
+
+    private fun pruneBatchesLocked() {
+        val agora = SystemClock.elapsedRealtime()
+        val iter = inBatches.keys.iterator()
+        while (iter.hasNext()) {
+            val b = iter.next()
+            if (agora - (batchCreated[b] ?: agora) > OFFER_TTL_MS) {
+                iter.remove()
+                batchTotals.remove(b)
+                batchCreated.remove(b)
+            }
+        }
     }
 
     /** Resposta do usuario a um lote oferecido pelo PC (chamar da thread da UI). */
@@ -445,28 +498,98 @@ class FileClient(
     }
 
     private fun answerBatchNow(offers: List<Offer>, accepted: Boolean) {
-        for (offer in offers) {
-            if (!accepted) {
+        if (!accepted) {
+            for (offer in offers) {
                 sendJson(
                     TYPE_FILE_ACCEPT,
                     JSONObject().put("id", offer.id).put("offset", -1)
                         .put("error", "recusado pelo celular")
                 )
-                continue
             }
-            // A oferta pode ter expirado no PC enquanto o dialogo estava aberto:
-            // o FILE_CANCEL ja' chegou e nao adianta abrir um .part orfao.
+            return
+        }
+        val dir = File(context.filesDir, INCOMING_DIR)
+        val pronto = dir.isDirectory || dir.mkdirs()
+        val livre = if (pronto) {
+            try {
+                StatFs(dir.absolutePath).availableBytes
+            } catch (_: Exception) {
+                0L
+            }
+        } else {
+            0L
+        }
+        // Espaco reservado no lote + o pico da copia para o MediaStore (o .part
+        // ainda existe quando o arquivo final e' gravado). Sem isso, 100 fotos
+        // passavam uma a uma e o lote inteiro estourava o disco no meio.
+        var reservado = 0L
+        var maior = 0L
+        var recusados = 0
+        var motivo: String? = null
+        val usados = HashSet<String>()
+        for (offer in offers) {
             val expirou = synchronized(lock) { cancelledOffers.remove(offer.id) }
             if (expirou) {
-                post { listener?.onError("${offer.name}: a oferta expirou no PC") }
+                recusados++
+                if (motivo == null) motivo = "${offer.name}: a oferta expirou no PC"
+                continue
+            }
+            val part = uniquePart(dir, offer, usados)
+            if (part == null) {
+                recusados++
+                if (motivo == null) motivo = "${offer.name}: arquivo duplicado no lote"
+                sendJson(
+                    TYPE_FILE_ACCEPT,
+                    JSONObject().put("id", offer.id).put("offset", -1)
+                        .put("error", "arquivo duplicado no lote")
+                )
+                continue
+            }
+            var offset = if (part.exists()) part.length() else 0L
+            if (offset > offer.size) {
+                part.delete()
+                offset = 0L
+            }
+            val falta = offer.size - offset
+            val necessidade = reservado + falta + maxOf(maior, offer.size) + MIN_FREE
+            if (!pronto || livre < necessidade) {
+                recusados++
+                if (motivo == null) {
+                    motivo = "espaco livre insuficiente no celular"
+                }
+                sendJson(
+                    TYPE_FILE_ACCEPT,
+                    JSONObject().put("id", offer.id).put("offset", -1)
+                        .put("error", "espaco livre insuficiente no celular")
+                )
                 continue
             }
             val inc = try {
-                prepareIncoming(offer)
+                prepareIncoming(offer, part, offset)
             } catch (_: Exception) {
                 null
             }
-            if (inc == null) {
+            var aceito = false
+            if (inc != null) {
+                aceito = synchronized(lock) {
+                    if (incoming.size >= MAX_INCOMING_FILES) {
+                        false
+                    } else {
+                        incoming[offer.id] = inc
+                        recvLeft[offer.batch] = (recvLeft[offer.batch] ?: 0) + 1
+                        true
+                    }
+                }
+                if (!aceito) {
+                    try {
+                        inc.stream.close()
+                    } catch (_: IOException) {
+                    }
+                }
+            }
+            if (inc == null || !aceito) {
+                recusados++
+                if (motivo == null) motivo = "${offer.name}: erro ao gravar no celular"
                 sendJson(
                     TYPE_FILE_ACCEPT,
                     JSONObject().put("id", offer.id).put("offset", -1)
@@ -474,7 +597,8 @@ class FileClient(
                 )
                 continue
             }
-            synchronized(lock) { incoming[offer.id] = inc }
+            reservado += falta
+            maior = maxOf(maior, offer.size)
             sendJson(
                 TYPE_FILE_ACCEPT,
                 JSONObject().put("id", offer.id)
@@ -482,26 +606,32 @@ class FileClient(
                     .put("name", offer.name)
             )
         }
+        if (recusados > 0 && motivo != null) {
+            val msg = if (recusados == 1) motivo
+            else "$recusados arquivos recusados: $motivo"
+            post { listener?.onError(msg) }
+        }
     }
 
-    private fun prepareIncoming(offer: Offer): Incoming? {
+    /** Nome de `.part` unico dentro do lote (nomes/tamanhos/datas iguais). */
+    private fun uniquePart(
+        dir: File,
+        offer: Offer,
+        usados: MutableSet<String>
+    ): File? {
+        val base = partFile(dir, offer.name, offer.size, offer.mtime)
+        if (usados.add(base.name)) return base
+        val stem = base.name.removeSuffix(".part")
+        for (i in 2..999) {
+            val candidato = File(dir, "$stem-$i.part")
+            if (usados.add(candidato.name)) return candidato
+        }
+        return null
+    }
+
+    private fun prepareIncoming(offer: Offer, part: File, offset: Long): Incoming? {
         val max = ready?.max ?: MAX_FILE_SIZE
         if (offer.size < 0 || offer.size > max) return null
-        val dir = File(context.filesDir, INCOMING_DIR)
-        if (!dir.isDirectory && !dir.mkdirs()) return null
-        val part = partFile(dir, offer.name, offer.size, offer.mtime)
-        var offset = if (part.exists()) part.length() else 0L
-        if (offset > offer.size) {
-            part.delete()
-            offset = 0
-        }
-        val free = try {
-            StatFs(dir.absolutePath).availableBytes
-        } catch (_: Exception) {
-            0L
-        }
-        if (free < (offer.size - offset) + MIN_FREE) return null
-
         val digest = MessageDigest.getInstance("SHA-256")
         if (offset > 0) {
             var left = offset
@@ -560,31 +690,50 @@ class FileClient(
     }
 
     private fun failIncoming(oid: Int, motivo: String) {
-        val inc = synchronized(lock) { incoming.remove(oid) } ?: return
+        val inc = synchronized(lock) { incoming[oid] } ?: return
         synchronized(inc) {
+            if (inc.finished) return
             inc.finished = true
+            inc.failed = motivo
             try {
                 inc.stream.flush()
                 inc.stream.close()
             } catch (_: IOException) {
             }
         }
-        inc.part.delete()
-        sendJson(
-            TYPE_FILE_RESULT,
-            JSONObject().put("id", oid).put("ok", false)
-                .put("saved", "").put("error", motivo)
-        )
+        // Nao responde RESULT agora: o PC so' registra o futuro do resultado
+        // depois de mandar o FILE_END. A resposta sai no onEnd, com o .part
+        // preservado para a proxima tentativa retomar.
         post { listener?.onError("${inc.offer.name}: $motivo") }
+    }
+
+    private fun finishBatch(offer: Offer, ok: Boolean) {
+        var terminou = false
+        var sucesso = true
+        synchronized(lock) {
+            val lote = offer.batch
+            if (!ok) recvFailed.add(lote)
+            val restam = (recvLeft[lote] ?: 1) - 1
+            if (restam <= 0) {
+                recvLeft.remove(lote)
+                sucesso = lote !in recvFailed
+                recvFailed.remove(lote)
+                terminou = true
+            } else {
+                recvLeft[lote] = restam
+            }
+        }
+        if (terminou) post { listener?.onBatchDone(false, sucesso) }
     }
 
     private fun onEnd(payload: ByteArray) {
         val msg = JSONObject(String(payload, Charsets.UTF_8))
         val oid = msg.optInt("id", -1)
-        val expected = msg.optString("sha256", "")
+        val expected = msg.optString("sha256", "").trim().lowercase()
         val inc = synchronized(lock) { incoming.remove(oid) } ?: return
 
         var error = ""
+        var corrompido = false
         synchronized(inc) {
             inc.finished = true
             try {
@@ -592,12 +741,18 @@ class FileClient(
                 inc.stream.close()
             } catch (_: IOException) {
             }
-            if (inc.received != inc.offer.size) {
+            if (inc.failed != null) {
+                error = inc.failed ?: "falha na gravacao"
+            } else if (inc.received != inc.offer.size) {
                 error = "tamanho diferente (${inc.received} de ${inc.offer.size} bytes)"
-            } else if (expected.isNotEmpty() &&
-                hex(inc.digest.digest()) != expected.lowercase()
-            ) {
+                corrompido = true
+            } else if (!isSha256(expected)) {
+                // Hash vazio nao pode pular a conferencia.
+                error = "SHA-256 ausente ou invalido"
+                corrompido = true
+            } else if (hex(inc.digest.digest()) != expected) {
                 error = "SHA-256 nao confere (arquivo corrompido)"
+                corrompido = true
             }
         }
 
@@ -610,7 +765,7 @@ class FileClient(
                 ""
             }
         }
-        inc.part.delete()
+        if (error.isEmpty() || corrompido) inc.part.delete()
 
         sendJson(
             TYPE_FILE_RESULT,
@@ -629,7 +784,11 @@ class FileClient(
             val name = inc.offer.name
             post { listener?.onError("$name: $error") }
         }
+        finishBatch(inc.offer, error.isEmpty())
     }
+
+    private fun isSha256(value: String): Boolean =
+        value.length == 64 && value.all { it in "0123456789abcdef" }
 
     private fun saveToDownloads(inc: Incoming): String {
         val resolver = context.contentResolver
@@ -714,6 +873,15 @@ class FileClient(
             post { listener?.onError("ja' existe um envio em andamento") }
             return
         }
+        if (picked.size > MAX_BATCH_FILES) {
+            post {
+                listener?.onError(
+                    "no maximo $MAX_BATCH_FILES arquivos por vez " +
+                        "(${picked.size} escolhidos)"
+                )
+            }
+            return
+        }
         val max = ready?.max ?: MAX_FILE_SIZE
         val valid = picked.filter { it.size >= 0 && it.size <= max }
         if (valid.isEmpty()) {
@@ -728,7 +896,9 @@ class FileClient(
             outAccepted.clear()
             outAcked.clear()
             outResults.clear()
+            outSizes.clear()
             outCancelled.clear()
+            for ((i, p) in valid.withIndex()) outSizes[ids[i]] = p.size
             outPending = valid.size
             sending = true
             outLock.notifyAll()
@@ -808,6 +978,7 @@ class FileClient(
                 outPending = 0
                 outIds = emptySet()
                 outRefused.clear()
+                outSizes.clear()
                 outLock.notifyAll()
             }
             if (running && !ok) {
@@ -820,15 +991,16 @@ class FileClient(
 
     private fun sendOne(oid: Int, picked: Picked, offset: Long): String? {
         val size = picked.size
-        synchronized(outLock) { outAcked[oid] = offset }
+        val inicio = offset.coerceIn(0L, size)
+        synchronized(outLock) { outAcked[oid] = inicio }
         val digest = MessageDigest.getInstance("SHA-256")
-        post { listener?.onProgress(true, picked.name, offset, size) }
+        post { listener?.onProgress(true, picked.name, inicio, size) }
         try {
             context.contentResolver.openInputStream(picked.uri)?.use { raw ->
                 val input = if (raw is BufferedInputStream) raw
                 else BufferedInputStream(raw, 256 * 1024)
 
-                var left = offset
+                var left = inicio
                 if (left > 0) {
                     val skip = ByteArray(256 * 1024)
                     while (left > 0) {
@@ -838,18 +1010,29 @@ class FileClient(
                         left -= n
                     }
                 }
+                if (left > 0) {
+                    sendJson(
+                        TYPE_FILE_CANCEL,
+                        JSONObject().put("id", oid)
+                            .put("reason", "o arquivo diminuiu")
+                    )
+                    return "${picked.name}: o arquivo diminuiu durante o envio"
+                }
 
                 val buf = ByteArray(CHUNK)
                 var seq = 0
-                var sent = offset
+                var sent = inicio
+                var restante = size - inicio
                 var lastPosted = sent
-                while (running) {
+                while (running && restante > 0) {
                     waitWindow(oid, sent)
-                    val n = input.read(buf)
+                    val pedaco = minOf(buf.size.toLong(), restante).toInt()
+                    val n = input.read(buf, 0, pedaco)
                     if (n <= 0) break
                     queue.offer(dataFrame(oid, seq, buf, n))
                     digest.update(buf, 0, n)
                     sent += n
+                    restante -= n
                     seq = (seq + 1) and 0x7FFFFFFF
                     if (sent - lastPosted >= 256L * 1024) {
                         lastPosted = sent
@@ -859,6 +1042,16 @@ class FileClient(
                     }
                 }
                 if (!running) return "${picked.name}: envio interrompido"
+                // Nunca manda mais que o tamanho oferecido: se a origem
+                // cresceu depois da oferta, o PC recusaria o hash.
+                if (restante > 0) {
+                    sendJson(
+                        TYPE_FILE_CANCEL,
+                        JSONObject().put("id", oid)
+                            .put("reason", "o arquivo diminuiu")
+                    )
+                    return "${picked.name}: o arquivo diminuiu durante o envio"
+                }
 
                 val sha = hex(digest.digest())
                 sendJson(TYPE_FILE_END, JSONObject().put("id", oid).put("sha256", sha))
@@ -933,11 +1126,10 @@ class FileClient(
         val oid = msg.optInt("id", -1)
         val offset = msg.optLong("offset", -1)
         val isOut = synchronized(outLock) { oid in outIds }
-        if (!isOut) {
-            // Resposta do PC a uma oferta nossa de recebimento (recusa/expirou).
-            if (offset < 0) cleanupIncoming(oid, "o PC recusou o arquivo")
-            return
-        }
+        // O PC so' responde ACCEPT para ofertas de envio nossas; uma resposta
+        // para id desconhecido (atrasada/repetida) nao pode mexer no mapa de
+        // recebimento, que usa ids de outra direcao.
+        if (!isOut) return
         synchronized(outLock) {
             outAccepted[oid] = offset
             if (offset < 0) {
@@ -946,24 +1138,12 @@ class FileClient(
                 // concluido" mesmo sem nada ter sido transferido.
                 outRefused[oid] = msg.optString("error", "")
                     .ifBlank { "o PC nao aceitou o envio" }
+            } else {
+                outAccepted[oid] = offset.coerceAtMost(outSizes[oid] ?: offset)
             }
             if (outPending > 0) outPending--
             outLock.notifyAll()
         }
-    }
-
-    private fun cleanupIncoming(oid: Int, motivo: String) {
-        val inc = synchronized(lock) { incoming.remove(oid) } ?: return
-        synchronized(inc) {
-            inc.finished = true
-            try {
-                inc.stream.flush()
-                inc.stream.close()
-            } catch (_: IOException) {
-            }
-        }
-        inc.part.delete()
-        post { listener?.onError("${inc.offer.name}: $motivo") }
     }
 
     private fun onAck(payload: ByteArray) {
@@ -971,8 +1151,11 @@ class FileClient(
         val oid = msg.optInt("id", -1)
         val received = msg.optLong("received", 0)
         synchronized(outLock) {
+            if (oid !in outIds) return
+            val limite = outSizes[oid] ?: 0L
+            val valor = received.coerceIn(0L, limite)
             val atual = outAcked[oid] ?: 0L
-            if (received > atual) outAcked[oid] = received
+            if (valor > atual) outAcked[oid] = valor
             outLock.notifyAll()
         }
     }
@@ -990,11 +1173,19 @@ class FileClient(
         val msg = JSONObject(String(payload, Charsets.UTF_8))
         val oid = msg.optInt("id", -1)
         synchronized(outLock) {
-            outCancelled.add(oid)
-            outLock.notifyAll()
+            if (oid in outIds) {
+                outCancelled.add(oid)
+                outLock.notifyAll()
+            }
         }
         val inc = synchronized(lock) {
-            cancelledOffers.add(oid)
+            // Marca a oferta pendente para o dialogo nao aceitar um .part
+            // que o PC ja' cancelou. Ids fora dos lotes abertos sao ignorados.
+            val pendente = awaiting.values.any { l -> l.any { it.id == oid } } ||
+                inBatches.values.any { l -> l.any { it.id == oid } }
+            if (pendente && cancelledOffers.size < MAX_BATCH_FILES * 2) {
+                cancelledOffers.add(oid)
+            }
             incoming.remove(oid)
         }
         if (inc != null) {
@@ -1008,6 +1199,7 @@ class FileClient(
             }
             inc.part.delete()
             post { listener?.onError("${inc.offer.name}: cancelado pelo PC") }
+            finishBatch(inc.offer, false)
         }
     }
 
@@ -1075,6 +1267,12 @@ class FileClient(
         private const val MAX_FILE_SIZE = 4L * 1024 * 1024 * 1024
         private const val MIN_FREE = 512L * 1024 * 1024
         private const val MAX_INCOMING = 1 shl 20
+        // Mesmos tetos do servidor: 200 arquivos por lote cobre 100 fotos
+        // sem deixar um PC (ou bug) abrir arquivos/handles sem limite.
+        const val MAX_BATCH_FILES = 200
+        private const val MAX_PENDING_BATCHES = 8
+        private const val MAX_INCOMING_FILES = 200
+        private const val OFFER_TTL_MS = 120_000L
 
         private const val INCOMING_DIR = "incoming"
         const val DEST_NAME = "Poltergeist"
@@ -1094,10 +1292,17 @@ class FileClient(
         /** Nome seguro para o MediaStore (sem caminhos nem caracteres proibidos). */
         fun safeName(raw: String): String {
             val base = raw.replace('\\', '/').substringAfterLast('/')
-            val limpo = base.filter { it.code >= 32 && it !in "<>:\"/\\|?*" }
+            var limpo = base.filter {
+                it.code >= 32 && it !in "<>:\"/\\|?*" &&
+                    it !in "\u200e\u200f\u202a\u202b\u202c\u202d\u202e" +
+                    "\u2066\u2067\u2068\u2069\ufeff"
+            }
                 .trim()
                 .trimEnd('.', ' ')
-            return limpo.ifEmpty { "arquivo" }.take(120)
+            if (limpo.isEmpty()) return "arquivo"
+            // Nome interno de transferencia nunca pode vir do outro lado.
+            if (limpo.startsWith(".")) limpo = "arquivo$limpo"
+            return limpo.take(120)
         }
 
         /** Le nome, tamanho e data de uma URI do SAF (null se nao der para saber o tamanho). */

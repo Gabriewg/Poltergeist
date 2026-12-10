@@ -13,6 +13,7 @@ import tkinter as tk
 from datetime import datetime
 from pathlib import Path
 from tkinter import filedialog
+from typing import Callable
 
 from . import platform_win
 from . import theme as T
@@ -129,6 +130,18 @@ class MainWindow:
         # oferta (o servidor desiste depois de OFFER_TTL segundos).
         self._offer_modal: ConfirmModal | None = None
         self._offer_after = None
+        # Lotes grandes (100 fotos): acumula os eventos e mostra um aviso so',
+        # em vez de 100 toasts/notificacoes/cartoes em sequencia.
+        self._saved_names: list[str] = []
+        self._saved_bytes = 0
+        self._saved_dir = ""
+        self._saved_after = None
+        self._sent_names: list[str] = []
+        self._sent_after = None
+        self._failed_msgs: list[str] = []
+        self._failed_after = None
+        self._error_msgs: list[str] = []
+        self._error_after = None
 
         self._win_w, self._win_h = self._initial_size()
         # Telas baixas (768p) ou com DPI alto precisam de uma versao mais justa.
@@ -1180,27 +1193,19 @@ class MainWindow:
                 f"{feito * 100 // total}%"
             )
         elif tipo == "saved":
-            self._set_file_progress(None)
-            self._set_file_status(f"Salvo: {evento.get('name', 'arquivo')}")
-            self._notify_saved(evento)
+            self._queue_saved(evento)
         elif tipo == "sent":
-            self._set_file_progress(None)
-            self._set_file_status(
-                f"Celular salvou {evento.get('saved') or evento.get('name')}."
-            )
-            self.show_toast(
-                f"O celular salvou {evento.get('saved') or evento.get('name')}.", "ok"
-            )
+            self._queue_sent(evento)
         elif tipo == "failed":
-            self._set_file_progress(None)
-            self._set_file_status(f"Falhou: {evento.get('name', 'arquivo')}")
-            self.show_toast(
-                f"Arquivo falhou: {evento.get('error', 'erro desconhecido')}", "error"
-            )
+            self._queue_failed(evento)
         elif tipo == "batch_done":
             self._set_file_progress(None)
+            self._flush_saved()
+            self._flush_sent()
+            self._flush_failed()
+            self._flush_error()
         elif tipo == "error":
-            self.show_toast(str(evento.get("error", "erro no envio")), "error")
+            self._queue_error(str(evento.get("error", "erro no envio")))
         elif tipo == "rate":
             self._refresh_file_rate()
 
@@ -1274,15 +1279,134 @@ class MainWindow:
         except tk.TclError:
             pass
 
-    def _notify_saved(self, evento: dict) -> None:
+    def _schedule_flush(
+        self, attr: str, callback: Callable[[], None], delay_ms: int = 1200
+    ) -> None:
+        """Agenda um flush, cancelando o anterior (rajada = um aviso so')."""
+        atual = getattr(self, attr)
+        if atual is not None:
+            try:
+                self.root.after_cancel(atual)
+            except Exception:  # noqa: BLE001
+                pass
+        setattr(self, attr, self.root.after(delay_ms, callback))
+
+    @staticmethod
+    def _flush_delay(evento: dict) -> int:
+        """Lote grande segura o resumo ate' o batch_done (15 s de reserva).
+
+        100 fotos nao podem virar 100 toasts/notificacoes: durante o lote so'
+        o status/progresso muda; o aviso sai quando o lote termina.
+        """
+        try:
+            total = int(evento.get("total", 0) or 0)
+        except (TypeError, ValueError):
+            total = 0
+        return 15000 if total > 1 else 1200
+
+    def _queue_saved(self, evento: dict) -> None:
         nome = str(evento.get("name", "arquivo"))
-        pasta = str(evento.get("dir") or self._last_download_dir or "")
+        self._saved_names.append(nome)
+        try:
+            self._saved_bytes += int(evento.get("size", 0) or 0)
+        except (TypeError, ValueError):
+            pass
+        pasta = str(evento.get("dir") or "")
+        if pasta:
+            self._saved_dir = pasta
+        self._set_file_status(f"Salvo: {nome}")
+        self._schedule_flush(
+            "_saved_after", self._flush_saved, self._flush_delay(evento)
+        )
+
+    def _flush_saved(self) -> None:
+        self._saved_after = None
+        nomes = self._saved_names
+        if not nomes:
+            return
+        self._set_file_progress(None)
+        self._saved_names = []
+        total = self._saved_bytes
+        self._saved_bytes = 0
+        pasta = self._saved_dir or self._last_download_dir
         if pasta:
             self._last_download_dir = pasta
-        self.show_toast(f"Arquivo salvo: {nome}", "ok")
+        if len(nomes) == 1:
+            nome = nomes[0]
+            self._set_file_status(f"Salvo: {nome}")
+            self.show_toast(f"Arquivo salvo: {nome}", "ok")
+            if self._tray is not None:
+                self._tray.notify("Arquivo recebido", f"{nome}\n{pasta}".strip())
+            self._show_saved_card(nome)
+            return
+        resumo = f"{len(nomes)} arquivos"
+        self._set_file_status(f"Salvos: {resumo}")
+        self.show_toast(
+            f"{resumo} salvos em {pasta or 'Downloads\\Poltergeist'} "
+            f"({self._fmt_bytes(total)})",
+            "ok",
+        )
         if self._tray is not None:
-            self._tray.notify("Arquivo recebido", f"{nome}\n{pasta}".strip())
-        self._show_saved_card(nome)
+            self._tray.notify("Arquivos recebidos", f"{resumo}\n{pasta}".strip())
+        self._show_saved_card(f"{resumo} ({self._fmt_bytes(total)})")
+
+    def _queue_sent(self, evento: dict) -> None:
+        nome = str(evento.get("saved") or evento.get("name") or "arquivo")
+        self._sent_names.append(nome)
+        self._set_file_status(f"Celular salvou {nome}.")
+        self._schedule_flush(
+            "_sent_after", self._flush_sent, self._flush_delay(evento)
+        )
+
+    def _flush_sent(self) -> None:
+        self._sent_after = None
+        nomes = self._sent_names
+        if not nomes:
+            return
+        self._set_file_progress(None)
+        self._sent_names = []
+        if len(nomes) == 1:
+            self.show_toast(f"O celular salvou {nomes[0]}.", "ok")
+        else:
+            self.show_toast(f"O celular salvou {len(nomes)} arquivos.", "ok")
+
+    def _queue_failed(self, evento: dict) -> None:
+        nome = str(evento.get("name", "arquivo"))
+        erro = str(evento.get("error", "erro desconhecido"))
+        self._failed_msgs.append(f"{nome}: {erro}")
+        self._set_file_status(f"Falhou: {nome}")
+        self._schedule_flush(
+            "_failed_after", self._flush_failed, self._flush_delay(evento)
+        )
+
+    def _flush_failed(self) -> None:
+        self._failed_after = None
+        msgs = self._failed_msgs
+        if not msgs:
+            return
+        self._set_file_progress(None)
+        self._failed_msgs = []
+        if len(msgs) == 1:
+            self.show_toast(f"Arquivo falhou: {msgs[0]}", "error")
+        else:
+            self.show_toast(
+                f"{len(msgs)} arquivos falharam: {msgs[0]}", "error"
+            )
+
+    def _queue_error(self, mensagem: str) -> None:
+        self._error_msgs.append(mensagem)
+        self._schedule_flush("_error_after", self._flush_error)
+
+    def _flush_error(self) -> None:
+        self._error_after = None
+        msgs = self._error_msgs
+        if not msgs:
+            return
+        self._error_msgs = []
+        if len(msgs) == 1:
+            self.show_toast(msgs[0], "error")
+        else:
+            self.show_toast(f"{len(msgs)} avisos: {msgs[0]}", "error")
 
     def _show_saved_card(self, nome: str) -> None:
         """Cartao flutuante com o botao "Abrir pasta" depois de salvar."""

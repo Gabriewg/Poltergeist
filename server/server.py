@@ -1773,7 +1773,7 @@ class Server:
         await asyncio.sleep(info.delay)
 
     async def authenticate(
-        self, conn: Conn, ip: str, nonce: bytes, hello: dict
+        self, conn: Conn, ip: str, nonce: bytes, hello: dict, *, allow_pairing: bool = True
     ) -> bool:
         """Valida PIN, chave de aparelho ou token de pareamento."""
         mac = hello.get("mac")
@@ -1782,6 +1782,13 @@ class Server:
 
         # 1) Pareamento por QR: HMAC(token, nonce), token de uso unico.
         if isinstance(pid, str) and pid:
+            if not allow_pairing:
+                # O PAIR_OK so' e' lido no canal principal; aceitar aqui
+                # queimaria o token sem o app receber a chave.
+                await self._reject_auth(
+                    conn, ip, "pareamento so' no canal principal"
+                )
+                return False
             if not isinstance(mac, str) or not self.tokens.verify_and_consume(
                 pid, nonce, mac
             ):
@@ -1887,12 +1894,19 @@ class Server:
                 log(f"HELLO invalido de {ip}")
                 return
 
-            if not await self.authenticate(conn, ip, nonce, hello):
-                return
-
             # Canal de arquivos: conexao propria, sem sessao de video. App
             # antigo nunca manda "purpose" e continua caindo no fluxo normal.
-            if str(hello.get("purpose", "")).strip().lower() == "files":
+            is_files = (
+                str(hello.get("purpose", "")).strip().lower() == "files"
+            )
+            # Token de pareamento so' vale no canal principal (o app nao le
+            # PAIR_OK no canal de arquivos; aceitar aqui o queimaria).
+            if not await self.authenticate(
+                conn, ip, nonce, hello, allow_pairing=not is_files
+            ):
+                return
+
+            if is_files:
                 await self.files.serve(conn, ip, str(hello.get("name", "celular"))[:32])
                 return
 
