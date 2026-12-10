@@ -39,6 +39,12 @@ jobs:
           tag = os.environ["GITHUB_REF_NAME"].lstrip("v")
           if versao != tag:
               sys.exit(f"tag {tag} != VERSION {versao} em server.py")
+          # O recurso de versao do .exe (Propriedades no Windows) tambem precisa bater.
+          info = open("server/version_info.txt", encoding="utf-8").read()
+          for campo in ("FileVersion", "ProductVersion"):
+              valor = re.search(r"StringStruct\('%s', '([^']+)'\)" % campo, info).group(1)
+              if valor != tag:
+                  sys.exit(f"tag {tag} != {campo} {valor} em version_info.txt")
 
       - name: Gerar icones
         working-directory: server
