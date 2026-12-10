@@ -124,6 +124,12 @@ rendering/gesture layer. No remote-desktop framework (VNC, RDP, WebRTC) is used.
 - **QR pairing** with a single-use token (2–5 min): the app scans the QR, pins the
   PC's public key and receives a device credential — no PIN typing, no manual
   fingerprint comparison.
+- **Two-way file transfer** (PC ↔ phone) without cloud: a dedicated TLS channel
+  on the same port, resumable `.part`, verified SHA-256 and a bandwidth cap
+  that does not hurt the video. The phone sends through the Android picker
+  (SAF) and receives into `Download/Poltergeist`; the PC receives into
+  `Downloads\Poltergeist`. Up to 200 files per batch, with one summary at the
+  end instead of one notification per file.
 - **Per-device credential** (`devices.json`): later connections skip the PIN, and
   each device can be revoked on the PC.
 - **TLS 1.3** with an ECDSA P-256 certificate and public-key pinning in the app.
@@ -353,7 +359,7 @@ Every message in both directions:
 | Type | Direction | Payload |
 |---|---|---|
 | `0x01` VIDEO | server → app | `[2 bytes cursorX][2 bytes cursorY][JPEG]` |
-| `0x02` SCREEN | server → app | JSON `{name, version, w, h, monitor, monitors, tls, codec, encoder, fps, bitrate, vw, vh, auto?}` |
+| `0x02` SCREEN | server → app | JSON `{name, version, w, h, monitor, monitors, tls, codec, encoder, fps, bitrate, vw, vh, auto?, files_ok?, files?}` |
 | `0x03` CURSOR | server → app | `[2 bytes cursorX][2 bytes cursorY]` (cursor only) |
 | `0x10` HELLO | app → server | JSON `{v:4, name, width, quality, fps, bitrate, video, mac}` + `pid` (QR) or `device` |
 | `0x11` INPUT | app → server | Event JSON |
@@ -363,6 +369,22 @@ Every message in both directions:
 | `0x16` PAIR_OK | server → app | JSON `{v, id, key, name}` (device credential, pairing only) |
 | `0x17` VIDEO_H264 | server → app | `[2 bytes cursorX][2 bytes cursorY][1 byte flags][Annex-B]` (bit0 = keyframe) |
 | `0x18` VIDEO_CONFIG | server → app | `[2 bytes width][2 bytes height][SPS/PPS Annex-B]` |
+| `0x19` FILE_READY | server → app | JSON `{ok, max, chunk, rate, dir, resume}` |
+| `0x20` FILE_OFFER | both | JSON `{id, name, size, mtime, batch, index, total}` |
+| `0x21` FILE_ACCEPT | both | JSON `{id, offset}` (`offset < 0` = refused) |
+| `0x22` FILE_DATA | both | `[4 bytes id][4 bytes seq][data]` (64 KiB blocks) |
+| `0x23` FILE_ACK | both | JSON `{id, received}` (cumulative ack) |
+| `0x24` FILE_END | both | JSON `{id, sha256}` |
+| `0x25` FILE_RESULT | both | JSON `{id, ok, saved, error}` |
+| `0x26` FILE_CANCEL | both | JSON `{id, reason}` |
+| `0x28` FILES_AVAILABLE | server → app | JSON `{count, from, first}` (control connection only) |
+| `0x30`–`0x32` | reserved | folder browsing (v2, per-device opt-in) |
+
+`0x19`–`0x26` only travel on the **second TLS connection** (same port), opened
+with `HELLO {"purpose":"files"}`. The control connection keeps only video,
+cursor, input and the `0x28` hint. Old servers send neither `files_ok` in
+`SCREEN` nor `0x28`; in that case the file button is disabled with a hint to
+update the server.
 
 `INFO` with `{"warn":"secure_desktop","on":true}` (UAC/lock/login) or
 `{"warn":"admin_window","on":true}` (elevated window) is **non-fatal**: the app
@@ -397,6 +419,44 @@ Changing the preset live re-anchors the encoder: the server forces a keyframe
 and resends SPS/PPS, and the app reconfigures the decoder and recomputes the
 framing. That prevents the frozen picture and the "zoomed"/cropped video when
 the resolution changes.
+
+### File transfer (PC ↔ phone)
+
+Files **never share the video connection**: the app opens a second TLS
+connection on the same port, authenticated by the same CHALLENGE/HELLO, with
+`"purpose":"files"`. The video backlog, `drain()` and capture are therefore
+never affected by a transfer.
+
+- **PC → phone**: with an active session, use the **Enviar arquivo** link in the
+  device row (or drag files onto the window). The phone shows name, size and
+  batch count and asks before accepting. Files go to `Download/Poltergeist`
+  through MediaStore (no storage permission).
+- **Phone → PC**: the **Arquivos** button in the app bar → Android picker (SAF,
+  multiple files) → batch summary confirmation. The PC shows which device sent
+  it and asks for confirmation. The destination is `Downloads\Poltergeist`,
+  with an **Open folder** button and a notification when saved.
+- **Resume**: the receiver writes a `.part` identified by name+size+mtime. If the
+  connection drops, the next offer resumes from the saved offset
+  (`FILE_ACCEPT {"id","offset"}`). The file is only renamed/copied into its final
+  destination after the SHA-256 matches.
+- **Bandwidth**: default **4 MB/s** while a video session is active, adjustable
+  in the PC window (2/4/8 MB/s or unlimited, with a warning) and stored in
+  `files.json`. With no one controlling the PC the cap rises to ~32 MB/s. It
+  applies in both directions; phone → PC the server throttles by delaying the
+  `FILE_ACK`, without relying on the app.
+- **Limits**: up to **4 GB per file** (the ceiling travels in `FILE_READY`),
+  64-bit sizes and offsets, 64 KiB blocks, a 2 MiB in-flight window and an ACK
+  every 512 KiB. The receiver requires free space beyond the file size.
+- **Batches**: up to **200 files at a time** (each side warns and trims the
+  excess); save/failure warnings are aggregated and shown **at the end of the
+  batch**, so 100 photos become one summary. A refused or expired offer closes
+  the PC bar with the reason instead of leaving it stuck on "waiting for the
+  phone".
+- **No folders in v1**: several files per batch, but no folder browsing. Types
+  `0x30`–`0x32` and the `allow_browse` field in `devices.json` are reserved for
+  v2 (per-device opt-in).
+- **Windowless console mode**: there is no one to ask, so phone offers are
+  refused immediately and logged.
 
 ### Handshake
 
@@ -471,6 +531,7 @@ Everything below runs without a phone:
 ```powershell
 cd server
 .venv\Scripts\python.exe test_pair.py                      # 18 pairing tests
+.venv\Scripts\python.exe test_files.py                     # 17 file-channel tests
 .venv\Scripts\python.exe test_client.py 127.0.0.1 8765 40 SEU_PIN
 .venv\Scripts\python.exe test_client.py 127.0.0.1 8765 120 SEU_PIN --video h264 --fps 60 --width 1280 --save-h264 frame.h264
 .venv\Scripts\python.exe test_client.py 127.0.0.1 8765 0 "" --show-fingerprint
@@ -491,6 +552,9 @@ Verified scenarios:
 - QR pairs once; expired/reused tokens are rejected; a wrong MAC does not consume
   the token; the device credential reconnects without a PIN;
 - protected-screen banner appears and disappears on the real device;
+- the file channel (`test_files.py`): offer/accept/refuse, resume from `.part`
+  offsets, SHA-256 mismatch rejected, batch limits (200 files), expired offers
+  and cancel paths, without a phone;
 - DXGI failure falls back to GDI and recovers without dropping the session.
 
 ## Known limitations
@@ -528,7 +592,7 @@ same approach used by mainstream remote-access tools.
       stable 60 fps on PCs without a strong encoder. The path is serial today and
       a modest PC delivers ~45–50 fps at 720p60; 30 fps remains guaranteed.
 - [ ] PC audio → phone
-- [ ] File transfer (drag and drop)
+- [x] File transfer (drag and drop)
 - [ ] Clipboard sync (copy and paste between PC and phone)
 - [ ] Special-keys bar (Esc, Tab, Win, F1–F12)
 - [ ] Custom shortcuts and macros

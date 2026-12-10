@@ -217,7 +217,7 @@ shell). O servidor mostra a versão, os IPs e a impressão digital da chave
 pública:
 
 ```
-[2026-01-01 12:00:00] versao 2.2.1
+[2026-01-01 12:00:00] versao 2.3.0
 [2026-01-01 12:00:00] TLS 1.3 ativo (certificado ECDSA P-256).
 [2026-01-01 12:00:00] impressao digital da chave publica (confira no app):
 [2026-01-01 12:00:00]   nkIw NS/a dvHD L5Fg ipLe G0/t /KuQ B7Lm 7bgt TohR vYc=
@@ -501,7 +501,7 @@ Toda mensagem nos dois sentidos:
 | Tipo | Direção | Payload |
 |---|---|---|
 | `0x01` VIDEO | servidor → app | `[2 bytes cursorX][2 bytes cursorY][JPEG]` |
-| `0x02` SCREEN | servidor → app | JSON `{name, version, w, h, monitor, monitors, tls, codec, encoder, fps, bitrate, vw, vh, auto?}` |
+| `0x02` SCREEN | servidor → app | JSON `{name, version, w, h, monitor, monitors, tls, codec, encoder, fps, bitrate, vw, vh, auto?, files_ok?, files?}` |
 | `0x03` CURSOR | servidor → app | `[2 bytes cursorX][2 bytes cursorY]` (só o cursor) |
 | `0x10` HELLO | app → servidor | JSON `{v:4, name, width, quality, fps, bitrate, video, mac}` + `pid` (QR) ou `device` (aparelho) |
 | `0x11` INPUT | app → servidor | JSON do evento |
@@ -589,6 +589,10 @@ afetados por uma transferência.
 - **Limites**: até **4 GB por arquivo** (o teto vai no `FILE_READY`), tamanhos e
   offsets em 64 bits, blocos de 64 KiB, janela de 2 MiB em voo e ACK a cada
   512 KiB. O receptor exige espaço livre além do tamanho do arquivo.
+- **Lotes**: até **200 arquivos por vez** (cada lado avisa e corta o excesso);
+  os avisos de salvamento e de falha são agregados e saem **no fim do lote**,
+  então 100 fotos viram um resumo só. Recusa e expiração da oferta fecham a
+  barra do PC com o motivo, em vez de deixá-la presa em "aceite no celular".
 - **Sem pastas na v1**: vários arquivos por lote, mas sem navegação de pastas.
   Os tipos `0x30`–`0x32` e o campo `allow_browse` em `devices.json` ficam
   reservados para a v2 (opt-in por aparelho).

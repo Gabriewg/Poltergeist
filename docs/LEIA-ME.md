@@ -69,7 +69,7 @@ Tudo fica em `index.html`. Os links fixos do projeto são:
 
 ## Como o botão do Android funciona
 
-O nome do APK muda a cada versão (`Poltergeist-2.1.0.apk`, `Poltergeist-2.2.0.apk`…),
+O nome do APK muda a cada versão (`Poltergeist-2.2.2.apk`, `Poltergeist-2.3.0.apk`…),
 então o `pagina.js` consulta a API pública de releases e aponta o botão para o
 APK mais recente. Se a API falhar (sem rede ou limite de requisições), o botão
 leva para a página de releases, onde a pessoa escolhe o arquivo.

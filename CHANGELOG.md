@@ -3,7 +3,7 @@
 Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 O histórico detalhado de cada mudança fica no `git log`.
 
-## [Em desenvolvimento]
+## [2.3.0] - 2026-12-10
 
 ### Adicionado
 
@@ -31,6 +31,17 @@ O histórico detalhado de cada mudança fica no `git log`.
   arquivo.
 - O **foreground service** (`FileTransferService`) mantém o app vivo durante a
   transferência e publica a notificação de progresso e a de arquivo salvo.
+- **Lotes grandes sem travar**: até **200 arquivos por lote**, 600 ofertas
+  pendentes, 8 lotes e 4 canais de arquivos abertos ao mesmo tempo. O resumo
+  sai **uma vez, no fim do lote** (no PC e no celular): 100 fotos não viram 100
+  toasts, e um timer de segurança fecha o aviso se o `batch_done` não chegar.
+
+### Corrigido
+
+- Se o celular **recusasse** a oferta, ou se ela **expirasse**, a barra do PC
+  ficava presa em "aceite no celular". Agora o PC mostra a falha e fecha o
+  lote; o app recebe o `FILE_CANCEL` e, se o usuário tocar em aceitar depois,
+  responde "a oferta expirou no PC" em vez de esperar dados que não vêm.
 
 ### Protocolo
 
@@ -45,8 +56,8 @@ O histórico detalhado de cada mudança fica no `git log`.
 
 ### Notas
 
-- A versão continua **2.2.2 (versionCode 14)** durante o desenvolvimento; sobe
-  só na release.
+- Versão **2.3.0 (versionCode 15)**. O canal de arquivos é compatível nos dois
+  sentidos: servidor novo com app antigo e app novo com servidor antigo.
 - No modo console (`--no-window`) não há como perguntar ao usuário: ofertas do
   celular são recusadas na hora e registradas no log.
 
