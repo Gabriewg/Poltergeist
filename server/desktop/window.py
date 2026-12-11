@@ -1515,7 +1515,7 @@ class MainWindow:
         ConfirmModal(
             self.root, "Revogar aparelho",
             f"{aparelho['name']} precisara parear de novo pelo QR ou pelo PIN. "
-            "Uma conexao ja aberta continua ate ser encerrada no celular.",
+            "A conexao aberta sera encerrada agora.",
             confirm_label="Revogar", on_confirm=confirmado, danger=True,
         ).show()
 
@@ -1536,7 +1536,8 @@ class MainWindow:
         ConfirmModal(
             self.root, "Esquecer aparelhos",
             f"Esquecer os {quantidade} aparelho(s) pareado(s)? Eles precisarao "
-            "parear de novo pelo QR ou pelo PIN.",
+            "parear de novo pelo QR ou pelo PIN, e as conexoes abertas serao "
+            "encerradas agora.",
             confirm_label="Esquecer todos", on_confirm=confirmado, danger=True,
         ).show()
 
@@ -1780,6 +1781,14 @@ class MainWindow:
     def _destroy(self) -> None:
         if self._tray is not None:
             self._tray.stop()
+        # Fecha os modais pela API do Tkinter: assim o destroy() do Modal roda
+        # e limpa topmost/grab antes de a janela principal sumir.
+        for widget in self.root.winfo_children():
+            if isinstance(widget, tk.Toplevel):
+                try:
+                    widget.destroy()
+                except tk.TclError:
+                    pass
         try:
             self.root.destroy()
         except tk.TclError:
