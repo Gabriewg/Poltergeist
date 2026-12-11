@@ -545,6 +545,14 @@ and push to `main`. To run the lint locally (`ruff.toml` at the repo root):
 .venv\Scripts\python.exe -m ruff check .
 ```
 
+Runtime dependencies are declared in `requirements.in` (ranges) and resolved
+into the pinned `requirements.txt` lock. To refresh the lock:
+
+```powershell
+.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+.venv\Scripts\python.exe -m piptools compile --output-file requirements.txt requirements.in
+```
+
 The headless client performs the same handshake as the app (TLS 1.3 +
 challenge/HMAC), saves `frame.jpg` (or decodes `frame.h264` with `--video h264`)
 and moves the PC cursor to the center — if the cursor moves, the whole chain

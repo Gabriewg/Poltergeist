@@ -663,6 +663,14 @@ Lint (as mesmas regras que rodam no CI):
 O CI (`.github/workflows/ci.yml`) roda o lint e os dois conjuntos de testes em
 cada PR e push na `main`.
 
+As dependências de runtime ficam em `requirements.in` (faixas) e o
+`requirements.txt` é o lock pinado. Para atualizar o lock:
+
+```powershell
+.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+.venv\Scripts\python.exe -m piptools compile --output-file requirements.txt requirements.in
+```
+
 Cliente de vídeo, sem precisar do celular:
 
 ```powershell
