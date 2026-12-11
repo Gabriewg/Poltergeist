@@ -13,6 +13,9 @@ O histórico detalhado de cada mudança fica no `git log`.
   push na `main`. O ruff fica em `server/requirements-dev.txt`, fora do runtime.
 - Correções de lint sem mudança de comportamento: imports sem uso removidos e
   `SystemExit` explícito (`from None`) nos `except` do inicializador.
+- **Dependências de runtime travadas**: `server/requirements.in` (faixas) gera
+  `server/requirements.txt` pinado com `pip-tools`; CI e o `.exe` passam a usar
+  sempre as mesmas versões. `pip-tools` entra em `requirements-dev.txt`.
 
 ## [2.3.0] - 2026-12-10
 
