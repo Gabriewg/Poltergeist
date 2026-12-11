@@ -451,6 +451,14 @@ class MainWindow:
             bg=T.BG_DEEP,
         ).pack(side="left", padx=(T.px(20), 0))
 
+        LinkButton(
+            linha, "Atualizações",
+            lambda: platform_win.open_url(
+                "https://github.com/Gabriewg/Poltergeist/releases/latest"
+            ),
+            bg=T.BG_DEEP,
+        ).pack(side="left", padx=(T.px(20), 0))
+
         _label(
             linha, f"v{srv.VERSION}  -  porta {self.host.port}",
             T.F_TINY, T.TEXT_DIM, T.BG_DEEP,
