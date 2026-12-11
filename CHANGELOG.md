@@ -3,6 +3,17 @@
 Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 O histórico detalhado de cada mudança fica no `git log`.
 
+## [Não lançado]
+
+### Adicionado
+
+- **CI de verdade no servidor**: o job do GitHub Actions agora roda `ruff`
+  (regras conservadoras `E4,E7,E9,F,B`, configuradas em `ruff.toml`) e os 35
+  testes sem celular — `test_pair.py` (18) e `test_files.py` (17) — a cada PR e
+  push na `main`. O ruff fica em `server/requirements-dev.txt`, fora do runtime.
+- Correções de lint sem mudança de comportamento: imports sem uso removidos e
+  `SystemExit` explícito (`from None`) nos `except` do inicializador.
+
 ## [2.3.0] - 2026-12-10
 
 ### Adicionado
