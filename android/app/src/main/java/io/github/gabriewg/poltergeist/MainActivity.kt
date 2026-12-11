@@ -34,9 +34,21 @@ import android.widget.TextView
 import android.widget.Toast
 import com.google.zxing.integration.android.IntentIntegrator
 import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.Locale
 
 class MainActivity : Activity(), RemoteView.Listener {
+
+    private companion object {
+        // Aviso de atualizacao: so' le a API publica e abre o GitHub no
+        // navegador. O app NUNCA baixa nem instala nada sozinho.
+        const val RELEASES_API =
+            "https://api.github.com/repos/Gabriewg/Poltergeist/releases/latest"
+        const val RELEASES_URL =
+            "https://github.com/Gabriewg/Poltergeist/releases/latest"
+        const val UPDATE_CHECK_MS = 24L * 60 * 60 * 1000
+    }
 
     private data class Preset(
         val label: String,
@@ -73,6 +85,7 @@ class MainActivity : Activity(), RemoteView.Listener {
     private lateinit var pairBtn: TextView
     private lateinit var forgetBtn: TextView
     private lateinit var connectStatus: TextView
+    private lateinit var updateBanner: TextView
     private lateinit var profileHomeBtn: TextView
     private lateinit var profileAwayBtn: TextView
 
@@ -206,6 +219,7 @@ class MainActivity : Activity(), RemoteView.Listener {
         prefs = getSharedPreferences("poltergeist", MODE_PRIVATE)
 
         bindViews()
+        checkForUpdates()
         // Fantasminha flutuando na tela de conexao (como no site).
         ghost.startAnimation(AnimationUtils.loadAnimation(this, R.anim.flutuar))
 
@@ -295,6 +309,7 @@ class MainActivity : Activity(), RemoteView.Listener {
         pairBtn = findViewById(R.id.pairBtn)
         forgetBtn = findViewById(R.id.forgetBtn)
         connectStatus = findViewById(R.id.connectStatus)
+        updateBanner = findViewById(R.id.updateBanner)
         profileHomeBtn = findViewById(R.id.profileHomeBtn)
         profileAwayBtn = findViewById(R.id.profileAwayBtn)
 
@@ -322,6 +337,85 @@ class MainActivity : Activity(), RemoteView.Listener {
         filesProgress = findViewById(R.id.filesProgress)
         filesOpenBtn = findViewById(R.id.filesOpenBtn)
         filesCloseBtn = findViewById(R.id.filesCloseBtn)
+    }
+
+    // ---------------------------------------------------------- atualizacao
+
+    /** Le a ultima release no GitHub e mostra um aviso com link (nunca baixa). */
+    private fun checkForUpdates() {
+        val salva = prefs.getString("update_version", "").orEmpty()
+        if (salva.isNotEmpty() && versaoMaior(salva, versaoAtual())) {
+            mostrarAvisoAtualizacao(salva)
+        }
+        val agora = System.currentTimeMillis()
+        if (agora - prefs.getLong("update_check_at", 0L) < UPDATE_CHECK_MS) return
+
+        val versao = versaoAtual()
+        Thread {
+            var tag: String? = null
+            try {
+                val conn = (URL(RELEASES_API).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 5000
+                    readTimeout = 5000
+                    setRequestProperty("User-Agent", "Poltergeist/$versao")
+                    setRequestProperty("Accept", "application/vnd.github+json")
+                }
+                try {
+                    if (conn.responseCode == 200) {
+                        val texto = conn.inputStream.bufferedReader().use { it.readText() }
+                        tag = JSONObject(texto).optString("tag_name").ifBlank { null }
+                    }
+                } finally {
+                    conn.disconnect()
+                }
+            } catch (_: Exception) {
+                // Sem rede/API fora: mantem o aviso salvo e tenta no proximo dia.
+                return@Thread
+            }
+
+            val achado = tag ?: return@Thread
+            val nova = achado.trim().removePrefix("v").removePrefix("V")
+            prefs.edit().putLong("update_check_at", agora).apply()
+            if (nova.isEmpty() || !versaoMaior(nova, versao)) {
+                prefs.edit().remove("update_version").apply()
+                runOnUiThread {
+                    if (::updateBanner.isInitialized) updateBanner.visibility = View.GONE
+                }
+                return@Thread
+            }
+            prefs.edit().putString("update_version", nova).apply()
+            runOnUiThread { mostrarAvisoAtualizacao(nova) }
+        }.apply { isDaemon = true }.start()
+    }
+
+    private fun mostrarAvisoAtualizacao(versao: String) {
+        if (!::updateBanner.isInitialized) return
+        updateBanner.text = "Nova versão v$versao disponível — ver no GitHub"
+        updateBanner.visibility = View.VISIBLE
+        updateBanner.setOnClickListener {
+            try {
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(RELEASES_URL)))
+            } catch (_: Exception) {
+                // Sem navegador: o aviso continua visivel.
+            }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun versaoAtual(): String =
+        packageManager.getPackageInfo(packageName, 0).versionName ?: "0"
+
+    /** Compara x.y.z numericamente; ignora sufixo de pre-release. */
+    private fun versaoMaior(a: String, b: String): Boolean {
+        val pa = a.substringBefore('-').split('.').mapNotNull { it.toIntOrNull() }
+        val pb = b.substringBefore('-').split('.').mapNotNull { it.toIntOrNull() }
+        if (pa.isEmpty()) return false
+        for (i in 0 until maxOf(pa.size, pb.size)) {
+            val x = pa.getOrElse(i) { 0 }
+            val y = pb.getOrElse(i) { 0 }
+            if (x != y) return x > y
+        }
+        return false
     }
 
     override fun onDestroy() {

@@ -133,6 +133,46 @@ async def connect_device(port, client_ctx, device_id: str, device_key: bytes) ->
     return mtype, data
 
 
+async def open_device(
+    port, client_ctx, device_id: str, device_key: bytes
+) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+    """Conecta como aparelho pareado e MANTEM a sessao aberta (para revogar)."""
+    reader, writer, challenge = await open_session(port, client_ctx)
+    nonce = base64.b64decode(challenge["nonce"])
+    hello = {
+        "v": 3,
+        "name": "test-device",
+        "width": 1280,
+        "quality": 70,
+        "fps": 30,
+        "device": device_id,
+        "mac": mac_b64(device_key, nonce),
+    }
+    await send_msg(writer, MSG_HELLO, hello)
+    mtype, payload = await recv_msg(reader)
+    if mtype != MSG_SCREEN:
+        writer.close()
+        raise RuntimeError(f"esperava SCREEN, veio 0x{mtype:02x}: {payload[:120]!r}")
+    return reader, writer
+
+
+async def expect_eof(reader: asyncio.StreamReader, timeout: float = 5.0) -> bool:
+    """Consome o video ate' o servidor fechar a conexao (EOF/reset)."""
+
+    async def _drain() -> bool:
+        while True:
+            chunk = await reader.read(65536)
+            if not chunk:
+                return True
+
+    try:
+        return await asyncio.wait_for(_drain(), timeout)
+    except asyncio.TimeoutError:
+        return False
+    except (ConnectionError, OSError):
+        return True
+
+
 async def main() -> int:
     print("== QR: formato do link ==")
     fp = b64(hashlib.sha256(b"chave-publica-de-teste").digest())
@@ -257,6 +297,17 @@ async def main() -> int:
         clock.now += 31
         mtype, data = await pair(port, client_ctx, token3.token)
         check(mtype == MSG_INFO, "token expirado recusado")
+
+        print("== revogacao derruba a conexao ativa ==")
+        reader, writer = await open_device(port, client_ctx, device_id, device_key)
+        encerradas = srv.disconnect_device(device_id)
+        check(encerradas >= 1, "revogacao encontrou a conexao ativa")
+        check(await expect_eof(reader), "conexao ativa encerrada na hora")
+        writer.close()
+        try:
+            await writer.wait_closed()
+        except Exception:
+            pass
 
         print("== revogacao ==")
         devices.clear()

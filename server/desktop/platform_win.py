@@ -8,6 +8,7 @@ import os
 import shutil
 import subprocess
 import sys
+import webbrowser
 from pathlib import Path
 
 CREATE_NO_WINDOW = 0x08000000
@@ -391,6 +392,14 @@ def open_path(path: str | Path) -> None:
     try:
         os.startfile(str(path))  # type: ignore[attr-defined]
     except OSError:
+        pass
+
+
+def open_url(url: str) -> None:
+    """Abre um link no navegador padrao. So' para URLs oficiais do projeto."""
+    try:
+        webbrowser.open(url)
+    except Exception:  # noqa: BLE001
         pass
 
 

@@ -890,6 +890,9 @@ class Conn:
         self.reader = reader
         self.writer = writer
         self._lock = asyncio.Lock()
+        # Preenchido quando a autenticacao e' por chave/pareamento do aparelho;
+        # permite derrubar a conexao na hora ao revogar.
+        self.device_id: str | None = None
 
     async def send(self, mtype: int, payload: bytes = b"", *, drain: bool = True) -> None:
         async with self._lock:
@@ -1027,6 +1030,9 @@ class Server:
         self._discovery_transport = None
         self._sessions: dict[int, tuple[str, str, float]] = {}
         self._session_seq = 0
+        # Conexoes autenticadas vivas (controle + canal de arquivos). Usado para
+        # revogar um aparelho e encerrar a sessao aberta sem esperar o app sair.
+        self._live: set[Conn] = set()
         # Aviso de tela protegida/janela elevada: enviado uma vez quando muda.
         self._warning: str | None = None
         self._warning_seq = 0
@@ -1225,11 +1231,31 @@ class Server:
             )
             print(f"  {rec.id}  {rec.name:<16}  pareado em {quando}  ultimo uso {visto}")
 
+    def disconnect_device(self, device_id: str) -> int:
+        """Encerra na hora as conexoes (controle e arquivos) do aparelho."""
+        alvo = [conn for conn in self._live if conn.device_id == device_id]
+        for conn in alvo:
+            conn.close()
+        if alvo:
+            log(f"aparelho {device_id} revogado: {len(alvo)} conexao(oes) encerrada(s)")
+        return len(alvo)
+
+    def disconnect_all(self) -> int:
+        """Encerra todas as conexoes autenticadas (ao esquecer aparelhos)."""
+        conns = list(self._live)
+        for conn in conns:
+            conn.close()
+        return len(conns)
+
     def forget_devices(self) -> None:
         quantidade = len(self.devices.all())
         self.devices.clear()
         self.tokens.clear()
-        log(f"{quantidade} aparelho(s) pareado(s) esquecido(s); QR antigos invalidados")
+        fechadas = self.disconnect_all()
+        log(
+            f"{quantidade} aparelho(s) pareado(s) esquecido(s); "
+            f"{fechadas} conexao(oes) encerrada(s); QR antigos invalidados"
+        )
         print(f"{quantidade} aparelho(s) esquecido(s).")
 
     def request_pairing(self, open_image: bool = True) -> None:
@@ -1796,6 +1822,7 @@ class Server:
                 return False
             nome = str(hello.get("name", "celular"))[:32]
             rec = self.devices.add(nome)
+            conn.device_id = rec.id
             await conn.send_json(
                 MSG_PAIR_OK,
                 {
@@ -1817,6 +1844,7 @@ class Server:
                 await self._reject_auth(conn, ip, "aparelho nao reconhecido")
                 return False
             rec = self.devices.get(device_id)
+            conn.device_id = device_id
             log(f"aparelho pareado autenticado: {rec.name if rec else device_id} ({ip})")
             self.limiter.success(ip)
             return True
@@ -1905,6 +1933,7 @@ class Server:
                 conn, ip, nonce, hello, allow_pairing=not is_files
             ):
                 return
+            self._live.add(conn)
 
             if is_files:
                 await self.files.serve(conn, ip, str(hello.get("name", "celular"))[:32])
@@ -1986,6 +2015,7 @@ class Server:
                 self._session_ended(session_key)
             if self._controls.get(ip) is conn:
                 self._controls.pop(ip, None)
+            self._live.discard(conn)
             conn.close()
             log(f"desconectado {ip}")
 

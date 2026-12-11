@@ -96,6 +96,7 @@ class PinModal(Modal):
 
     def cancel(self) -> None:
         if self._first_run and self._on_cancel is not None:
+            self.destroy()  # limpa topmost/grab antes de encerrar o app
             self._on_cancel()
             return
         super().cancel()

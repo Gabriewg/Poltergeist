@@ -671,6 +671,15 @@ class Modal(tk.Toplevel):
         self.focus_force()
 
     def cancel(self) -> None:
+        self.destroy()
+
+    def _cleanup(self) -> None:
+        """Tira topmost e grab por qualquer caminho de fechamento.
+
+        Sem isso, um modal destruido por excecao ou pelo fechamento da janela
+        principal poderia deixar a janela presa por cima das outras (e o grab
+        ativo), mesmo depois de ele sumir.
+        """
         try:
             self.attributes("-topmost", False)
         except Exception:  # noqa: BLE001
@@ -679,7 +688,13 @@ class Modal(tk.Toplevel):
             self.grab_release()
         except Exception:  # noqa: BLE001
             pass
-        self.destroy()
+
+    def destroy(self) -> None:
+        self._cleanup()
+        try:
+            super().destroy()
+        except tk.TclError:
+            pass
 
     # ------------------------------------------------------------ layout
 
