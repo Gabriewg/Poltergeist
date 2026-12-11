@@ -2326,7 +2326,7 @@ def main() -> None:
         pin_record = security.load_pin(PIN_PATH)
     except security.PinFileError as exc:
         print(f"erro: {exc}")
-        raise SystemExit(1)
+        raise SystemExit(1) from None
 
     if pin_record is None:
         print(f"nenhum PIN configurado ({PIN_PATH}).")
@@ -2349,7 +2349,7 @@ def main() -> None:
         except Exception as exc:  # noqa: BLE001
             print(f"erro ao preparar o TLS: {exc}")
             print("para diagnostico sem TLS: server.py --no-tls (exige PIN de 8+)")
-            raise SystemExit(1)
+            raise SystemExit(1) from None
 
     wininput.init_dpi()
 
@@ -2398,7 +2398,7 @@ def main() -> None:
         log("encerrado.")
     except Exception:  # noqa: BLE001
         logger.exception("erro fatal")
-        raise SystemExit(1)
+        raise SystemExit(1) from None
     finally:
         # libera dxcam/mss antes do interpretador desmontar os objetos COM
         if server is not None:

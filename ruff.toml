@@ -1,0 +1,8 @@
+# Lint conservador do servidor (Python). O objetivo aqui e' pegar regressao de
+# sintaxe, import quebrado e bugs comuns do bugbear sem brigar com o estilo que
+# o projeto ja usa. Regras de estilo (E501, I, UP, SIM...) ficam de fora para
+# nao gerar ruido nem mudanca de comportamento.
+target-version = "py312"
+
+[lint]
+select = ["E4", "E7", "E9", "F", "B"]

@@ -22,7 +22,7 @@ from .host import HostError, ServerHost
 from .tray import GuiTray
 from .widgets import (
     Button, Card, Divider, LinkButton, ProgressBar, SlimScrollbar, StatusPill,
-    Toggle, round_rect,
+    Toggle,
 )
 
 import security
