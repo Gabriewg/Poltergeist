@@ -67,9 +67,14 @@ MSG_FILE_GET = 0x32        # reservado (v2)
 
 # Teto por arquivo. O valor vai no READY para o app recusar antes de comecar.
 MAX_FILE_SIZE = 4 * 1024**3
-# Teto de arquivos por lote. 200 cobre lotes grandes (100 fotos, por exemplo)
-# sem deixar um cliente abrir milhares de arquivos/handles de uma vez.
-MAX_BATCH_FILES = 200
+# Teto de arquivos por lote. 5000 cobre pastas grandes (uma pasta de fotos,
+# por exemplo). Os `.part` sao abertos so' quando o arquivo comeca a chegar,
+# entao o limite nao vira 5000 handles abertos ao mesmo tempo.
+MAX_BATCH_FILES = 5000
+# Profundidade/limite do caminho relativo vindo de uma pasta. Evita caminhos
+# absurdos e ataques com muitos niveis (mesmo ja' rejeitando "..").
+MAX_REL_DEPTH = 24
+MAX_REL_LEN = 1024
 # Lotes incompletos (cliente sumiu no meio da lista) ficam limitados e expiram.
 MAX_PENDING_BATCHES = 8
 # Canais de arquivos simultaneos (um por aparelho; o app usa um so').
@@ -165,6 +170,51 @@ def safe_filename(raw: object, limit: int = 120) -> str | None:
         stem = stem[:max_stem]
     name = f"{stem}.{ext}" if ext else stem
     return name or None
+
+
+def safe_rel_path(raw: object, limit: int = 120) -> str | None:
+    """Caminho relativo seguro (pasta/arquivo), com '/' como separador.
+
+    Rejeita travessia (".."), caminho absoluto, unidade do Windows e segmentos
+    vazios. Cada segmento passa pelo mesmo `safe_filename` usado nos arquivos.
+    """
+    if not isinstance(raw, str):
+        return None
+    texto = raw.replace("\\", "/")
+    if texto.startswith("/"):
+        return None
+    texto = texto.strip("/")
+    if not texto or len(texto) > MAX_REL_LEN:
+        return None
+    partes: list[str] = []
+    for segmento in texto.split("/"):
+        if segmento in ("", ".", "..") or ":" in segmento:
+            return None
+        nome = safe_filename(segmento, limit=limit)
+        if nome is None:
+            return None
+        partes.append(nome)
+    if not partes or len(partes) > MAX_REL_DEPTH:
+        return None
+    return "/".join(partes)
+
+
+def _unique_rel(rel: str, usados: set[str]) -> str:
+    """Evita dois arquivos com o mesmo caminho relativo (renomeia o ultimo)."""
+    if rel not in usados:
+        usados.add(rel)
+        return rel
+    pasta, _, nome = rel.rpartition("/")
+    stem, dot, ext = nome.rpartition(".")
+    if not dot:
+        stem, ext = nome, ""
+    for i in range(1, 1000):
+        candidato_nome = f"{stem} ({i}).{ext}" if ext else f"{stem} ({i})"
+        candidato = f"{pasta}/{candidato_nome}" if pasta else candidato_nome
+        if candidato not in usados:
+            usados.add(candidato)
+            return candidato
+    return rel
 
 
 def _clean_label(raw: object, limit: int = 32) -> str:
@@ -319,11 +369,14 @@ class Offer:
     batch: int
     index: int
     total: int
+    # Caminho relativo (pasta/arquivo) para preservar a arvore nos dois lados.
+    # Vazio = comportamento antigo (so' o nome do arquivo).
+    rel: str = ""
     path: Path | None = None
     created: float = field(default_factory=time.time)
 
     def json(self) -> dict:
-        return {
+        dados = {
             "id": self.id,
             "name": self.name,
             "size": self.size,
@@ -332,16 +385,23 @@ class Offer:
             "index": self.index,
             "total": self.total,
         }
+        if self.rel:
+            dados["rel"] = self.rel
+        return dados
 
 
 @dataclass
 class Incoming:
-    """Recebimento em andamento (grava em .part e so' renomeia no fim)."""
+    """Recebimento em andamento (grava em .part e so' renomeia no fim).
+
+    O `.part` e' aberto no primeiro FILE_DATA: uma pasta com milhares de
+    arquivos nao pode manter milhares de handles abertos de uma vez.
+    """
 
     offer: Offer
     part: Path
-    fh: BinaryIO
-    hash: "hashlib._Hash"
+    fh: BinaryIO | None
+    hash: "hashlib._Hash | None"
     received: int
     last_ack: int
     started: float = field(default_factory=time.monotonic)
@@ -410,25 +470,92 @@ class FileService:
 
     # -- ofertas do PC para o celular
 
+    @staticmethod
+    def _walk_folder(
+        raiz: Path, prefixo: str, itens: list[tuple[Path, str]], limite: int
+    ) -> bool:
+        """Percorre a pasta sem seguir links; True se passou do limite."""
+        for dirpath, dirnames, filenames in os.walk(raiz, followlinks=False):
+            base = Path(dirpath)
+            dirnames[:] = sorted(
+                nome for nome in dirnames if not (base / nome).is_symlink()
+            )
+            for nome in sorted(filenames):
+                caminho = base / nome
+                try:
+                    if caminho.is_symlink() or not caminho.is_file():
+                        continue
+                    relativo = caminho.relative_to(raiz).as_posix()
+                except OSError:
+                    continue
+                itens.append((caminho, f"{prefixo}/{relativo}"))
+                if len(itens) >= limite:
+                    return True
+        return False
+
     def queue(self, ip: str, paths: list[Path]) -> list[Offer]:
-        """Enfileira arquivos para o aparelho `ip`. Devolve as ofertas criadas."""
-        if len(paths) > MAX_BATCH_FILES:
+        """Enfileira arquivos ou pastas (recursivo) para o aparelho `ip`."""
+        itens: list[tuple[Path, str]] = []
+        truncado = False
+        for entrada in paths:
+            caminho = Path(entrada)
+            try:
+                if caminho.is_symlink():
+                    self._event(
+                        {
+                            "kind": "error",
+                            "error": f"{caminho.name}: link simbolico ignorado",
+                        }
+                    )
+                    continue
+                if caminho.is_dir():
+                    raiz = safe_filename(caminho.name)
+                    if raiz is None:
+                        self._event(
+                            {
+                                "kind": "error",
+                                "error": f"{caminho.name}: nome de pasta invalido",
+                            }
+                        )
+                        continue
+                    antes = len(itens)
+                    truncado = (
+                        self._walk_folder(
+                            caminho, raiz, itens, MAX_BATCH_FILES + 1
+                        )
+                        or truncado
+                    )
+                    if len(itens) == antes:
+                        self._event(
+                            {
+                                "kind": "error",
+                                "error": f"{caminho.name}: pasta vazia",
+                            }
+                        )
+                elif caminho.is_file():
+                    itens.append((caminho, caminho.name))
+            except OSError as exc:
+                self._event({"kind": "error", "error": f"{caminho.name}: {exc}"})
+
+        if truncado or len(itens) > MAX_BATCH_FILES:
             self._event(
                 {
                     "kind": "error",
                     "error": (
-                        f"no maximo {MAX_BATCH_FILES} arquivos por vez "
-                        f"({len(paths)} escolhidos)"
+                        f"no maximo {MAX_BATCH_FILES} arquivos por vez; "
+                        f"o restante da pasta foi ignorado"
                     ),
                 }
             )
-            paths = paths[:MAX_BATCH_FILES]
+            itens = itens[:MAX_BATCH_FILES]
+
         lote = secrets.randbits(32)
         # Monta a lista valida ANTES de numerar: se um arquivo for pulado
         # (vazio, >4 GB, nome invalido), o total precisa bater com o que vai
         # ser oferecido, senao o app espera para sempre o arquivo que falta.
-        validos: list[tuple[Path, os.stat_result, str]] = []
-        for caminho in paths:
+        validos: list[tuple[Path, os.stat_result, str, str]] = []
+        usados_rel: set[str] = set()
+        for caminho, rel_bruto in itens:
             try:
                 caminho = Path(caminho)
                 st = caminho.stat()
@@ -445,10 +572,20 @@ class FileService:
                 nome = safe_filename(caminho.name)
                 if nome is None:
                     continue
+                rel = safe_rel_path(rel_bruto)
+                if rel is None:
+                    self._event(
+                        {
+                            "kind": "error",
+                            "error": f"{rel_bruto}: caminho invalido",
+                        }
+                    )
+                    continue
+                rel = _unique_rel(rel, usados_rel)
             except OSError as exc:
                 self._event({"kind": "error", "error": f"{caminho.name}: {exc}"})
                 continue
-            validos.append((caminho, st, nome))
+            validos.append((caminho, st, nome, rel))
         total = len(validos)
         ofertas = [
             Offer(
@@ -459,9 +596,10 @@ class FileService:
                 batch=lote,
                 index=index,
                 total=total,
+                rel=rel,
                 path=caminho,
             )
-            for index, (caminho, st, nome) in enumerate(validos)
+            for index, (caminho, st, nome, rel) in enumerate(validos)
         ]
         if ofertas:
             self._prune()
@@ -670,6 +808,8 @@ class _Session:
             except BaseException:
                 pass
         for inc in list(self.incoming.values()):
+            if inc.fh is None:
+                continue
             try:
                 await asyncio.to_thread(inc.fh.close)
             except Exception:  # noqa: BLE001
@@ -745,6 +885,14 @@ class _Session:
         if nome is None:
             await self._reject(oid, "nome invalido")
             return
+        bruto_rel = msg.get("rel")
+        if bruto_rel is None:
+            rel = nome
+        else:
+            rel = safe_rel_path(bruto_rel)
+            if rel is None:
+                await self._reject(oid, "caminho invalido")
+                return
 
         self._prune_batches()
         if lote in self.asked_batches:
@@ -774,7 +922,7 @@ class _Session:
 
         oferta = Offer(
             id=oid, name=nome, size=size, mtime=mtime,
-            batch=lote, index=index, total=total,
+            batch=lote, index=index, total=total, rel=rel,
         )
         lista.append(oferta)
         if len(lista) < total:
@@ -824,10 +972,10 @@ class _Session:
 
     @staticmethod
     def _part_for(
-        destino: Path, oferta: Offer, usados: set[Path]
+        alvo_dir: Path, oferta: Offer, usados: set[Path]
     ) -> Path | None:
         """Parte determinstica; nomes iguais no mesmo lote ganham sufixo."""
-        base = part_path(destino, oferta.name, oferta.size, oferta.mtime)
+        base = part_path(alvo_dir, oferta.name, oferta.size, oferta.mtime)
         if base not in usados:
             usados.add(base)
             return base
@@ -855,7 +1003,8 @@ class _Session:
                 "device": self.device,
                 "ip": self.ip,
                 "files": [
-                    {"name": o.name, "size": o.size} for o in ofertas
+                    {"name": o.rel or o.name, "size": o.size, "rel": o.rel}
+                    for o in ofertas
                 ],
                 "total_size": sum(o.size for o in ofertas),
             }
@@ -887,7 +1036,19 @@ class _Session:
                 if not aceito:
                     await self._reject(oferta.id, motivo)
                     continue
-                parte = self._part_for(destino, oferta, usados)
+                # Cada arquivo da pasta vai para a sua subpasta (rel ja' veio
+                # sanitizado em _on_offer; ".." e caminho absoluto sao recusados).
+                alvo_dir = destino / Path(oferta.rel or oferta.name).parent
+                try:
+                    await asyncio.to_thread(
+                        alvo_dir.mkdir, parents=True, exist_ok=True
+                    )
+                except OSError as exc:
+                    await self._reject(
+                        oferta.id, f"nao consegui criar a pasta: {exc}"
+                    )
+                    continue
+                parte = self._part_for(alvo_dir, oferta, usados)
                 if parte is None:
                     await self._reject(
                         oferta.id, "arquivo duplicado no lote"
@@ -909,23 +1070,8 @@ class _Session:
                         oferta.id, "espaco livre insuficiente no PC"
                     )
                     continue
-                try:
-                    if offset:
-                        fh = await asyncio.to_thread(open, parte, "r+b")
-                        await asyncio.to_thread(fh.seek, offset)
-                        dig = await asyncio.to_thread(
-                            _hash_prefix, parte, offset
-                        )
-                    else:
-                        fh = await asyncio.to_thread(open, parte, "w+b")
-                        dig = hashlib.sha256()
-                except OSError as exc:
-                    await self._reject(
-                        oferta.id, f"nao consegui gravar: {exc}"
-                    )
-                    continue
                 self.incoming[oferta.id] = Incoming(
-                    offer=oferta, part=parte, fh=fh, hash=dig,
+                    offer=oferta, part=parte, fh=None, hash=None,
                     received=offset, last_ack=offset,
                 )
                 reservado += falta
@@ -936,13 +1082,14 @@ class _Session:
                     {
                         "id": oferta.id,
                         "offset": offset,
-                        "name": oferta.name,
-                        "dir": str(destino),
+                        "name": oferta.rel or oferta.name,
+                        "rel": oferta.rel,
+                        "dir": str(alvo_dir),
                     },
                 )
                 if offset:
                     log(
-                        f"retomando {oferta.name} de {self.device} "
+                        f"retomando {oferta.rel or oferta.name} de {self.device} "
                         f"em {offset / (1024 * 1024):.1f} MB"
                     )
 
@@ -964,6 +1111,24 @@ class _Session:
         dados = payload[8:]
         if not dados or inc.received + len(dados) > inc.offer.size:
             return
+        if inc.fh is None or inc.hash is None:
+            # Abre o .part so' agora (primeiro bloco do arquivo). Uma pasta com
+            # milhares de arquivos nao pode abrir todos os handles de uma vez.
+            try:
+                if inc.received:
+                    fh = await asyncio.to_thread(open, inc.part, "r+b")
+                    await asyncio.to_thread(fh.seek, inc.received)
+                    dig = await asyncio.to_thread(
+                        _hash_prefix, inc.part, inc.received
+                    )
+                else:
+                    fh = await asyncio.to_thread(open, inc.part, "w+b")
+                    dig = hashlib.sha256()
+            except OSError as exc:
+                await self._fail_incoming(oid, f"erro de escrita: {exc}")
+                return
+            inc.fh = fh
+            inc.hash = dig
         # O limite de banda aqui atrasa o ACK e, por consequencia, o emissor.
         await self.bucket.take(len(dados))
         try:
@@ -997,14 +1162,20 @@ class _Session:
         self.incoming.pop(oid, None)
         self.active = bool(self.incoming)
         try:
-            await asyncio.to_thread(inc.fh.flush)
-            await asyncio.to_thread(inc.fh.close)
+            if inc.fh is not None:
+                await asyncio.to_thread(inc.fh.flush)
+                await asyncio.to_thread(inc.fh.close)
         except OSError:
             pass
 
         erro = ""
         # Hash vazio nao pode pular a conferencia: seria a porta para salvar um
         # arquivo corrompido como se estivesse tudo bem.
+        digest = (
+            inc.hash.hexdigest()
+            if inc.hash is not None
+            else hashlib.sha256().hexdigest()
+        )
         if len(esperado) != 64 or any(
             ch not in "0123456789abcdef" for ch in esperado
         ):
@@ -1013,17 +1184,21 @@ class _Session:
             erro = (
                 f"tamanho diferente ({inc.received} de {inc.offer.size} bytes)"
             )
-        elif not hmac.compare_digest(inc.hash.hexdigest(), esperado):
+        elif not hmac.compare_digest(digest, esperado):
             erro = "SHA-256 nao confere (arquivo corrompido)"
 
         salvo = ""
+        destino = self.svc.dest_dir()
+        alvo_dir = destino / Path(inc.offer.rel or inc.offer.name).parent
         guardar_parte = False
         if not erro:
-            destino = self.svc.dest_dir()
             try:
-                final = _unique_dest(destino, inc.offer.name)
+                await asyncio.to_thread(
+                    alvo_dir.mkdir, parents=True, exist_ok=True
+                )
+                final = _unique_dest(alvo_dir, inc.offer.name)
                 await asyncio.to_thread(os.replace, inc.part, final)
-                salvo = final.name
+                salvo = final.relative_to(destino).as_posix()
             except OSError as exc:
                 erro = f"nao consegui salvar: {exc}"
                 # Os bytes chegaram intactos; so' o destino falhou. Guardar o
@@ -1051,13 +1226,13 @@ class _Session:
             log(
                 f"arquivo recebido de {self.device}: {salvo} "
                 f"({inc.offer.size / (1024 * 1024):.1f} MB) em "
-                f"{self.svc.dest_dir()}"
+                f"{alvo_dir}"
             )
             self._event(
                 {
                     "kind": "saved", "name": salvo, "size": inc.offer.size,
-                    "dir": str(self.svc.dest_dir()), "from": self.device,
-                    "total": inc.offer.total,
+                    "dir": str(alvo_dir), "from": self.device,
+                    "rel": inc.offer.rel, "total": inc.offer.total,
                 }
             )
 
@@ -1066,11 +1241,12 @@ class _Session:
         if inc is None:
             return
         self.active = bool(self.incoming)
-        try:
-            await asyncio.to_thread(inc.fh.flush)
-            await asyncio.to_thread(inc.fh.close)
-        except OSError:
-            pass
+        if inc.fh is not None:
+            try:
+                await asyncio.to_thread(inc.fh.flush)
+                await asyncio.to_thread(inc.fh.close)
+            except OSError:
+                pass
         # O `.part` fica: um erro de escrita nao deve jogar fora o que ja'
         # chegou. A proxima tentativa retoma do tamanho real do arquivo.
         self._event(
@@ -1384,10 +1560,11 @@ class _Session:
         inc = self.incoming.pop(oid, None)
         if inc is not None:
             self.active = bool(self.incoming)
-            try:
-                await asyncio.to_thread(inc.fh.close)
-            except OSError:
-                pass
+            if inc.fh is not None:
+                try:
+                    await asyncio.to_thread(inc.fh.close)
+                except OSError:
+                    pass
             try:
                 await asyncio.to_thread(inc.part.unlink)
             except OSError:

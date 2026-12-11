@@ -713,6 +713,94 @@ async def main() -> int:
         files.OFFER_TTL = ttl_original
     await asyncio.sleep(0.2)
 
+    # ---------------------------------------------------------- 18) pastas
+    album = origem / "Album"
+    (album / "2026" / "sub").mkdir(parents=True)
+    (album / "raiz.txt").write_bytes(b"raiz")
+    (album / "2026" / "foto.jpg").write_bytes(b"foto")
+    (album / "2026" / "sub" / "nota.txt").write_bytes(b"nota")
+    ofertas_pasta = svc.queue("10.0.0.11", [album])
+    rels = sorted(o.rel for o in ofertas_pasta)
+    ok = rels == [
+        "Album/2026/foto.jpg",
+        "Album/2026/sub/nota.txt",
+        "Album/raiz.txt",
+    ]
+    print(f"18) pasta preserva a arvore: {'OK' if ok else 'FALHOU'} {rels}")
+    falhas += 0 if ok else 1
+    svc.take_pending("10.0.0.11")
+
+    # ---------------------------------------------------------- 19) caminho relativo
+    casos_rel = {
+        "../fora.txt": None,
+        "C:/Windows/x.txt": None,
+        "Fotos/../../x.txt": None,
+        "Fotos//x.txt": None,
+        "/Fotos/x.txt": None,
+        "Fotos\\2026\\foto.jpg": "Fotos/2026/foto.jpg",
+    }
+    ok = all(files.safe_rel_path(k) == v for k, v in casos_rel.items())
+    print(f"19) caminho relativo seguro: {'OK' if ok else 'FALHOU'}")
+    falhas += 0 if ok else 1
+
+    # ---------------------------------------------------------- 20) recebe em subpasta
+    peer, writer = await conectar()
+    oid = 19001
+    dados = b"nota dentro de pasta"
+    rel = "Recebidas/2026/nota.txt"
+    await peer.send_json(
+        files.MSG_FILE_OFFER,
+        {
+            "id": oid, "name": "nota.txt", "rel": rel,
+            "size": len(dados), "mtime": 0,
+            "batch": 19, "index": 0, "total": 1,
+        },
+    )
+    mtype, payload = await peer.recv()
+    assert mtype == files.MSG_FILE_ACCEPT, hex(mtype)
+    peer.writer.write(
+        pack(files.MSG_FILE_DATA, struct.pack(">II", oid, 0) + dados)
+    )
+    await peer.send_json(
+        files.MSG_FILE_END,
+        {"id": oid, "sha256": hashlib.sha256(dados).hexdigest()},
+    )
+    while True:
+        mtype, payload = await peer.recv()
+        if mtype == files.MSG_FILE_RESULT:
+            break
+    resultado = json.loads(payload)
+    alvo = destino / rel
+    ok = (
+        resultado.get("ok")
+        and str(resultado.get("saved", "")).replace("\\", "/") == rel
+        and alvo.exists()
+        and alvo.read_bytes() == dados
+    )
+    print(f"20) recebe em subpasta: {'OK' if ok else 'FALHOU'} {resultado}")
+    falhas += 0 if ok else 1
+    writer.close()
+
+    # ---------------------------------------------------------- 21) rel com travessia
+    peer, writer = await conectar()
+    await peer.send_json(
+        files.MSG_FILE_OFFER,
+        {
+            "id": 21001, "name": "fora.txt", "rel": "../fora.txt",
+            "size": 4, "mtime": 0, "batch": 21, "index": 0, "total": 1,
+        },
+    )
+    mtype, payload = await asyncio.wait_for(peer.recv(), 10)
+    recusa = json.loads(payload) if mtype == files.MSG_FILE_ACCEPT else {}
+    ok = (
+        mtype == files.MSG_FILE_ACCEPT
+        and int(recusa.get("offset", 0)) < 0
+        and "caminho" in str(recusa.get("error", ""))
+    )
+    print(f"21) rel com travessia recusado: {'OK' if ok else 'FALHOU'} {recusa}")
+    falhas += 0 if ok else 1
+    writer.close()
+
     servidor.close()
     await servidor.wait_closed()
     await asyncio.sleep(0.1)
