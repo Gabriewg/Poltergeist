@@ -971,6 +971,11 @@ class MainWindow:
             lambda ip=sessao["ip"]: self.send_files_to(ip),
             bg=T.CARD_SOFT,
         ).pack(side="right", padx=(0, T.px(14)))
+        LinkButton(
+            interno, "Enviar pasta",
+            lambda ip=sessao["ip"]: self.send_folder_to(ip),
+            bg=T.CARD_SOFT,
+        ).pack(side="right", padx=(0, T.px(14)))
         return tempo
 
     # ---------------------------------------------------------------- arquivos
@@ -1098,6 +1103,16 @@ class MainWindow:
         if caminhos:
             self._send_paths(ip, [Path(c) for c in caminhos])
 
+    def send_folder_to(self, ip: str) -> None:
+        """Botao "Enviar pasta" de uma sessao ativa (envia a arvore inteira)."""
+        pasta = filedialog.askdirectory(
+            parent=self.root,
+            title="Enviar pasta para o celular",
+            mustexist=True,
+        )
+        if pasta:
+            self._send_paths(ip, [Path(pasta)])
+
     def send_file_dialog(self) -> None:
         """Atalho da bandeja: escolhe o aparelho e abre o seletor de arquivos."""
         self.show_window()
@@ -1120,9 +1135,9 @@ class MainWindow:
         if not self.host.ready:
             self.show_toast("Ligue o servidor antes de enviar arquivos.", "error")
             return
-        validos = [p for p in paths if p.is_file()]
+        validos = [p for p in paths if p.is_file() or p.is_dir()]
         if not validos:
-            self.show_toast("Nenhum arquivo valido para enviar.", "error")
+            self.show_toast("Nenhum arquivo ou pasta valido para enviar.", "error")
             return
         try:
             quantidade = self.host.send_files(ip, validos)
@@ -1138,7 +1153,7 @@ class MainWindow:
                 f"{quantidade} arquivo(s) oferecidos. Aceite no celular.", "ok"
             )
         else:
-            self.show_toast("Nada foi enviado (arquivo grande demais?).", "error")
+            self.show_toast("Nada foi enviado (pasta vazia ou arquivo grande).", "error")
 
     def _choose_and_send(self, paths: list[Path]) -> None:
         """Escolhe o aparelho (1 sessao = direto; varias = menu no cursor)."""
@@ -1178,11 +1193,11 @@ class MainWindow:
         except (tk.TclError, AttributeError):
             itens = [getattr(event, "data", "")]
         paths = [Path(item) for item in itens if str(item).strip()]
-        paths = [p for p in paths if p.is_file()]
+        paths = [p for p in paths if p.is_file() or p.is_dir()]
         if paths:
             self._choose_and_send(paths)
             return
-        self.show_toast("Solte arquivos (pastas ainda nao sao suportadas).", "error")
+        self.show_toast("Solte arquivos ou pastas.", "error")
 
     def _on_file_event(self, evento: dict) -> None:
         tipo = str(evento.get("kind", ""))
@@ -1223,6 +1238,13 @@ class MainWindow:
         arquivos = evento.get("files") or []
         total = evento.get("total_size", 0)
         origem = str(evento.get("device") or evento.get("ip") or "celular")
+        rels = [
+            str(a.get("rel") or "")
+            for a in arquivos
+            if isinstance(a, dict)
+        ]
+        # Uma pasta vira um lote unico: so' mostra o nome da raiz.
+        raiz = next((r.split("/", 1)[0] for r in rels if "/" in r), "")
         linhas = [
             f"- {a.get('name')} ({self._fmt_bytes(a.get('size', 0))})"
             for a in arquivos[:8]
@@ -1230,12 +1252,21 @@ class MainWindow:
         ]
         if len(arquivos) > 8:
             linhas.append(f"... e mais {len(arquivos) - 8}")
-        texto = (
-            f"{origem} quer enviar {len(arquivos)} arquivo(s) "
-            f"({self._fmt_bytes(total)}):\n\n"
-            + "\n".join(linhas)
-            + "\n\nSalvar em Downloads\\Poltergeist?"
-        )
+        if raiz:
+            resumo = (
+                f"{origem} quer enviar a pasta \"{raiz}\": "
+                f"{len(arquivos)} arquivo(s) ({self._fmt_bytes(total)}):"
+            )
+            destino = f"\n\nSalvar em Downloads\\Poltergeist\\{raiz}?"
+            titulo = f"Receber pasta \"{raiz}\""
+        else:
+            resumo = (
+                f"{origem} quer enviar {len(arquivos)} arquivo(s) "
+                f"({self._fmt_bytes(total)}):"
+            )
+            destino = "\n\nSalvar em Downloads\\Poltergeist?"
+            titulo = "Receber arquivos"
+        texto = resumo + "\n\n" + "\n".join(linhas) + destino
         self.show_window()
         # Nada de janela principal acima do modal: a oferta precisa aparecer.
         try:
@@ -1243,13 +1274,17 @@ class MainWindow:
         except tk.TclError:
             pass
         if self._tray is not None:
-            self._tray.notify(
-                "Pedido de arquivos", f"{origem} quer enviar {len(arquivos)} arquivo(s)."
+            aviso = (
+                f"{origem} quer enviar a pasta {raiz} "
+                f"({len(arquivos)} arquivo(s))."
+                if raiz
+                else f"{origem} quer enviar {len(arquivos)} arquivo(s)."
             )
+            self._tray.notify("Pedido de arquivos", aviso)
         self._dismiss_offer_modal()
         modal = ConfirmModal(
             self.root,
-            "Receber arquivos",
+            titulo,
             texto,
             confirm_label="Aceitar",
             on_confirm=lambda: self._answer_offer(req, True),

@@ -41,7 +41,7 @@ import javax.net.ssl.SSLSocket
  * `server/files.py`:
  *
  *   0x19 READY    JSON {ok,max,chunk,rate,dir,resume}
- *   0x20 OFFER    JSON {id,name,size,mtime,batch,index,total}
+ *   0x20 OFFER    JSON {id,name,size,mtime,batch,index,total[,rel]}
  *   0x21 ACCEPT   JSON {id,offset}   offset < 0 = recusado
  *   0x22 DATA     [id 4B][seq 4B][dados]  (64 KiB)
  *   0x23 ACK      JSON {id,received} (cumulativo)
@@ -49,8 +49,12 @@ import javax.net.ssl.SSLSocket
  *   0x25 RESULT   JSON {id,ok,saved,error}
  *   0x26 CANCEL   JSON {id,reason}
  *
+ * O campo opcional `rel` e' o caminho relativo dentro da pasta escolhida
+ * ("Fotos/2026/a.jpg"): com ele a arvore e' recriada no destino. Sem `rel`,
+ * o comportamento antigo (arquivo plano) continua igual.
+ *
  * Recebimento: grava `.part` no armazenamento privado do app (retomavel por
- * nome+tamanho+mtime), confere o SHA-256 e so' entao copia para
+ * caminho+tamanho+mtime), confere o SHA-256 e so' entao copia para
  * `Download/Poltergeist` via MediaStore. Envio: le a URI do SAF e envia em
  * blocos, respeitando a janela de ACKs (o PC freia atrasando o ACK).
  */
@@ -80,7 +84,9 @@ class FileClient(
         val mtime: Long,
         val batch: Long,
         val index: Int,
-        val total: Int
+        val total: Int,
+        /** Caminho relativo (pasta/arquivo); vazio = arquivo plano. */
+        val rel: String = ""
     )
 
     /** Arquivo escolhido no SAF, com os metadados que o protocolo exige. */
@@ -88,7 +94,9 @@ class FileClient(
         val uri: Uri,
         val name: String,
         val size: Long,
-        val mtime: Long
+        val mtime: Long,
+        /** Caminho relativo dentro da pasta escolhida (vazio para arquivo solto). */
+        val rel: String = ""
     )
 
     interface Listener {
@@ -141,7 +149,7 @@ class FileClient(
     private class Incoming(
         val offer: Offer,
         val part: File,
-        val stream: FileOutputStream,
+        var stream: FileOutputStream?,
         val digest: MessageDigest,
         var received: Long,
         var lastAck: Long,
@@ -213,8 +221,8 @@ class FileClient(
             synchronized(inc) {
                 inc.finished = true
                 try {
-                    inc.stream.flush()
-                    inc.stream.close()
+                    inc.stream?.flush()
+                    inc.stream?.close()
                 } catch (_: IOException) {
                 }
             }
@@ -435,9 +443,12 @@ class FileClient(
             return
         }
         if (total !in 1..MAX_BATCH_FILES || index < 0 || index >= total) return
+        val name = safeName(msg.optString("name", "arquivo"))
+        val rel = relOrName(msg.optString("rel", ""), name)
         val offer = Offer(
             id = id,
-            name = safeName(msg.optString("name", "arquivo")),
+            name = name,
+            rel = rel,
             size = size,
             mtime = msg.optLong("mtime", 0),
             batch = batch,
@@ -582,7 +593,7 @@ class FileClient(
                 }
                 if (!aceito) {
                     try {
-                        inc.stream.close()
+                        inc.stream?.close()
                     } catch (_: IOException) {
                     }
                 }
@@ -619,7 +630,7 @@ class FileClient(
         offer: Offer,
         usados: MutableSet<String>
     ): File? {
-        val base = partFile(dir, offer.name, offer.size, offer.mtime)
+        val base = partFile(dir, offer.rel.ifBlank { offer.name }, offer.size, offer.mtime)
         if (usados.add(base.name)) return base
         val stem = base.name.removeSuffix(".part")
         for (i in 2..999) {
@@ -645,8 +656,9 @@ class FileClient(
                 }
             }
         }
-        val stream = FileOutputStream(part, true)
-        return Incoming(offer, part, stream, digest, offset, offset)
+        // O FileOutputStream e' aberto so' no primeiro DATA: uma pasta com
+        // milhares de arquivos nao pode manter milhares de handles abertos.
+        return Incoming(offer, part, null, digest, offset, offset)
     }
 
     private fun onData(payload: ByteArray) {
@@ -660,8 +672,14 @@ class FileClient(
                 .coerceAtMost(dataLen.toLong())
                 .toInt()
             if (room <= 0) return
+            val stream = inc.stream ?: try {
+                FileOutputStream(inc.part, true).also { inc.stream = it }
+            } catch (e: IOException) {
+                failIncoming(oid, "erro ao abrir: ${e.message}")
+                return
+            }
             try {
-                inc.stream.write(payload, 8, room)
+                stream.write(payload, 8, room)
             } catch (e: IOException) {
                 failIncoming(oid, "erro de escrita: ${e.message}")
                 return
@@ -696,8 +714,8 @@ class FileClient(
             inc.finished = true
             inc.failed = motivo
             try {
-                inc.stream.flush()
-                inc.stream.close()
+                inc.stream?.flush()
+                inc.stream?.close()
             } catch (_: IOException) {
             }
         }
@@ -737,8 +755,8 @@ class FileClient(
         synchronized(inc) {
             inc.finished = true
             try {
-                inc.stream.flush()
-                inc.stream.close()
+                inc.stream?.flush()
+                inc.stream?.close()
             } catch (_: IOException) {
             }
             if (inc.failed != null) {
@@ -793,11 +811,17 @@ class FileClient(
     private fun saveToDownloads(inc: Incoming): String {
         val resolver = context.contentResolver
         val collection = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-        val relative = Environment.DIRECTORY_DOWNLOADS + "/" + DEST_NAME
-        var name = inc.offer.name
+        // `rel` ja' veio sanitizado em onOffer; separa pasta e nome do arquivo
+        // para recriar a mesma arvore dentro de Download/Poltergeist.
+        val rel = inc.offer.rel.ifBlank { inc.offer.name }
+        val pai = rel.substringBeforeLast('/', "")
+        val base = safeName(rel.substringAfterLast('/'))
+        val relative = Environment.DIRECTORY_DOWNLOADS + "/" + DEST_NAME +
+            if (pai.isEmpty()) "" else "/$pai"
+        var name = base
         var i = 1
         while (nameExists(resolver, collection, relative, name) && i < 1000) {
-            name = numbered(inc.offer.name, i)
+            name = numbered(base, i)
             i++
         }
         val values = ContentValues().apply {
@@ -825,7 +849,7 @@ class FileClient(
             }
             throw e
         }
-        return name
+        return if (pai.isEmpty()) name else "$pai/$name"
     }
 
     private fun nameExists(
@@ -835,12 +859,14 @@ class FileClient(
         name: String
     ): Boolean {
         val projection = arrayOf(MediaStore.Downloads._ID)
-        val selection = "${MediaStore.Downloads.RELATIVE_PATH} LIKE ? AND " +
+        // RELATIVE_PATH pode vir com ou sem barra final dependendo da versao.
+        val selection = "(${MediaStore.Downloads.RELATIVE_PATH} = ? OR " +
+            "${MediaStore.Downloads.RELATIVE_PATH} = ?) AND " +
             "${MediaStore.Downloads.DISPLAY_NAME}=?"
         return try {
             resolver.query(
                 collection, projection, selection,
-                arrayOf("$relative%", name), null
+                arrayOf(relative, "$relative/", name), null
             )?.use { it.count > 0 } ?: false
         } catch (_: Exception) {
             false
@@ -905,16 +931,16 @@ class FileClient(
         }
         val total = valid.size
         for ((i, p) in valid.withIndex()) {
-            sendJson(
-                TYPE_FILE_OFFER,
-                JSONObject().put("id", ids[i])
-                    .put("name", p.name)
-                    .put("size", p.size)
-                    .put("mtime", p.mtime)
-                    .put("batch", batch)
-                    .put("index", i)
-                    .put("total", total)
-            )
+            val oferta = JSONObject().put("id", ids[i])
+                .put("name", p.name)
+                .put("size", p.size)
+                .put("mtime", p.mtime)
+                .put("batch", batch)
+                .put("index", i)
+                .put("total", total)
+            val rel = safeRel(p.rel)
+            if (!rel.isNullOrEmpty()) oferta.put("rel", rel)
+            sendJson(TYPE_FILE_OFFER, oferta)
         }
         sender = Thread({ runOutgoing(ids, valid) }, "pg-files-out").apply {
             isDaemon = true
@@ -1192,8 +1218,8 @@ class FileClient(
             synchronized(inc) {
                 inc.finished = true
                 try {
-                    inc.stream.flush()
-                    inc.stream.close()
+                    inc.stream?.flush()
+                    inc.stream?.close()
                 } catch (_: IOException) {
                 }
             }
@@ -1267,11 +1293,14 @@ class FileClient(
         private const val MAX_FILE_SIZE = 4L * 1024 * 1024 * 1024
         private const val MIN_FREE = 512L * 1024 * 1024
         private const val MAX_INCOMING = 1 shl 20
-        // Mesmos tetos do servidor: 200 arquivos por lote cobre 100 fotos
-        // sem deixar um PC (ou bug) abrir arquivos/handles sem limite.
-        const val MAX_BATCH_FILES = 200
+        // Mesmos tetos do servidor: uma pasta grande cabe num lote so'. O
+        // `.part` e' aberto no primeiro DATA, entao 5000 arquivos nao viram
+        // 5000 handles abertos ao mesmo tempo.
+        const val MAX_BATCH_FILES = 5000
         private const val MAX_PENDING_BATCHES = 8
-        private const val MAX_INCOMING_FILES = 200
+        private const val MAX_INCOMING_FILES = MAX_BATCH_FILES
+        private const val MAX_REL_DEPTH = 24
+        private const val MAX_REL_LEN = 1024
         private const val OFFER_TTL_MS = 120_000L
 
         private const val INCOMING_DIR = "incoming"
@@ -1305,8 +1334,35 @@ class FileClient(
             return limpo.take(120)
         }
 
+        /**
+         * Caminho relativo seguro (pasta/arquivo), com '/' como separador.
+         * Rejeita travessia (".."), caminho absoluto, unidade e vazio.
+         */
+        fun safeRel(raw: String): String? {
+            if (raw.isEmpty()) return null
+            val texto = raw.replace('\\', '/')
+            if (texto.startsWith("/") || texto.length > MAX_REL_LEN) return null
+            val partes = texto.trim('/').split('/')
+            if (partes.isEmpty() || partes.size > MAX_REL_DEPTH) return null
+            val saida = ArrayList<String>(partes.size)
+            for (seg in partes) {
+                if (seg.isEmpty() || seg == "." || seg == ".." || seg.contains(':')) {
+                    return null
+                }
+                saida.add(safeName(seg))
+            }
+            return saida.joinToString("/")
+        }
+
+        /** Rel da oferta; cai no nome do arquivo se vier vazio ou invalido. */
+        private fun relOrName(raw: String, name: String): String =
+            safeRel(raw) ?: name
+
         /** Le nome, tamanho e data de uma URI do SAF (null se nao der para saber o tamanho). */
-        fun describe(context: Context, uri: Uri): Picked? {
+        fun describe(context: Context, uri: Uri): Picked? = describe(context, uri, "")
+
+        /** Igual a `describe`, mas com o caminho relativo (pasta/arquivo). */
+        fun describe(context: Context, uri: Uri, rel: String): Picked? {
             var name = uri.lastPathSegment?.substringAfterLast('/') ?: "arquivo"
             var size = -1L
             var mtime = 0L
@@ -1336,10 +1392,98 @@ class FileClient(
                 }
             }
             if (size < 0) return null
-            return Picked(uri, safeName(name), size, mtime)
+            return Picked(uri, safeName(name), size, mtime, safeRel(rel) ?: "")
         }
 
         fun describeAll(context: Context, uris: List<Uri>): List<Picked> =
             uris.mapNotNull { describe(context, it) }
+
+        /**
+         * Percorre a pasta escolhida no SAF (recursivo) e devolve os arquivos
+         * com o caminho relativo, preservando a arvore. Pastas vazias e links
+         * ficam de fora; o teto e' o mesmo lote aceito pelo PC.
+         */
+        fun describeTree(context: Context, tree: Uri): List<Picked> {
+            val resolver = context.contentResolver
+            val out = ArrayList<Picked>()
+            val rootId = try {
+                DocumentsContract.getTreeDocumentId(tree)
+            } catch (_: Exception) {
+                return out
+            }
+            var raiz = ""
+            try {
+                val doc = DocumentsContract.buildDocumentUriUsingTree(tree, rootId)
+                resolver.query(
+                    doc,
+                    arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME),
+                    null, null, null
+                )?.use { c ->
+                    if (c.moveToFirst() && !c.isNull(0)) {
+                        raiz = safeName(c.getString(0) ?: "")
+                    }
+                }
+            } catch (_: Exception) {
+            }
+            walkTree(resolver, tree, rootId, raiz, out, 0)
+            return out
+        }
+
+        private fun walkTree(
+            resolver: android.content.ContentResolver,
+            tree: Uri,
+            docId: String,
+            prefixo: String,
+            out: MutableList<Picked>,
+            depth: Int
+        ) {
+            if (depth > MAX_REL_DEPTH || out.size >= MAX_BATCH_FILES) return
+            val filhos = DocumentsContract.buildChildDocumentsUriUsingTree(tree, docId)
+            val projection = arrayOf(
+                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                DocumentsContract.Document.COLUMN_MIME_TYPE,
+                DocumentsContract.Document.COLUMN_LAST_MODIFIED,
+                DocumentsContract.Document.COLUMN_SIZE
+            )
+            val pastas = ArrayList<Pair<String, String>>()
+            try {
+                resolver.query(filhos, projection, null, null, null)?.use { c ->
+                    while (c.moveToNext() && out.size < MAX_BATCH_FILES) {
+                        val id = if (c.isNull(0)) null else c.getString(0)
+                        val nome = safeName(if (c.isNull(1)) "arquivo" else c.getString(1))
+                        val mime = if (c.isNull(2)) "" else c.getString(2)
+                        val mtime = if (c.isNull(3)) 0L else c.getLong(3) / 1000
+                        var size = if (c.isNull(4)) -1L else c.getLong(4)
+                        if (id == null) continue
+                        val rel = if (prefixo.isEmpty()) nome else "$prefixo/$nome"
+                        if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
+                            pastas.add(id to rel)
+                            continue
+                        }
+                        // O servidor recusa caminho com muitos niveis; nem
+                        // oferece o que ele vai recusar.
+                        if (rel.count { it == '/' } + 1 > MAX_REL_DEPTH) continue
+                        if (rel.length > MAX_REL_LEN) continue
+                        val uri = DocumentsContract.buildDocumentUriUsingTree(tree, id)
+                        if (size < 0) {
+                            try {
+                                resolver.openAssetFileDescriptor(uri, "r")?.use { fd ->
+                                    if (fd.length >= 0) size = fd.length
+                                }
+                            } catch (_: Exception) {
+                            }
+                        }
+                        if (size >= 0) out.add(Picked(uri, nome, size, mtime, rel))
+                    }
+                }
+            } catch (_: Exception) {
+                return
+            }
+            for ((id, rel) in pastas) {
+                if (out.size >= MAX_BATCH_FILES) return
+                walkTree(resolver, tree, id, rel, out, depth + 1)
+            }
+        }
     }
 }

@@ -132,8 +132,8 @@ rendering/gesture layer. No remote-desktop framework (VNC, RDP, WebRTC) is used.
   on the same port, resumable `.part`, verified SHA-256 and a bandwidth cap
   that does not hurt the video. The phone sends through the Android picker
   (SAF) and receives into `Download/Poltergeist`; the PC receives into
-  `Downloads\Poltergeist`. Up to 200 files per batch, with one summary at the
-  end instead of one notification per file.
+  `Downloads\Poltergeist`. Up to 5,000 files per batch (a whole folder tree at
+  once), with one summary at the end instead of one notification per file.
 - **Per-device credential** (`devices.json`): later connections skip the PIN, and
   each device can be revoked on the PC, which drops its open session (control
   and files) immediately.
@@ -375,7 +375,7 @@ Every message in both directions:
 | `0x17` VIDEO_H264 | server → app | `[2 bytes cursorX][2 bytes cursorY][1 byte flags][Annex-B]` (bit0 = keyframe) |
 | `0x18` VIDEO_CONFIG | server → app | `[2 bytes width][2 bytes height][SPS/PPS Annex-B]` |
 | `0x19` FILE_READY | server → app | JSON `{ok, max, chunk, rate, dir, resume}` |
-| `0x20` FILE_OFFER | both | JSON `{id, name, size, mtime, batch, index, total}` |
+| `0x20` FILE_OFFER | both | JSON `{id, name, size, mtime, batch, index, total[, rel]}` |
 | `0x21` FILE_ACCEPT | both | JSON `{id, offset}` (`offset < 0` = refused) |
 | `0x22` FILE_DATA | both | `[4 bytes id][4 bytes seq][data]` (64 KiB blocks) |
 | `0x23` FILE_ACK | both | JSON `{id, received}` (cumulative ack) |
@@ -433,17 +433,26 @@ connection on the same port, authenticated by the same CHALLENGE/HELLO, with
 never affected by a transfer.
 
 - **PC → phone**: with an active session, use the **Enviar arquivo** link in the
-  device row (or drag files onto the window). The phone shows name, size and
-  batch count and asks before accepting. Files go to `Download/Poltergeist`
-  through MediaStore (no storage permission).
-- **Phone → PC**: the **Arquivos** button in the app bar → Android picker (SAF,
-  multiple files) → batch summary confirmation. The PC shows which device sent
-  it and asks for confirmation. The destination is `Downloads\Poltergeist`,
-  with an **Open folder** button and a notification when saved.
-- **Resume**: the receiver writes a `.part` identified by name+size+mtime. If the
+  device row (or drag files onto the window), or **Enviar pasta** to send a whole
+  tree at once. The phone shows name, size and batch count and asks before
+  accepting. Files go to `Download/Poltergeist` through MediaStore (no storage
+  permission), recreating the chosen folder's subfolders.
+- **Phone → PC**: the **Arquivos** and **Pasta** buttons in the app bar → Android
+  picker (SAF) → batch summary confirmation. The PC shows which device sent it
+  and asks once. The destination is `Downloads\Poltergeist`, with an **Open
+  folder** button and a notification when saved.
+- **Folders**: choosing a folder sends (or receives) every file and subfolder
+  with **a single accept**. The relative path travels in the optional `rel` field
+  of `FILE_OFFER` (e.g. `Photos/2026/a.jpg`); the destination recreates the same
+  tree. Empty folders, empty files and symlinks are ignored, and the relative
+  path is validated against `..`, absolute paths and excessive depth. Without
+  `rel`, the old flat-file behavior is unchanged.
+- **Resume**: the receiver writes a `.part` identified by path+size+mtime. If the
   connection drops, the next offer resumes from the saved offset
   (`FILE_ACCEPT {"id","offset"}`). The file is only renamed/copied into its final
-  destination after the SHA-256 matches.
+  destination after the SHA-256 matches. The `.part` is opened only on the first
+  block, so a folder with thousands of files does not keep thousands of handles
+  open.
 - **Bandwidth**: default **4 MB/s** while a video session is active, adjustable
   in the PC window (2/4/8 MB/s or unlimited, with a warning) and stored in
   `files.json`. With no one controlling the PC the cap rises to ~32 MB/s. It
@@ -452,14 +461,17 @@ never affected by a transfer.
 - **Limits**: up to **4 GB per file** (the ceiling travels in `FILE_READY`),
   64-bit sizes and offsets, 64 KiB blocks, a 2 MiB in-flight window and an ACK
   every 512 KiB. The receiver requires free space beyond the file size.
-- **Batches**: up to **200 files at a time** (each side warns and trims the
+- **Batches**: up to **5,000 files at a time** (each side warns and trims the
   excess); save/failure warnings are aggregated and shown **at the end of the
-  batch**, so 100 photos become one summary. A refused or expired offer closes
-  the PC bar with the reason instead of leaving it stuck on "waiting for the
-  phone".
-- **No folders in v1**: several files per batch, but no folder browsing. Types
-  `0x30`–`0x32` and the `allow_browse` field in `devices.json` are reserved for
-  v2 (per-device opt-in).
+  batch**, so a whole folder becomes one summary. A refused or expired offer
+  closes the PC bar with the reason instead of leaving it stuck on "waiting for
+  the phone".
+- **Name collision**: if a file with the same name already exists at the
+  destination, the new one becomes `name (1).ext`, `name (2).ext`... — it never
+  overwrites.
+- **Remote folder browsing**: types `0x30`–`0x32` and the `allow_browse` field in
+  `devices.json` remain reserved for v2 (remote explorer, per-device opt-in).
+  Sending/receiving folders already works without them.
 - **Windowless console mode**: there is no one to ask, so phone offers are
   refused immediately and logged.
 
@@ -574,9 +586,10 @@ Verified scenarios:
 - QR pairs once; expired/reused tokens are rejected; a wrong MAC does not consume
   the token; the device credential reconnects without a PIN;
 - protected-screen banner appears and disappears on the real device;
-- the file channel (`test_files.py`): offer/accept/refuse, resume from `.part`
-  offsets, SHA-256 mismatch rejected, batch limits (200 files), expired offers
-  and cancel paths, without a phone;
+- the file channel (`test_files.py`, 21 tests): offer/accept/refuse, resume from
+  `.part` offsets, SHA-256 mismatch rejected, batch limits (5,000 files), folder
+  trees preserved, relative-path traversal refused, expired offers and cancel
+  paths, without a phone;
 - DXGI failure falls back to GDI and recovers without dropping the session.
 
 ## Known limitations

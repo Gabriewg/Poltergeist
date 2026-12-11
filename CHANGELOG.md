@@ -8,9 +8,22 @@ O histórico detalhado de cada mudança fica no `git log`.
 ### Adicionado
 
 - **CI de verdade no servidor**: o job do GitHub Actions agora roda `ruff`
-  (regras conservadoras `E4,E7,E9,F,B`, configuradas em `ruff.toml`) e os 37
-  testes sem celular — `test_pair.py` (20) e `test_files.py` (17) — a cada PR e
+  (regras conservadoras `E4,E7,E9,F,B`, configuradas em `ruff.toml`) e os 41
+  testes sem celular — `test_pair.py` (20) e `test_files.py` (21) — a cada PR e
   push na `main`. O ruff fica em `server/requirements-dev.txt`, fora do runtime.
+- **Pastas na transferência, nos dois sentidos**: escolher uma pasta (PC →
+  celular pelo link **Enviar pasta**/arrastar, celular → PC pelo botão **Pasta**)
+  envia ou recebe a árvore inteira com **um único aceite**, preservando as
+  subpastas. O caminho relativo vai no campo opcional `rel` do `FILE_OFFER`
+  (ex.: `Fotos/2026/a.jpg`); sem ele, o comportamento antigo (arquivo plano)
+  continua igual. Pastas vazias, arquivos vazios e links simbólicos são
+  ignorados; `..`, caminho absoluto e profundidade excessiva são recusados.
+- **Lote maior**: o teto sobe de 200 para **5.000 arquivos por lote**. Para não
+  estourar handles, o `.part` passou a ser aberto só no primeiro bloco do
+  arquivo (no PC e no celular), então uma pasta com milhares de itens não
+  mantém milhares de arquivos abertos ao mesmo tempo.
+- **Colisão de nome**: se já existir o mesmo nome no destino, o novo entra como
+  `nome (1).ext`, `nome (2).ext`... — nunca sobrescreve.
 - Correções de lint sem mudança de comportamento: imports sem uso removidos e
   `SystemExit` explícito (`from None`) nos `except` do inicializador.
 - **Dependências de runtime travadas**: `server/requirements.in` (faixas) gera
