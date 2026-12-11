@@ -653,6 +653,16 @@ em loopback com sockets reais, sem celular):
 .venv\Scripts\python.exe test_files.py
 ```
 
+Lint (as mesmas regras que rodam no CI):
+
+```powershell
+.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+.venv\Scripts\python.exe -m ruff check .
+```
+
+O CI (`.github/workflows/ci.yml`) roda o lint e os dois conjuntos de testes em
+cada PR e push na `main`.
+
 Cliente de vídeo, sem precisar do celular:
 
 ```powershell
