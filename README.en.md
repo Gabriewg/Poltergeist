@@ -65,6 +65,10 @@ on the phone (sideload). The app requires **Android 10+ (API 29)**, the minimum
 version with TLS 1.3. Older devices refuse the installation on purpose, because
 without TLS there is no secure connection.
 
+The app warns when a new version is available (daily check of the public GitHub
+API), but it **only opens the official releases page in the browser** — it never
+downloads or installs anything by itself.
+
 The APK is signed with the project's private release key, kept in **GitHub
 Secrets** (never in the repository): a new version installs **over** the
 previous one. The exception is anyone who installed **2.0.0**, which used a key
@@ -131,7 +135,8 @@ rendering/gesture layer. No remote-desktop framework (VNC, RDP, WebRTC) is used.
   `Downloads\Poltergeist`. Up to 200 files per batch, with one summary at the
   end instead of one notification per file.
 - **Per-device credential** (`devices.json`): later connections skip the PIN, and
-  each device can be revoked on the PC.
+  each device can be revoked on the PC, which drops its open session (control
+  and files) immediately.
 - **TLS 1.3** with an ECDSA P-256 certificate and public-key pinning in the app.
 - **Challenge-response PIN**: the PIN never crosses the wire; the app signs a
   nonce with HMAC-SHA256 and the server stores only the derived key (PBKDF2).
@@ -502,7 +507,8 @@ did not change, keeping the cursor smooth while idle.
 - **Single-use QR.** 32-byte token, 180 s TTL, memory-only, consumed on first use;
   only its hash and an HMAC are sent.
 - **Per-device credentials.** 32-byte keys stored in `devices.json` (atomic
-  writes, restricted ACL) and in the app's preferences; revocable at any time.
+  writes, restricted ACL) and in the app's preferences; revocable at any time,
+  and revoking drops the open connection (control and files) immediately.
 - **No silent MITM.** A changed PC key shows both fingerprints, blocks the
   connection and only allows re-pairing through explicit user action.
 - **Brute-force protection.** Progressive delay `2^(n-1)` capped at 15 s, per-IP
@@ -614,8 +620,7 @@ same approach used by mainstream remote-access tools.
 - [ ] Custom shortcuts and macros
 - [x] Automatic reconnect in the app when the network drops
 - [ ] Adaptive video quality based on measured latency
-- [ ] Drop the session immediately when a device is revoked (today the open
-      session continues until it ends)
+- [x] Drop the session immediately when a device is revoked
 - [x] TLS 1.3 with local certificate and public-key pinning
 - [x] Challenge-response PIN + persistent rate limiting
 - [x] QR pairing with single-use token and per-device credential

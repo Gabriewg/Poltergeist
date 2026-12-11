@@ -8,14 +8,26 @@ O histórico detalhado de cada mudança fica no `git log`.
 ### Adicionado
 
 - **CI de verdade no servidor**: o job do GitHub Actions agora roda `ruff`
-  (regras conservadoras `E4,E7,E9,F,B`, configuradas em `ruff.toml`) e os 35
-  testes sem celular — `test_pair.py` (18) e `test_files.py` (17) — a cada PR e
+  (regras conservadoras `E4,E7,E9,F,B`, configuradas em `ruff.toml`) e os 37
+  testes sem celular — `test_pair.py` (20) e `test_files.py` (17) — a cada PR e
   push na `main`. O ruff fica em `server/requirements-dev.txt`, fora do runtime.
 - Correções de lint sem mudança de comportamento: imports sem uso removidos e
   `SystemExit` explícito (`from None`) nos `except` do inicializador.
 - **Dependências de runtime travadas**: `server/requirements.in` (faixas) gera
   `server/requirements.txt` pinado com `pip-tools`; CI e o `.exe` passam a usar
   sempre as mesmas versões. `pip-tools` entra em `requirements-dev.txt`.
+- **Revogação derruba a sessão na hora**: ao revogar um aparelho (ou esquecer
+  todos), o servidor fecha as conexões abertas dele — controle e arquivos — em
+  vez de esperar o app desconectar. Um teste novo em `test_pair.py` garante o
+  EOF imediato após a revogação.
+- **Aviso de atualização sem download automático**: o app Android consulta a
+  API pública do GitHub no máximo uma vez por dia e, se houver versão nova,
+  mostra um banner que apenas abre a página oficial de releases no navegador.
+  A janela do PC ganhou o link **Atualizações**. Nada é baixado nem executado
+  sozinho (evita fonte não oficial).
+- **Modal realmente topmost**: `topmost` e `grab` são limpos em qualquer caminho
+  de fechamento (botão, Esc, exceção ou fechamento da janela principal), sem
+  deixar a janela presa por cima das outras.
 
 ## [2.3.0] - 2026-12-10
 

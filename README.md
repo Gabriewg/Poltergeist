@@ -59,6 +59,10 @@ celular (sideload). O app exige **Android 10+ (API 29)**, a versão mínima com
 TLS 1.3. Em aparelhos mais antigos o Android recusa a instalação — é
 proposital, porque sem TLS não existe conexão segura.
 
+O app avisa quando há versão nova (checagem diária da API pública do GitHub),
+mas **só abre a página oficial de releases no navegador** — ele nunca baixa
+nem instala nada sozinho.
+
 O APK é assinado com a chave de release do projeto, guardada em **GitHub
 Secrets** (nunca no repositório): a versão nova instala **por cima** da
 anterior. A exceção é quem instalou a **2.0.0**, que usava uma chave que ficou
@@ -119,7 +123,8 @@ antiga. Só o link novo, `poltergeist://`, é gerado daqui em diante.
   Android (SAF) e recebe em `Download/Poltergeist`; o PC recebe em
   `Downloads\Poltergeist`.
 - **Credencial por aparelho** (`devices.json`): as conexões seguintes não pedem
-  PIN; cada aparelho pode ser revogado no PC.
+  PIN; cada aparelho pode ser revogado no PC, encerrando na hora a sessão
+  aberta (controle e arquivos).
 - **TLS 1.3** com certificado ECDSA P-256 e *pinning* da chave pública no app.
 - **PIN por desafio-resposta**: o PIN nunca trafega; o app assina um nonce com
   HMAC-SHA256 e o servidor guarda apenas a chave derivada (PBKDF2).
@@ -408,8 +413,8 @@ No console do servidor:
 | `x` | Encerra o servidor |
 
 Para revogar aparelhos, use **Esquecer aparelhos** na bandeja ou rode o servidor
-com `--forget-devices`. A revogação impede novas conexões; uma sessão que já
-está aberta continua até ser encerrada no app (ou até o servidor parar).
+com `--forget-devices`. A revogação impede novas conexões e **encerra na hora**
+a sessão aberta do aparelho (controle e transferências de arquivo).
 
 Na bandeja, o menu tem as mesmas ações. O ícone fica **vermelho** com conexão
 ativa (alerta de que alguém está controlando o PC) e **verde** sem conexão; ao
@@ -725,7 +730,8 @@ com token de uso único** por padrão:
 - **Credencial por aparelho.** Depois do pareamento, cada celular recebe um
   `device_id` e uma `device_key` de 32 bytes, guardados em `devices.json` e nas
   preferências do app. Revogue com `--forget-devices` ou no menu da bandeja; a
-  revogação bloqueia novas conexões, mas não derruba uma sessão já aberta.
+  revogação bloqueia novas conexões e derruba na hora a sessão aberta (controle
+  e arquivos).
 - **Sem MITM silencioso.** Se a chave do PC mudar, o app mostra as digitais
   antiga e nova, **bloqueia** a conexão e só permite re-parear por ação
   explícita do usuário. Não existe "continuar mesmo assim".
@@ -844,8 +850,7 @@ remoto.
 - [ ] Atalhos personalizados e macros
 - [x] Reconexão automática no app quando a rede cai
 - [ ] Qualidade de vídeo adaptativa pela latência medida
-- [ ] Derrubar a sessão na hora ao revogar um aparelho (hoje a sessão aberta
-      continua até terminar)
+- [x] Derrubar a sessão na hora ao revogar um aparelho
 - [x] TLS 1.3 com certificado local e pinning da chave pública
 - [x] PIN por desafio-resposta + rate limit persistente
 - [x] Pareamento por QR Code com token de uso único e credencial por aparelho
