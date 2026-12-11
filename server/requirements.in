@@ -26,4 +26,5 @@ av>=19.0.2
 # Captura via GPU com Desktop Duplication (DXGI). E' o que sustenta os 30 fps
 # no .exe; sem ele o servidor cai para GDI (mss) e fica bem mais lento.
 dxcam>=0.3.0
-comtypes>=1.4.17
+# 1.4.x e' a linha validada com o dxcam; 1.5+ so' depois de testar a captura.
+comtypes>=1.4.17,<1.5

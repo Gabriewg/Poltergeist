@@ -10,7 +10,7 @@ cffi==2.1.1
     # via cryptography
 colorama==0.4.6
     # via qrcode
-comtypes==1.5.0
+comtypes==1.4.17
     # via
     #   -r server/requirements.in
     #   dxcam
