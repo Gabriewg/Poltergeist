@@ -1,3 +1,4 @@
 # Dependencias so' de desenvolvimento (CI e local). Nao entram no runtime nem
 # no .exe. Instale com: python -m pip install -r server/requirements-dev.txt
 ruff==0.17.7
+pip-tools==7.7.0

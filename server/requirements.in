@@ -1,0 +1,29 @@
+# Dependencias de runtime do servidor (faixas). Fonte da verdade: edite aqui e
+# regenere o lock com:
+#   python -m piptools compile --output-file server/requirements.txt server/requirements.in
+# O CI e o build do .exe instalam o requirements.txt (pinado).
+
+mss>=10.2.0
+numpy>=2.5.5
+opencv-python-headless>=5.1.0.95
+pillow>=13.0.0
+
+# TLS: gera o certificado ECDSA P-256 e calcula a impressao digital SPKI.
+cryptography>=51.0.1
+
+# Pareamento por QR Code e aviso de conexao na bandeja do Windows.
+qrcode>=8.2
+pystray>=0.19.5
+
+# Arrastar-e-soltar arquivos na janela do PC. Opcional: sem ele o botao
+# "Enviar arquivo" continua funcionando.
+tkinterdnd2>=0.4.2
+
+# Video H.264 in-process (PyAV/FFmpeg). Sem ele o video continua em JPEG.
+# O wheel do PyPI ja traz o FFmpeg e os encoders de hardware disponiveis.
+av>=19.0.2
+
+# Captura via GPU com Desktop Duplication (DXGI). E' o que sustenta os 30 fps
+# no .exe; sem ele o servidor cai para GDI (mss) e fica bem mais lento.
+dxcam>=0.3.0
+comtypes>=1.4.17
