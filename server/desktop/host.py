@@ -290,7 +290,12 @@ class ServerHost:
 
     def revoke(self, device_id: str) -> bool:
         def remover() -> bool:
-            return self.devices.remove(device_id)
+            ok = self.devices.remove(device_id)
+            if ok and self.server is not None:
+                # Derruba na hora a sessao aberta (controle + arquivos) desse
+                # aparelho; sem isso ela continuaria ate' o app desconectar.
+                self.server.disconnect_device(device_id)
+            return ok
 
         return bool(self._in_loop(remover))
 
@@ -299,6 +304,8 @@ class ServerHost:
             quantidade = len(self.devices.all())
             self.devices.clear()
             self.tokens.clear()
+            if self.server is not None:
+                self.server.disconnect_all()
             return quantidade
 
         return int(self._in_loop(limpar))
