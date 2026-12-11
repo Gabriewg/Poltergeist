@@ -517,7 +517,7 @@ Toda mensagem nos dois sentidos:
 | `0x17` VIDEO_H264 | servidor → app | `[2 bytes cursorX][2 bytes cursorY][1 byte flags][Annex-B]` (bit0 = keyframe) |
 | `0x18` VIDEO_CONFIG | servidor → app | `[2 bytes largura][2 bytes altura][SPS/PPS Annex-B]` |
 | `0x19` FILE_READY | servidor → app | JSON `{ok, max, chunk, rate, dir, resume}` |
-| `0x20` FILE_OFFER | ambos | JSON `{id, name, size, mtime, batch, index, total}` |
+| `0x20` FILE_OFFER | ambos | JSON `{id, name, size, mtime, batch, index, total[, rel]}` |
 | `0x21` FILE_ACCEPT | ambos | JSON `{id, offset}` (`offset < 0` = recusado) |
 | `0x22` FILE_DATA | ambos | `[4 bytes id][4 bytes seq][dados]` (blocos de 64 KiB) |
 | `0x23` FILE_ACK | ambos | JSON `{id, received}` (ack cumulativo) |
@@ -575,17 +575,27 @@ TLS na mesma porta, autenticada pelo mesmo CHALLENGE/HELLO, com
 afetados por uma transferência.
 
 - **PC → celular**: na sessão ativa, use o link **Enviar arquivo** na linha do
-  aparelho (ou arraste os arquivos para a janela). O celular mostra nome,
-  tamanho e quantidade do lote e pergunta antes de aceitar. O arquivo vai para
-  `Download/Poltergeist` via MediaStore (sem permissão de armazenamento).
-- **Celular → PC**: botão **Arquivos** na barra do app → seletor do Android
-  (SAF, aceita vários arquivos) → confirmação com o resumo do lote. O PC mostra
-  de qual aparelho veio e pede confirmação. O destino é
-  `Downloads\Poltergeist`, com o botão **Abrir pasta** e notificação ao salvar.
+  aparelho (ou arraste os arquivos para a janela), ou **Enviar pasta** para
+  mandar a árvore inteira de uma vez. O celular mostra nome, tamanho e
+  quantidade do lote e pergunta antes de aceitar. Os arquivos vão para
+  `Download/Poltergeist` via MediaStore (sem permissão de armazenamento),
+  recriando as subpastas da pasta escolhida.
+- **Celular → PC**: botões **Arquivos** e **Pasta** na barra do app → seletor do
+  Android (SAF) → confirmação com o resumo do lote. O PC mostra de qual aparelho
+  veio e pede confirmação uma única vez. O destino é `Downloads\Poltergeist`,
+  com o botão **Abrir pasta** e notificação ao salvar.
+- **Pastas**: escolher uma pasta envia (ou recebe) todos os arquivos e
+  subpastas com **um único aceite**. O caminho relativo vai no campo opcional
+  `rel` do `FILE_OFFER` (ex.: `Fotos/2026/a.jpg`); o destino recria a mesma
+  árvore. Pastas vazias, arquivos vazios e links simbólicos são ignorados, e o
+  caminho relativo é validado contra `..`, caminho absoluto e profundidade
+  excessiva. Sem `rel`, o comportamento antigo (arquivo plano) continua igual.
 - **Retomada**: o receptor grava um `.part` identificado por
-  nome+tamanho+mtime. Se a conexão cair, a próxima oferta retoma do ponto
+  caminho+tamanho+mtime. Se a conexão cair, a próxima oferta retoma do ponto
   salvo (`FILE_ACCEPT {"id","offset"}`). Só depois do SHA-256 bater o arquivo é
-  renomeado/copiado para o destino final.
+  renomeado/copiado para o destino final. O `.part` é aberto só no primeiro
+  bloco, então uma pasta com milhares de arquivos não mantém milhares de
+  handles abertos.
 - **Banda**: limite padrão de **4 MB/s** com sessão de vídeo ativa, ajustável
   na janela do PC (2/4/8 MB/s ou sem limite, com aviso) e salvo em
   `files.json`. Sem ninguém controlando o PC o limite sobe para ~32 MB/s. O
@@ -594,13 +604,15 @@ afetados por uma transferência.
 - **Limites**: até **4 GB por arquivo** (o teto vai no `FILE_READY`), tamanhos e
   offsets em 64 bits, blocos de 64 KiB, janela de 2 MiB em voo e ACK a cada
   512 KiB. O receptor exige espaço livre além do tamanho do arquivo.
-- **Lotes**: até **200 arquivos por vez** (cada lado avisa e corta o excesso);
+- **Lotes**: até **5.000 arquivos por vez** (cada lado avisa e corta o excesso);
   os avisos de salvamento e de falha são agregados e saem **no fim do lote**,
-  então 100 fotos viram um resumo só. Recusa e expiração da oferta fecham a
-  barra do PC com o motivo, em vez de deixá-la presa em "aceite no celular".
-- **Sem pastas na v1**: vários arquivos por lote, mas sem navegação de pastas.
-  Os tipos `0x30`–`0x32` e o campo `allow_browse` em `devices.json` ficam
-  reservados para a v2 (opt-in por aparelho).
+  então uma pasta inteira vira um resumo só. Recusa e expiração da oferta fecham
+  a barra do PC com o motivo, em vez de deixá-la presa em "aceite no celular".
+- **Colisão de nome**: se já existir um arquivo igual no destino, o novo entra
+  como `nome (1).ext`, `nome (2).ext`... — nunca sobrescreve.
+- **Navegação de pastas remotas**: os tipos `0x30`–`0x32` e o campo
+  `allow_browse` em `devices.json` continuam reservados para a v2 (explorador
+  remoto, opt-in por aparelho). Enviar/receber pastas já funciona sem eles.
 - **Console sem janela**: não há como perguntar, então ofertas do celular são
   recusadas na hora e registradas no log.
 
@@ -651,8 +663,8 @@ cd server
 .venv\Scripts\python.exe test_pair.py
 ```
 
-Testes do canal de arquivos (protocolo, retomada, SHA-256 e nomes seguros; roda
-em loopback com sockets reais, sem celular):
+Testes do canal de arquivos (protocolo, retomada, SHA-256, nomes seguros e
+pastas/árvore; roda em loopback com sockets reais, sem celular):
 
 ```powershell
 .venv\Scripts\python.exe test_files.py

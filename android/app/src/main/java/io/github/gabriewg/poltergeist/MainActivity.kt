@@ -107,6 +107,7 @@ class MainActivity : Activity(), RemoteView.Listener {
     private lateinit var keysRow: LinearLayout
     private lateinit var kbInput: EditText
     private lateinit var filesBtn: TextView
+    private lateinit var pastaBtn: TextView
     private lateinit var filesPanel: View
     private lateinit var filesTitle: TextView
     private lateinit var filesInfo: TextView
@@ -132,6 +133,7 @@ class MainActivity : Activity(), RemoteView.Listener {
     private var filesSupported = false
     private var filesReady = false
     private var pickAfterReady = false
+    private var pickFolderAfterReady = false
     private var pendingFileFetch = false
     // Escolha do SAF feita quando o canal estava fechado: reabre e envia sozinho.
     private var pendingSend: List<FileClient.Picked>? = null
@@ -164,6 +166,7 @@ class MainActivity : Activity(), RemoteView.Listener {
     private var pendingPair: Pairing.Info? = null
     private val REQ_CAMERA = 1001
     private val REQ_FILES = 4001
+    private val REQ_FOLDER = 4003
     private val REQ_NOTIFY = 4002
     private val MAX_RETRIES = 10
 
@@ -286,6 +289,7 @@ class MainActivity : Activity(), RemoteView.Listener {
         showBtn.setOnClickListener { setBarsVisible(true) }
         monitorBtn.setOnClickListener { cycleMonitor() }
         filesBtn.setOnClickListener { pickFiles() }
+        pastaBtn.setOnClickListener { pickFolder() }
         filesOpenBtn.setOnClickListener { openDownloads() }
         filesCloseBtn.setOnClickListener { hideFilesPanel() }
 
@@ -331,6 +335,7 @@ class MainActivity : Activity(), RemoteView.Listener {
         keysRow = findViewById(R.id.keysRow)
         kbInput = findViewById(R.id.kbInput)
         filesBtn = findViewById(R.id.filesBtn)
+        pastaBtn = findViewById(R.id.pastaBtn)
         filesPanel = findViewById(R.id.filesPanel)
         filesTitle = findViewById(R.id.filesTitle)
         filesInfo = findViewById(R.id.filesInfo)
@@ -513,6 +518,10 @@ class MainActivity : Activity(), RemoteView.Listener {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         if (requestCode == REQ_FILES) {
             if (resultCode == RESULT_OK) handlePickedFiles(data)
+            return
+        }
+        if (requestCode == REQ_FOLDER) {
+            if (resultCode == RESULT_OK) handlePickedFolder(data)
             return
         }
         val result = IntentIntegrator.parseActivityResult(requestCode, resultCode, data)
@@ -881,6 +890,7 @@ class MainActivity : Activity(), RemoteView.Listener {
 
                 filesSupported = info.optBoolean("files_ok", false)
                 filesBtn.alpha = if (filesSupported) 1f else 0.45f
+                pastaBtn.alpha = if (filesSupported) 1f else 0.45f
                 if (info.optInt("files", 0) > 0) ensureFileChannel()
 
                 val codec = info.optString("codec", "jpeg")
@@ -1288,6 +1298,9 @@ class MainActivity : Activity(), RemoteView.Listener {
                 if (pickAfterReady) {
                     pickAfterReady = false
                     launchFilesPicker()
+                } else if (pickFolderAfterReady) {
+                    pickFolderAfterReady = false
+                    launchFolderPicker()
                 }
                 // Lote confirmado enquanto o canal estava fechado: envia agora.
                 val pendente = pendingSend ?: return
@@ -1380,6 +1393,7 @@ class MainActivity : Activity(), RemoteView.Listener {
                 if (fileClient !== c) return
                 filesReady = false
                 pickAfterReady = false
+                pickFolderAfterReady = false
                 fileClient = null
                 // Canal caiu no meio: mostra o que ja' chegou e nao deixa o
                 // painel preso em "Recebendo...".
@@ -1413,6 +1427,7 @@ class MainActivity : Activity(), RemoteView.Listener {
         flushSavedSummary()
         filesReady = false
         pickAfterReady = false
+        pickFolderAfterReady = false
         pendingFileFetch = false
         pendingSend = null
         pendingSendTries = 0
@@ -1432,7 +1447,11 @@ class MainActivity : Activity(), RemoteView.Listener {
         filesInfo.text = ""
     }
 
-    private fun pickFiles() {
+    private fun pickFiles() = preparePicker(folder = false)
+
+    private fun pickFolder() = preparePicker(folder = true)
+
+    private fun preparePicker(folder: Boolean) {
         if (!connected) {
             toast("Conecte ao PC primeiro")
             return
@@ -1443,13 +1462,14 @@ class MainActivity : Activity(), RemoteView.Listener {
         }
         maybeRequestNotifications()
         if (filesReady && fileClient != null) {
-            launchFilesPicker()
+            if (folder) launchFolderPicker() else launchFilesPicker()
             return
         }
-        pickAfterReady = true
+        if (folder) pickFolderAfterReady = true else pickAfterReady = true
         ensureFileChannel()
         if (fileClient == null) {
             pickAfterReady = false
+            pickFolderAfterReady = false
             toast("Canal de arquivos indisponível")
         } else {
             toast("Abrindo canal de arquivos…")
@@ -1467,6 +1487,21 @@ class MainActivity : Activity(), RemoteView.Listener {
             startActivityForResult(intent, REQ_FILES)
         } catch (_: Exception) {
             toast("Nenhum seletor de arquivos disponível")
+        }
+    }
+
+    private fun launchFolderPicker() {
+        try {
+            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+                addFlags(
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                        Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+                )
+            }
+            @Suppress("DEPRECATION")
+            startActivityForResult(intent, REQ_FOLDER)
+        } catch (_: Exception) {
+            toast("Nenhum seletor de pastas disponível")
         }
     }
 
@@ -1510,6 +1545,33 @@ class MainActivity : Activity(), RemoteView.Listener {
         }.start()
     }
 
+    private fun handlePickedFolder(data: Intent?) {
+        val tree = data?.data
+        if (tree == null) {
+            toast("Nenhuma pasta selecionada")
+            return
+        }
+        // Mantem o acesso a arvore se o canal precisar reabrir antes do envio.
+        try {
+            contentResolver.takePersistableUriPermission(
+                tree, Intent.FLAG_GRANT_READ_URI_PERMISSION
+            )
+        } catch (_: Exception) {
+        }
+        // Percorrer a arvore pelo SAF pode ser lento; resolve fora da UI.
+        Thread {
+            val picked = FileClient.describeTree(applicationContext, tree)
+            ui.post {
+                if (isFinishing || isDestroyed) return@post
+                if (picked.isEmpty()) {
+                    toast("Pasta vazia ou sem arquivos legíveis")
+                } else {
+                    showSendConfirm(picked)
+                }
+            }
+        }.start()
+    }
+
     private fun showSendConfirm(picked: List<FileClient.Picked>) {
         if (picked.size > FileClient.MAX_BATCH_FILES) {
             toast(
@@ -1519,14 +1581,26 @@ class MainActivity : Activity(), RemoteView.Listener {
             return
         }
         val total = picked.sumOf { it.size }
+        val raiz = picked.firstOrNull { it.rel.contains('/') }?.rel?.substringBefore('/')
+        val titulo = if (raiz != null) {
+            "Enviar a pasta \"$raiz\" (${picked.size} arquivos)?"
+        } else {
+            "Enviar ${picked.size} arquivo(s) para o PC?"
+        }
         val linhas = picked.take(10)
-            .joinToString("\n") { "• ${it.name} (${formatSize(it.size)})" }
+            .joinToString("\n") {
+                "• ${it.rel.ifBlank { it.name }} (${formatSize(it.size)})"
+            }
         val extra = if (picked.size > 10) "\n… e mais ${picked.size - 10}" else ""
+        val nota = if (raiz != null) {
+            "As subpastas serão mantidas no PC."
+        } else {
+            "O PC vai pedir confirmação antes de receber."
+        }
         AlertDialog.Builder(this)
-            .setTitle("Enviar ${picked.size} arquivo(s) para o PC?")
+            .setTitle(titulo)
             .setMessage(
-                "$linhas$extra\n\nTotal: ${formatSize(total)}\n\n" +
-                    "O PC vai pedir confirmação antes de receber."
+                "$linhas$extra\n\nTotal: ${formatSize(total)}\n\n$nota"
             )
             .setPositiveButton("Enviar") { _, _ -> beginSend(picked) }
             .setNegativeButton("Cancelar", null)
@@ -1588,14 +1662,25 @@ class MainActivity : Activity(), RemoteView.Listener {
             offerDialog = null
         }
         val total = offers.sumOf { it.size }
+        val raiz = offers.firstOrNull { it.rel.contains('/') }?.rel?.substringBefore('/')
+        val titulo = if (raiz != null) {
+            "O PC quer enviar a pasta \"$raiz\" (${offers.size} arquivos)"
+        } else {
+            "O PC quer enviar ${offers.size} arquivo(s)"
+        }
         val linhas = offers.take(10)
-            .joinToString("\n") { "• ${it.name} (${formatSize(it.size)})" }
+            .joinToString("\n") { "• ${it.rel.ifBlank { it.name }} (${formatSize(it.size)})" }
         val extra = if (offers.size > 10) "\n… e mais ${offers.size - 10}" else ""
+        val destino = if (raiz != null) {
+            "Salvar em Download/Poltergeist/$raiz (com as subpastas)?"
+        } else {
+            "Salvar em Download/Poltergeist?"
+        }
         val dlg = AlertDialog.Builder(this)
-            .setTitle("O PC quer enviar ${offers.size} arquivo(s)")
+            .setTitle(titulo)
             .setMessage(
                 "$linhas$extra\n\nTotal: ${formatSize(total)}\n\n" +
-                    "Salvar em Download/Poltergeist?\nA oferta expira em 2 minutos."
+                    "$destino\nA oferta expira em 2 minutos."
             )
             .setPositiveButton("Aceitar") { _, _ ->
                 offerDialog = null

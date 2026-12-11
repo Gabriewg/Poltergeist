@@ -1238,6 +1238,13 @@ class MainWindow:
         arquivos = evento.get("files") or []
         total = evento.get("total_size", 0)
         origem = str(evento.get("device") or evento.get("ip") or "celular")
+        rels = [
+            str(a.get("rel") or "")
+            for a in arquivos
+            if isinstance(a, dict)
+        ]
+        # Uma pasta vira um lote unico: so' mostra o nome da raiz.
+        raiz = next((r.split("/", 1)[0] for r in rels if "/" in r), "")
         linhas = [
             f"- {a.get('name')} ({self._fmt_bytes(a.get('size', 0))})"
             for a in arquivos[:8]
@@ -1245,12 +1252,21 @@ class MainWindow:
         ]
         if len(arquivos) > 8:
             linhas.append(f"... e mais {len(arquivos) - 8}")
-        texto = (
-            f"{origem} quer enviar {len(arquivos)} arquivo(s) "
-            f"({self._fmt_bytes(total)}):\n\n"
-            + "\n".join(linhas)
-            + "\n\nSalvar em Downloads\\Poltergeist?"
-        )
+        if raiz:
+            resumo = (
+                f"{origem} quer enviar a pasta \"{raiz}\": "
+                f"{len(arquivos)} arquivo(s) ({self._fmt_bytes(total)}):"
+            )
+            destino = f"\n\nSalvar em Downloads\\Poltergeist\\{raiz}?"
+            titulo = f"Receber pasta \"{raiz}\""
+        else:
+            resumo = (
+                f"{origem} quer enviar {len(arquivos)} arquivo(s) "
+                f"({self._fmt_bytes(total)}):"
+            )
+            destino = "\n\nSalvar em Downloads\\Poltergeist?"
+            titulo = "Receber arquivos"
+        texto = resumo + "\n\n" + "\n".join(linhas) + destino
         self.show_window()
         # Nada de janela principal acima do modal: a oferta precisa aparecer.
         try:
@@ -1258,13 +1274,17 @@ class MainWindow:
         except tk.TclError:
             pass
         if self._tray is not None:
-            self._tray.notify(
-                "Pedido de arquivos", f"{origem} quer enviar {len(arquivos)} arquivo(s)."
+            aviso = (
+                f"{origem} quer enviar a pasta {raiz} "
+                f"({len(arquivos)} arquivo(s))."
+                if raiz
+                else f"{origem} quer enviar {len(arquivos)} arquivo(s)."
             )
+            self._tray.notify("Pedido de arquivos", aviso)
         self._dismiss_offer_modal()
         modal = ConfirmModal(
             self.root,
-            "Receber arquivos",
+            titulo,
             texto,
             confirm_label="Aceitar",
             on_confirm=lambda: self._answer_offer(req, True),
