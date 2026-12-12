@@ -213,7 +213,10 @@ class MainActivity : Activity(), RemoteView.Listener {
     private val h264Sink = object : RemoteClient.VideoSink {
         override fun onVideoConfig(width: Int, height: Int, csd: ByteArray) {
             ui.post {
-                if (videoMode && (width != videoWidth || height != videoHeight)) {
+                // Sempre volta ao video externo: o servidor usa JPEG cru no UAC
+                // e retoma o H.264 depois; o `setExternalVideo` idempotente
+                // desfaz o ultimo bitmap de UAC que ficaria por cima.
+                if (videoMode && width > 0 && height > 0) {
                     videoWidth = width
                     videoHeight = height
                     remoteView.setExternalVideo(width, height)

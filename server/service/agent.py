@@ -1,0 +1,294 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Agente da sessao ativa: captura o UAC e injeta entrada privilegiada.
+
+O agente roda na sessao do console com token `SYSTEM`, criado pelo servico. Ele
+fala **somente** com o broker por um named pipe restrito a `SYSTEM` e nao abre
+nenhuma porta de rede.
+
+A maquina de estados (`AgentSession`) e' pura e testavel com um backend falso;
+o backend real (`desktop.AgentDesktop`) fica em `desktop.py`.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import sys
+import threading
+from pathlib import Path
+from typing import Protocol
+
+import wininput
+
+from . import acl, config as service_config, desktop, framing, identity, protocol
+from .pipe import PipeClosed, PipeError, PipeServer, PipeTimeout
+
+PIPE_NAME = "poltergeist-agent-v1"
+HANDSHAKE_TIMEOUT_MS = 5000
+# O broker pode ficar em silencio enquanto uma janela elevada esta' aberta
+# (o video continua local). So' encerra depois de um bom tempo parado.
+IDLE_TIMEOUT_MS = 120000
+# Criado mas sem cliente (broker desistiu): encerra para nao ficar vivo a toa.
+AGENT_START_TIMEOUT_MS = 30000
+SYSTEM_SID = "S-1-5-18"
+SERVICE_CLIENT = "PoltergeistService.exe"
+
+
+class AgentBackend(Protocol):
+    def state(self) -> dict[str, object]: ...
+
+    def capture(self, max_width: int) -> tuple[bytes, int, int]: ...
+
+    def inject(self, evento: dict) -> None: ...
+
+
+class AgentSession:
+    """Maquina de estados de uma conexao do broker (sem I/O)."""
+
+    def __init__(
+        self,
+        session: int,
+        backend: AgentBackend,
+        cfg: service_config.ServiceConfig | None = None,
+        *,
+        cfg_provider=None,
+    ) -> None:
+        self.session = session
+        self.backend = backend
+        self.cfg = cfg or service_config.ServiceConfig()
+        self._cfg_provider = cfg_provider
+        self.hello = False
+        self.closed = False
+        self.pid = 0
+        self.last_state: dict[str, object] | None = None
+        self.seq = 0
+
+    def _current_cfg(self) -> service_config.ServiceConfig:
+        if self._cfg_provider is not None:
+            return self._cfg_provider()
+        return self.cfg
+
+    def _state(self) -> dict[str, object]:
+        try:
+            estado = self.backend.state()
+        except desktop.DesktopError as exc:
+            raise protocol.ProtocolError(exc.code, exc.message) from exc
+        self.last_state = estado
+        return estado
+
+    def handle(self, mtype: int, payload: bytes) -> tuple[int, bytes] | None:
+        if self.closed:
+            return framing.ERROR, protocol.error("closed", "sessao encerrada")
+        if not self.hello:
+            if mtype != framing.HELLO:
+                self.closed = True
+                return framing.ERROR, protocol.error("hello_required", "HELLO primeiro")
+            try:
+                dados = protocol.parse_hello(payload, expected_session=self.session)
+            except protocol.ProtocolError as exc:
+                self.closed = True
+                return framing.ERROR, protocol.error(exc.code, exc.message)
+            self.hello = True
+            self.pid = dados["pid"]
+            return framing.HELLO_OK, protocol.hello_ok(
+                self.session, "Default", self._current_cfg().capabilities()
+            )
+        if mtype == framing.PING:
+            try:
+                ts = protocol.parse_ping(payload)["ts"]
+            except protocol.ProtocolError as exc:
+                return framing.ERROR, protocol.error(exc.code, exc.message)
+            return framing.PONG, protocol.pong(ts)
+        if mtype == framing.STOP:
+            self.closed = True
+            return None
+        if mtype == framing.DESKTOP:
+            try:
+                estado = self._state()
+            except protocol.ProtocolError as exc:
+                return framing.ERROR, protocol.error(exc.code, exc.message)
+            return framing.DESKTOP_INFO, protocol.desktop_info(
+                str(estado.get("name", "")),
+                secure=bool(estado.get("secure")),
+                uac=bool(estado.get("uac")),
+                elevated=bool(estado.get("elevated")),
+            )
+        if mtype == framing.CAPTURE:
+            return self._capture(payload)
+        if mtype == framing.INPUT:
+            return self._input(payload)
+        return framing.ERROR, protocol.error("bad_type", "tipo nao permitido no agente")
+
+    def _capture(self, payload: bytes) -> tuple[int, bytes]:
+        try:
+            pedido = protocol.parse_capture(payload)
+        except protocol.ProtocolError as exc:
+            return framing.ERROR, protocol.error(exc.code, exc.message)
+        if not self._current_cfg().enabled:
+            return framing.ERROR, protocol.error("disabled", "modo privilegiado desligado")
+        try:
+            estado = self._state()
+        except protocol.ProtocolError as exc:
+            return framing.ERROR, protocol.error(exc.code, exc.message)
+        if not estado.get("uac"):
+            return framing.ERROR, protocol.error("not_uac", "captura so' no UAC")
+        try:
+            bruto, largura, altura = self.backend.capture(pedido["max_w"])
+        except desktop.DesktopError as exc:
+            return framing.ERROR, protocol.error(exc.code, exc.message)
+        self.seq = (self.seq + 1) & 0xFFFFFFFF
+        try:
+            header = protocol.frame_header(self.seq, largura, altura)
+        except protocol.ProtocolError as exc:
+            return framing.ERROR, protocol.error(exc.code, exc.message)
+        if len(header) + len(bruto) > framing.MAX_FRAME:
+            return framing.ERROR, protocol.error("frame_large", "quadro grande demais")
+        return framing.FRAME, header + bruto
+
+    def _input(self, payload: bytes) -> tuple[int, bytes]:
+        try:
+            evento = protocol.parse_input(payload)
+        except protocol.ProtocolError as exc:
+            return framing.ERROR, protocol.error(exc.code, exc.message)
+        cfg = self._current_cfg()
+        if not cfg.enabled:
+            return framing.ERROR, protocol.error("disabled", "modo privilegiado desligado")
+        try:
+            estado = self._state()
+        except protocol.ProtocolError as exc:
+            return framing.ERROR, protocol.error(exc.code, exc.message)
+        permitido = bool(estado.get("elevated") and cfg.elevated)
+        if not permitido:
+            return framing.ERROR, protocol.error(
+                "denied", "entrada nao permitida neste desktop/interruptor"
+            )
+        try:
+            self.backend.inject(evento)
+        except desktop.DesktopError as exc:
+            return framing.ERROR, protocol.error(exc.code, exc.message)
+        return framing.INPUT_ACK, protocol.input_ack(True)
+
+
+def serve(stop: threading.Event, log: logging.Logger | None = None) -> int:
+    """Cria o pipe do agente e atende o broker uma conexao por vez."""
+    log = log or _agent_logger()
+    session = identity.process_session(os.getpid())
+    ativa = acl.active_console_session()
+    if ativa is None or session != ativa:
+        log.warning("agente fora da sessao ativa (agente=%s ativa=%s); saindo", session, ativa)
+        return 2
+    wininput.init_dpi()
+    sddl = acl.build_system_sddl()
+    try:
+        servidor = PipeServer(
+            PIPE_NAME,
+            sddl=sddl,
+            stop=stop,
+            buffer=framing.MAX_FRAME,
+            require_user=False,
+        )
+    except OSError as exc:
+        log.info("pipe do agente nao criado (provavel segunda instancia): %s", exc)
+        return 0
+    log.info("agente escutando em %s (sessao=%s pid=%s)", servidor.path, session, os.getpid())
+    backend = desktop.AgentDesktop()
+    # O agente e' o proprio binario do servico: o broker aceito precisa morar
+    # na mesma pasta. Fora do .exe, respeita o override usado em testes.
+    if getattr(sys, "frozen", False):
+        install = str(Path(sys.executable).resolve().parent)
+    else:
+        install = os.environ.get("POLTERGEIST_INSTALL_DIR") or r"C:\Program Files\Poltergeist"
+    try:
+        while not stop.is_set():
+            try:
+                conn = servidor.accept(timeout_ms=AGENT_START_TIMEOUT_MS)
+            except PipeClosed:
+                break
+            except OSError as exc:
+                log.error("agente: aceitar conexao falhou: %s", exc)
+                if stop.wait(1.0):
+                    break
+                continue
+            if conn is None:
+                # Ninguem pediu o agente a tempo: nao fica vivo sem cliente.
+                log.info("agente: sem cliente em %s s; encerrando", AGENT_START_TIMEOUT_MS // 1000)
+                break
+            servido = True
+            try:
+                servido = _serve_client(conn, session, backend, install, log, stop)
+            except (PipeClosed, PipeTimeout, PipeError, framing.FrameError) as exc:
+                log.info("agente: conexao encerrada: %s", exc)
+            except Exception:
+                log.exception("agente: erro inesperado no cliente")
+            finally:
+                conn.close()
+            if servido:
+                # I4: atendeu o broker; sem cliente o processo nao fica vivo.
+                # O supervisor cria outro na proxima vez que for necessario.
+                break
+    finally:
+        servidor.close()
+        backend.close()
+        log.info("agente encerrado")
+    return 0
+
+
+def _serve_client(conn, session, backend, install, log, stop) -> bool:
+    """Atende um broker. Devolve False se recusou a identidade do cliente."""
+    try:
+        quem = conn.client_identity()
+    except OSError as exc:
+        log.warning("agente: identidade do broker indisponivel (%s)", exc)
+        return False
+    try:
+        identity.validate_identity(
+            quem,
+            expected_sid=SYSTEM_SID,
+            expected_session=None,
+            allowed_dir=install,
+            allowed_name=SERVICE_CLIENT,
+            expected_sha256=None,
+        )
+    except identity.IdentityError as exc:
+        log.warning("agente: broker recusado (%s): pid=%s sid=%s imagem=%s", exc.code, quem.pid, quem.sid, quem.image)
+        return False
+    sessao = AgentSession(
+        session, backend, cfg=service_config.load(), cfg_provider=service_config.load
+    )
+    mtype, payload = conn.recv_message(timeout_ms=HANDSHAKE_TIMEOUT_MS)
+    resposta = sessao.handle(mtype, payload)
+    if resposta is not None:
+        conn.send_message(*resposta)
+    while not sessao.closed and not stop.is_set():
+        try:
+            mtype, payload = conn.recv_message(timeout_ms=IDLE_TIMEOUT_MS)
+        except PipeTimeout:
+            log.info("agente: broker ocioso; encerrando")
+            return True
+        resposta = sessao.handle(mtype, payload)
+        if resposta is None:
+            return True
+        try:
+            conn.send_message(*resposta)
+        except PipeError:
+            raise
+        if resposta[0] == framing.ERROR:
+            log.info("agente recusou tipo=%s: %s", mtype, protocol.parse_error(resposta[1])["code"])
+    return True
+
+
+def _agent_logger() -> logging.Logger:
+    logger = logging.getLogger("poltergeist.agent")
+    if logger.handlers:
+        return logger
+    logger.setLevel(logging.INFO)
+    destino = service_config.default_log_path()
+    try:
+        destino.parent.mkdir(parents=True, exist_ok=True)
+        handler: logging.Handler = logging.FileHandler(destino, encoding="utf-8")
+    except OSError:
+        handler = logging.StreamHandler()
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s agente %(message)s"))
+    logger.addHandler(handler)
+    logger.propagate = False
+    return logger

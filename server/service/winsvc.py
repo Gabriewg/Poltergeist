@@ -18,7 +18,7 @@ import time
 from ctypes import wintypes
 from pathlib import Path
 
-from . import acl, broker, config as service_config, identity
+from . import acl, agentmgr, broker, config as service_config, identity
 
 SERVICE_NAME = "Poltergeist"
 SERVICE_DISPLAY = "Poltergeist (tela segura)"
@@ -386,6 +386,8 @@ class ServiceRuntime:
         self.status.dwServiceType = SERVICE_WIN32_OWN_PROCESS
         self._handle = None
         self._thread: threading.Thread | None = None
+        self._supervisor = agentmgr.AgentSupervisor(logger)
+        self._supervisor_thread: threading.Thread | None = None
 
     def _set(self, estado: int, aceitos: int = 0, espera: int = 0) -> None:
         self.status.dwCurrentState = estado
@@ -416,13 +418,19 @@ class ServiceRuntime:
                 SERVICE_RUNNING,
                 SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN | SERVICE_ACCEPT_PRESHUTDOWN,
             )
-            b = broker.Broker(self.cfg, policy, log=self.logger)
+            b = broker.Broker(self.cfg, policy, log=self.logger, dynamic=True)
             self._thread = threading.Thread(target=b.serve, args=(self.stop,), name="broker")
             self._thread.start()
+            self._supervisor_thread = threading.Thread(
+                target=self._supervisor.serve, args=(self.stop,), name="agent-supervisor"
+            )
+            self._supervisor_thread.start()
             while not self.stop.wait(1.0):
                 pass
             self._set(SERVICE_STOP_PENDING, espera=5000)
             self._thread.join(timeout=10)
+            self._supervisor_thread.join(timeout=10)
+            self._supervisor.close()
         finally:
             self._set(SERVICE_STOPPED)
 

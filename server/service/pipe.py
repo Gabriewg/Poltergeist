@@ -290,12 +290,14 @@ class PipeServer:
         sddl: str,
         stop: threading.Event | None = None,
         buffer: int = DEFAULT_BUFFER,
+        require_user: bool = True,
     ) -> None:
         if not pipe_name or "\\" in pipe_name or "/" in pipe_name:
             raise ValueError("nome do pipe invalido")
         self.pipe_name = pipe_name
         self.path = PIPE_PREFIX + pipe_name
-        self.sddl = acl.validate_sddl(sddl)
+        self.sddl = acl.validate_sddl(sddl, require_user=require_user)
+        self.require_user = require_user
         self.stop = stop or threading.Event()
         self.buffer = buffer
         self.handle = None
@@ -306,7 +308,7 @@ class PipeServer:
         self._create()
 
     def _create(self) -> None:
-        sa, sd = acl.make_security_attributes(self.sddl)
+        sa, sd = acl.make_security_attributes(self.sddl, require_user=self.require_user)
         flags = PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED
         if self._first:
             flags |= FILE_FLAG_FIRST_PIPE_INSTANCE

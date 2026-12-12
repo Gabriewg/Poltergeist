@@ -714,9 +714,10 @@ restaurado no fim e o teste é pulado fora do Windows):
 .venv\Scripts\python.exe test_clip.py
 ```
 
-Testes do serviço (Fase 1: enquadramento, protocolo, SDDL, identidade,
-configuração, máquina de estados e um round-trip real no named pipe; não
-instalam nada e não precisam de admin):
+Testes do serviço (Fases 1 e 2: enquadramento, protocolo, SDDL, identidade,
+configuração, máquina de estados, gate do `consent.exe` com backend falso,
+interruptor em tempo real, conversão do quadro e um round-trip real no named
+pipe; não instalam nada e não precisam de admin):
 
 ```powershell
 .venv\Scripts\python.exe test_service.py
@@ -729,9 +730,9 @@ Lint (as mesmas regras que rodam no CI):
 .venv\Scripts\python.exe -m ruff check .
 ```
 
-O CI (`.github/workflows/ci.yml`) roda o lint e os três conjuntos de testes
-(**47** no total: 20 do pareamento, 22 do canal de arquivos e 5 da área de
-transferência) em cada PR e push na `main`.
+O CI (`.github/workflows/ci.yml`) roda o lint e os quatro conjuntos de testes:
+os **47** sem celular (20 do pareamento, 22 do canal de arquivos e 5 da área de
+transferência) e os testes do serviço (Fases 1–2), em cada PR e push na `main`.
 
 Validação em aparelho real (Moto G86 5G, Android 16) por USB com `adb reverse`:
 envio e recebimento de pastas com subpastas nos dois sentidos, SHA-256 dos
@@ -913,6 +914,12 @@ desktop do UAC é um agente na sessão ativa. O clique no UAC fica atrás de um
 interruptor separado, desligado por padrão e só habilitável no PC — com aviso de
 que o celular passa a poder elevar programas.
 
+**Fase 2 implementada (opt-in, desligada por padrão):** com o modo privilegiado
+ligado, o UAC aparece no app para leitura e `cmd`/janelas elevadas ficam
+controláveis com o interruptor de janelas elevadas ligado. O agente é criado sob
+demanda e não fica vivo sem cliente; o clique em “Sim” no UAC continua
+**desligado** até a Fase 3.
+
 **Tela de login e de bloqueio ficam de fora**, por decisão de escopo: o PC é
 assumido ligado e com a sessão aberta. O agente só se conecta ao desktop seguro
 quando o primeiro plano é o `consent.exe` do UAC; `Win+L` continua mostrando o
@@ -951,7 +958,7 @@ aviso atual e **nunca** transmite a tela de bloqueio.
 - [x] Serviço do Windows — Fase 1: esqueleto (instalar/desinstalar, pipe com ACL,
       flag off)
 - [ ] Serviço do Windows — Fase 2: UAC somente leitura e entrada em janelas
-      elevadas
+      elevadas (código pronto; falta o checklist em VM com admin)
 - [ ] Serviço do Windows — Fase 3: clique no UAC opt-in e hardening
 
 ### TLS, PIN e pareamento (implementado)
