@@ -3,7 +3,7 @@
 Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 O histórico detalhado de cada mudança fica no `git log`.
 
-## [Não lançado]
+## [2.3.2] - 2026-12-12
 
 ### Adicionado
 
