@@ -1,0 +1,361 @@
+# Serviço do Windows (`SYSTEM`): projeto e decisões
+
+**Status:** proposta (Fase 0). Nenhum código privilegiado faz parte desta
+mudança.
+
+**Decisões já tomadas pelo mantenedor:**
+
+- **D1 — escopo:** controlar o **UAC** (visualizar e **clicar em Sim**) e
+  **janelas elevadas**. **Tela de login e de bloqueio ficam de fora.**
+- **D2 — arquitetura:** serviço `SYSTEM` mínimo (broker) + agente na sessão +
+  servidor de rede **sem privilégio**.
+- **D3 — ordem:** projeto e modelo de ameaça primeiro; código depois, atrás de
+  feature flag e com revisão de segurança antes de qualquer release.
+- **D4 — sem pré-login:** não haverá servidor de rede antes do logon nem
+  controle da tela de login. O PC é assumido ligado e com sessão aberta.
+
+> **Aviso.** Quando ativo, este recurso permite que o aparelho pareado **aprove
+> UAC** e digite em janelas elevadas. Isso é equivalente a dar ao celular o
+> poder de elevar programas no PC. Leia a
+> [matriz de ameaças](servico-windows-ameacas.md) antes de habilitar.
+
+## 1. Contexto
+
+Hoje o `Poltergeist.exe` roda como um programa comum na sessão do usuário, sem
+elevação. Por isso o Windows bloqueia:
+
+- a captura do **UAC** (ele roda na tela segura `Winlogon`);
+- a injeção de entrada em **janelas elevadas** (UIPI).
+
+Não há caso de uso para controlar a tela de login: o PC fica ligado e a sessão
+já está aberta. O projeto, portanto, **não** cobre login nem bloqueio.
+
+## 2. Objetivos
+
+1. **Ver e clicar no UAC** (consentimento de administrador).
+2. **Digitar e clicar em janelas elevadas** (executadas como administrador).
+3. **Opt-in:** nada é instalado nem ligado sem ação explícita no PC; padrão
+   desligado.
+4. **Compatibilidade:** app e servidor antigos continuam funcionando; o recurso
+   é anunciado por capacidade.
+5. **Menor privilégio:** a rede nunca roda em processo privilegiado e o
+   processo privilegiado nunca abre porta de rede.
+6. **Nunca mostrar a tela de bloqueio/login:** o agente só se conecta ao
+   desktop seguro quando o primeiro plano é o **UAC** (`consent.exe`).
+
+## 3. Não-objetivos (v1)
+
+- **Tela de login, tela de bloqueio e pré-login** (decisão D4).
+- Enviar **Ctrl+Alt+Del** (SAS). Exige `SendSAS` e política
+  (`SoftwareSASGeneration`), fica para o futuro.
+- **RDP simultâneo** e vários usuários interativos ao mesmo tempo.
+- Áudio, arquivos, clipboard e pareamento **dentro** do processo privilegiado.
+- Burlar DRM/proteção de conteúdo.
+- Telemetria ou nuvem.
+
+## 4. Modelo de confiança em uma frase
+
+> A rede e o aparelho Android continuam tratados como **não confiáveis**; o
+> serviço só aceita comandos de um cliente local autenticado pelo SID
+> interativo e pela imagem do executável. O que muda é o **impacto** de um
+> aparelho comprometido: ele passa a poder aprovar UAC e elevar programas.
+
+## 5. Arquitetura
+
+### 5.1 Componentes
+
+| Componente | Sessão / token | Responsabilidade |
+|---|---|---|
+| `Poltergeist.exe` (atual) | sessão do usuário, token do usuário | TLS, vídeo, arquivos, clipboard, pareamento, UI. **Sem privilégio.** |
+| `PoltergeistService.exe` | sessão 0, `LocalSystem` | SCM, ciclo de vida, servidor do named pipe, watchdog e auditoria. **Sem rede.** |
+| `PoltergeistAgent.exe` | sessão ativa do console, token `SYSTEM` | `OpenInputDesktop`, `SetThreadDesktop`, captura GDI e `SendInput` no UAC e em janelas elevadas. **Sem rede.** |
+| `PoltergeistSvcCtl.exe` | elevação sob demanda | Instalar/remover/iniciar/parar o serviço (chamado pela UI com UAC). |
+
+O agente é criado pelo serviço com `CreateProcessAsUser` a partir de uma cópia
+do token `SYSTEM`, com `TokenSessionId = WTSGetActiveConsoleSessionId()` e
+`lpDesktop = "winsta0\\default"`. Um processo da sessão 0 **não** enxerga os
+desktops da sessão 1; por isso o trabalho privilegiado acontece no agente.
+
+```
+                    rede (LAN/Tailscale, não confiável)
+                              │ TLS 1.3 + PIN/aparelho
+                              ▼
+                   ┌─────────────────────┐
+                   │  Poltergeist.exe    │  sessão do usuário, sem privilégio
+                   │  vídeo/arquivos/... │
+                   └──────────┬──────────┘
+                              │ named pipe local (ACL por SID)
+                              ▼
+                   ┌─────────────────────┐
+                   │ PoltergeistService  │  sessão 0, SYSTEM, sem rede
+                   │  broker + watchdog  │
+                   └──────────┬──────────┘
+                              │ CreateProcessAsUser (token SYSTEM, sessão ativa)
+                              ▼
+                   ┌─────────────────────┐
+                   │ PoltergeistAgent    │  sessão ativa, SYSTEM, sem rede
+                   │ OpenInputDesktop /  │
+                   │ SendInput / GDI     │
+                   └─────────────────────┘
+```
+
+**Invariantes de segurança:**
+
+- **I1.** Nenhum processo com privilégio abre soquete TCP/UDP.
+- **I2.** Nenhum processo que aceita conexão de rede executa código
+  privilegiado.
+- **I3.** O pipe só aceita clientes da sessão interativa e da imagem esperada.
+- **I4.** O agente só existe enquanto o recurso está ligado e há um cliente
+  autenticado; parar o serviço derruba o caminho privilegiado na hora.
+- **I5.** O serviço não lê `pin.txt`, `key.pem` nem `devices.json`.
+- **I6.** O agente **nunca** transmite a tela de bloqueio/login: só se conecta
+  ao desktop seguro quando o primeiro plano é o UAC.
+
+### 5.2 Sessões e ciclo de vida
+
+- O serviço inicia no boot (`auto`, atrasado) quando instalado, mas **não**
+  cria o agente até o modo privilegiado ser habilitado no PC.
+- O agente é (re)criado na sessão ativa do console. Em troca de usuário ou
+  logoff, o serviço recebe `WM_WTSSESSION_CHANGE`
+  (`WTSRegisterSessionNotification`) e:
+  1. fecha os handles de desktop do agente antigo;
+  2. encerra o agente;
+  3. recria na nova sessão ativa, se o modo continuar habilitado.
+- Sem sessão ativa, o serviço fica ocioso e registra o motivo.
+- O agente só atende **um** cliente por vez e encerra a sessão de captura
+  quando o cliente desconecta.
+
+### 5.3 Modo único: UAC e janelas elevadas
+
+Não há modo pré-login. O fluxo é sempre com a sessão aberta:
+
+1. O servidor detecta que o desktop de entrada virou `Winlogon`
+   (`OpenInputDesktop`) ou que a janela em primeiro plano está elevada
+   (`foreground_is_elevated`).
+2. Com o recurso ligado, o servidor abre o pipe e pergunta
+   `DESKTOP_INFO`.
+3. O agente responde `{desktop:"Winlogon", uac:true|false}`. Para decidir,
+   anexa-se ao desktop de entrada e verifica se o processo da janela em
+   primeiro plano é o **`consent.exe`**. Se for `LogonUI.exe` (bloqueio/login)
+   ou qualquer outra coisa, responde `uac:false` e **fecha os handles**.
+4. `uac:true` ⇒ captura e entrada permitidas (entrada só com o interruptor de
+   UAC ligado).
+5. `uac:false` ⇒ o servidor mantém o comportamento atual: aviso informativo,
+   sem captura e sem entrada na tela segura.
+6. Ao voltar para `Default`, o servidor manda `STOP`; o agente fecha a sessão.
+
+## 6. Transporte interno
+
+- **Named pipe:** `\\.\pipe\poltergeist-broker-v1`, modo mensagem.
+- `PIPE_REJECT_REMOTE_CLIENTS`: impede acesso por SMB de outra máquina.
+- `FILE_FLAG_FIRST_PIPE_INSTANCE`: impede *pipe squatting*.
+- **ACL (SDDL):** dono `SYSTEM`; `GA` para `SY`, `BA` e o SID do usuário
+  interativo. Nada de `Everyone`/`Authenticated Users`.
+- **Identidade do cliente:** `GetNamedPipeClientProcessId` +
+  `OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)` +
+  `QueryFullProcessImageNameW` + `ProcessIdToSessionId`; o SID do token precisa
+  estar na ACL e a imagem precisa ser o `Poltergeist.exe` instalado (hash
+  conferido contra o manifesto do serviço).
+- **Identidade do servidor (lado do cliente):** o servidor confere
+  `GetNamedPipeServerProcessId`, o caminho em `%ProgramFiles%\Poltergeist` e o
+  hash do binário, para não falar com um broker falso.
+- **Limites:** mensagem de controle até **64 KiB**; quadro até **8 MiB**;
+  timeout de handshake de **5 s**; fila de captura de 1 quadro (descarta o
+  antigo em vez de acumular).
+
+## 7. Protocolo interno v1
+
+Enquadramento igual ao do protocolo externo:
+`[4 bytes tamanho BE][1 byte tipo][payload]`.
+
+| Tipo | Direção | Payload |
+|---|---|---|
+| `0x01` HELLO | servidor → broker | JSON `{v:1, pid, session, nonce, caps}` |
+| `0x02` HELLO_OK | broker → servidor | JSON `{v:1, session, desktop, caps}` |
+| `0x10` CAPTURE | servidor → broker | JSON `{monitor, max_w, quality, fps}` |
+| `0x11` FRAME | broker → servidor | `[4 bytes seq][2 bytes w][2 bytes h][8 bytes ts][JPEG]` |
+| `0x12` INPUT | servidor → broker | JSON com a mesma lista de eventos do `0x11 INPUT` externo |
+| `0x13` DESKTOP | servidor → broker | JSON `{}` (consulta o desktop ativo) |
+| `0x14` DESKTOP_INFO | broker → servidor | JSON `{name, secure, uac, elevated}` |
+| `0x20` PING / `0x21` PONG | ambos | JSON `{ts}` |
+| `0x30` STOP | servidor → broker | JSON `{}` (encerra a captura, mantém o agente) |
+| `0x7F` ERROR | broker → servidor | JSON `{code, msg}` |
+
+Regras:
+
+- O broker **não aceita** caminho de arquivo, comando, shell, clipboard nem
+  URL. Só captura, entrada e consulta de desktop.
+- Entrada é validada com o mesmo parser do canal de controle (coordenadas
+  0..1, botões conhecidos, teclas da tabela, texto com limite).
+- `HELLO` sem `v:1` ou com `session` diferente da sessão do agente → `ERROR` e
+  fechamento.
+- `CAPTURE` e `INPUT` são recusados se `DESKTOP_INFO` não indicar `uac:true`
+  (para tela segura) ou `elevated:true` (para UIPI).
+- O servidor só abre o pipe quando precisa; fora disso, o caminho normal
+  (DXGI/mss + `SendInput` do usuário) continua igual.
+
+## 8. Segurança
+
+### 8.1 Controles obrigatórios
+
+- **Opt-in no PC, não no celular.** Instalar e habilitar exige ação física no
+  PC (UI com UAC). O app **não** liga o modo sozinho.
+- **Dois interruptores separados:**
+  - **“Controlar janelas elevadas”** — entrada em programas de administrador;
+  - **“Permitir aprovar UAC”** — desligado por padrão, com aviso vermelho
+    (“quem controlar o celular poderá elevar programas no PC”).
+- **Gate do `consent.exe`:** sem `consent.exe` em primeiro plano, o agente não
+  captura nem injeta na tela segura. Bloqueio/login nunca é transmitido.
+- **Kill switch:** botão **Desativar agora** na bandeja encerra o agente e o
+  pipe; o app mostra que o modo caiu.
+- **Expiração:** o modo privilegiado volta a desligar quando o serviço para, o
+  usuário sai e, opcionalmente, após N minutos ocioso (a definir).
+- **Auditoria:** `%ProgramData%\Poltergeist\service.log` (ACL só
+  `SYSTEM`/Administradores) registra: instalação, início/parada, sessão, PID,
+  desktop ativo, `uac:true/false`, cada conexão do pipe e cada bloco de entrada
+  em tela segura.
+- **Sem segredos no serviço:** o broker não lê PIN, chave TLS nem credenciais.
+- **Binários protegidos:** `%ProgramFiles%\Poltergeist` com escrita só para
+  Administradores/SYSTEM; instalação confere assinatura/hash e grava o
+  manifesto; atualização exige elevação.
+- **Anti-squatting:** `FILE_FLAG_FIRST_PIPE_INSTANCE` + verificação mútua de
+  identidade (cliente e servidor).
+- **Sem rede:** teste automatizado compara `netstat`/`Get-NetTCPConnection`
+  antes e depois de instalar/ligar o serviço.
+
+### 8.2 Risco específico do UAC (decisão D1)
+
+Permitir clicar em “Sim” no UAC **anula a barreira que o UAC existe para
+impor**: o aparelho pareado passa a conseguir elevar qualquer programa.
+Controles:
+
+1. O interruptor **“Permitir aprovar UAC”** é separado e default **off**.
+2. Só pode ser ligado no PC (não pelo app).
+3. O app mostra um banner permanente enquanto o modo está ativo.
+4. Cada aprovação de UAC fica no log com sessão, desktop e horário.
+5. Desligar o interruptor volta ao modo somente-leitura imediatamente.
+
+Risco residual: **celular comprometido → elevação no PC**. Isso é aceito
+explicitamente por D1 e documentado em `SECURITY.md`.
+
+### 8.3 O que o servidor nunca faz
+
+- Não envia o PIN nem a chave do aparelho ao broker.
+- Não aceita do broker comandos de arquivo/clipboard.
+- Não mantém o agente vivo sem cliente.
+- Não injeta entrada sem o modo ligado (o broker recusa).
+- Não captura tela de bloqueio/login (gate do `consent.exe`).
+
+## 9. Empacotamento e instalação
+
+- **Binários novos:** `PoltergeistService.exe` (host do SCM) e
+  `PoltergeistAgent.exe` (ou um único exe com `--service` / `--agent`).
+  Decisão de linguagem na Fase 1: `pywin32` mantém uma base Python; um host
+  C#/.NET reduz dependências do serviço. O protocolo do pipe é o mesmo.
+- **Instalação:** botão **Instalar serviço de tela segura** na janela do PC →
+  UAC → copia os binários para `%ProgramFiles%\Poltergeist`, cria o serviço
+  (`auto`, atrasado) e grava o manifesto com hash e versão.
+- **Desinstalação:** para o serviço, remove o registro e os binários; **não**
+  apaga dados do usuário.
+- **Atualização:** parar → substituir binários → iniciar; versão do serviço e
+  do servidor precisam combinar (handshake). Versão incompatível desliga o
+  recurso com mensagem clara, sem quebrar o resto.
+- **Release:** o `.exe` do serviço entra no mesmo workflow, com SHA-256; se
+  houver certificado de assinatura, assinar os binários.
+
+## 10. Compatibilidade do protocolo externo
+
+Sem quebrar app/servidor antigos:
+
+- `HELLO` (app → servidor) ganha campos opcionais:
+  `{"secure": true, "secure_uac": true}`.
+- `SCREEN` (servidor → app) ganha `{"secure_ok": true, "secure_uac_ok": true}`.
+- O aviso `0x12 INFO {"warn":"secure_desktop"}` passa a incluir
+  `{"control":"none"|"view"|"input","uac":true|false}`.
+  O aviso `admin_window` ganha `{"control":"none"|"input"}`.
+- App antigo ignora os campos novos e mantém o comportamento atual (banner
+  informativo).
+- Servidor antigo não manda `secure_ok`; o app novo desabilita a seção do
+  serviço com dica de atualizar.
+
+## 11. Fases e critérios de aceite
+
+### Fase 0 — projeto e revisão (esta mudança)
+
+- [x] RFC, matriz STRIDE e checklist de validação.
+- [x] `SECURITY.md` corrigido (versões, revogação, assinatura do APK, escopo).
+- **Saída:** revisão aprovada; nenhum código privilegiado.
+
+### Fase 1 — esqueleto do serviço
+
+- Instalar/desinstalar/iniciar/parar; pipe com ACL; HELLO/PING; log.
+- Feature flag **off** e nenhuma captura/entrada.
+- **Saída:** com o serviço instalado e a flag off, o comportamento é idêntico
+  ao 2.3.2; `netstat` sem portas novas; cliente de outro usuário recebe
+  `ACCESS_DENIED`.
+
+### Fase 2 — UAC (somente leitura) e janelas elevadas
+
+- Agente na sessão ativa; captura do UAC com gate do `consent.exe`; entrada em
+  janelas elevadas.
+- **Saída:** UAC aparece no app, **sem** clique; `cmd` elevado controlável;
+  bloqueio/login **não** aparece (banner atual); volta ao vídeo normal sem
+  reconectar; nenhum vazamento entre sessões.
+
+### Fase 3 — clique no UAC e hardening
+
+- `SendInput` no desktop de UAC **somente** com o interruptor ligado;
+  desligado = somente leitura com banner.
+- **Saída:** aprovar/recusar UAC remotamente com o interruptor ligado; testes
+  negativos passam; auditoria registra cada ativação; revisão final e release.
+
+## 12. Testes
+
+**Unitários (CI, sem admin):**
+
+- enquadramento/limites do pipe; parser de entrada reaproveitado;
+- avaliação de ACL/SDDL e checagem de SID/sessão com mocks;
+- negociação de capacidades (`secure`, `secure_uac`) com app/servidor antigos;
+- máquina de estados do gate (`consent.exe` vs `LogonUI.exe` vs `Default`);
+- re-target de sessão.
+
+**Integração (VM Windows, manual, com admin):** ver
+[`servico-windows-validacao.md`](servico-windows-validacao.md).
+
+**Negativos obrigatórios:**
+
+- **Tela de bloqueio (`Win+L`) não é capturada nem controlada**, mesmo com o
+  serviço ligado;
+- outro usuário/sessão não conecta no pipe;
+- processo fora de `%ProgramFiles%` ou com hash divergente é recusado;
+- mensagem acima do limite, tipo desconhecido e `HELLO` inválido são rejeitados;
+- serviço instalado com a flag off não captura nem injeta;
+- parar o serviço/app derruba o caminho privilegiado na hora;
+- nenhuma porta nova escutando;
+- app/servidor antigos não quebram.
+
+## 13. Riscos abertos e decisões pendentes
+
+| # | Questão | Opções | Dono |
+|---|---|---|---|
+| 1 | Linguagem/host do serviço | `pywin32` vs host C#/.NET | Fase 1 |
+| 2 | Expiração do modo privilegiado | por sessão / N minutos ocioso / manual | Fase 3 |
+| 3 | Multi-monitor na tela de UAC | tela virtual inteira vs monitor primário | Fase 2 |
+| 4 | Assinatura Authenticode | certificado próprio vs só SHA-256 | Release |
+| 5 | `Ctrl+Alt+Del` | `SendSAS` + política vs fora de escopo | Futuro |
+
+## 14. Rollback
+
+- Flag desligada ⇒ agente não sobe e o servidor usa o caminho atual.
+- Serviço desinstalado ⇒ comportamento idêntico ao 2.3.2.
+- Nenhum dado do usuário é migrado ou apagado na instalação/desinstalação.
+- O app detecta `secure_ok` ausente/`ERROR` e volta ao banner informativo.
+
+## 15. Referências
+
+- Microsoft Learn: `WTSGetActiveConsoleSessionId`, `CreateProcessAsUser`,
+  `SetTokenInformation(TokenSessionId)`, `OpenInputDesktop`, `SetThreadDesktop`,
+  `SendInput`, `SendSAS`, `WTSRegisterSessionNotification`,
+  `GetNamedPipeClientProcessId`, `QueryFullProcessImageName`,
+  `PIPE_REJECT_REMOTE_CLIENTS`.
+- Documentação de segurança do Windows: UIPI, UAC e isolamento de sessão 0.

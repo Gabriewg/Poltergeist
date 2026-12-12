@@ -892,10 +892,23 @@ Dicas para quem vai ficar fora de casa:
   teclado e o mouse físicos;
 - o aviso é uma limitação conhecida do Windows, **não um bug** do Poltergeist.
 
-A solução completa (veja o Roadmap) é um serviço do Windows rodando como
-`SYSTEM`, que troca de área de trabalho para enxergar UAC/login e injeta entrada
-nas janelas elevadas. É a mesma abordagem usada por outros apps de acesso
-remoto.
+A solução para UAC e janelas elevadas é um serviço do Windows `SYSTEM`
+**opt-in**. O projeto e o modelo de ameaça estão em
+[`docs/servico-windows.md`](docs/servico-windows.md) e
+[`docs/servico-windows-ameacas.md`](docs/servico-windows-ameacas.md); a
+validação manual está em
+[`docs/servico-windows-validacao.md`](docs/servico-windows-validacao.md).
+
+O desenho mantém a rede sem privilégio: o servidor atual continua rodando como
+o usuário e conversa por um pipe local com um broker mínimo; quem toca no
+desktop do UAC é um agente na sessão ativa. O clique no UAC fica atrás de um
+interruptor separado, desligado por padrão e só habilitável no PC — com aviso de
+que o celular passa a poder elevar programas.
+
+**Tela de login e de bloqueio ficam de fora**, por decisão de escopo: o PC é
+assumido ligado e com a sessão aberta. O agente só se conecta ao desktop seguro
+quando o primeiro plano é o `consent.exe` do UAC; `Win+L` continua mostrando o
+aviso atual e **nunca** transmite a tela de bloqueio.
 
 ## 9. Roadmap
 
@@ -923,11 +936,15 @@ remoto.
 - [x] Pareamento por QR Code com token de uso único e credencial por aparelho
 - [x] Servidor empacotado como `.exe` (PyInstaller), sem precisar de Python
 - [ ] Conexão sem digitar IP (fallback entre últimos endereços, MagicDNS e LAN)
-- [ ] Serviço do Windows (`SYSTEM`) com troca de área de trabalho para enxergar
-      UAC/tela de login e permitir entrada em programas elevados. É a mesma
-      abordagem de outros apps de acesso remoto; a implementação deve seguir a
-      documentação da Microsoft (`WTSGetActiveConsoleSessionId`,
-      `CreateProcessAsUser`, `OpenInputDesktop` e `SetThreadDesktop`).
+- [x] Serviço do Windows (`SYSTEM`): RFC + modelo de ameaça STRIDE + checklist
+      de validação ([`docs/servico-windows.md`](docs/servico-windows.md),
+      [`docs/servico-windows-ameacas.md`](docs/servico-windows-ameacas.md),
+      [`docs/servico-windows-validacao.md`](docs/servico-windows-validacao.md))
+- [ ] Serviço do Windows — Fase 1: esqueleto (instalar/desinstalar, pipe com ACL,
+      flag off)
+- [ ] Serviço do Windows — Fase 2: UAC somente leitura e entrada em janelas
+      elevadas
+- [ ] Serviço do Windows — Fase 3: clique no UAC opt-in e hardening
 
 ### TLS, PIN e pareamento (implementado)
 

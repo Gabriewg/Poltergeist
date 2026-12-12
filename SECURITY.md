@@ -9,9 +9,9 @@ do funcionamento. Este documento descreve o que o projeto protege, o que ele
 
 | Componente | Versão | Suporte de segurança |
 |---|---|---|
-| Servidor (`server/`) | 2.2.2 | Sim |
-| App Android | 2.2.2 | Sim |
-| Versões anteriores | ≤ 2.0.2 | Não |
+| Servidor (`server/`) | 2.3.2 | Sim |
+| App Android | 2.3.2 | Sim |
+| Versões anteriores | ≤ 2.3.1 | Não |
 
 Correções de segurança são aplicadas na versão atual. Se você usa uma versão
 antiga, atualize antes de relatar um problema de segurança.
@@ -87,11 +87,10 @@ dado no aviso de segurança, se você quiser.
 - **Credencial por aparelho.** Depois do pareamento, o servidor cria um
   `device_id` e uma `device_key` exclusivos. As conexões seguintes usam
   `HMAC-SHA256(device_key, nonce)`, sem PIN e sem token. A credencial pode ser
-  revogada no PC (`--forget-devices` ou menu da bandeja); a revogação vale para
-  novas conexões — uma sessão já aberta só termina no app ou reiniciando o
-  servidor. No app, a credencial fica na área privada do aplicativo e o backup
-  do Android está desativado (`allowBackup="false"`) para não copiar a chave
-  para a nuvem.
+  revogada no PC (`--forget-devices` ou menu da bandeja); a revogação derruba
+  **na hora** a sessão aberta (controle e arquivos) e bloqueia novas conexões.
+  No app, a credencial fica na área privada do aplicativo e o backup do Android
+  está desativado (`allowBackup="false"`) para não copiar a chave para a nuvem.
 - **PIN como alternativa manual.** Quem preferir não usar QR pode digitar o PIN;
   nesse caso o app mostra a impressão digital do PC para confirmação no primeiro
   uso.
@@ -164,8 +163,19 @@ Seja explícito sobre os limites:
 - **`--no-tls`.** Modo apenas para diagnóstico. Sem TLS não há confidencialidade
   nem pinning; o PIN precisa ter 8+ caracteres, mas o tráfego ainda pode ser
   lido e alterado por quem estiver no caminho.
-- **APK de release assinado com chave de debug.** Serve para sideload, não para
-  distribuição oficial. Verifique a origem do APK que você instala.
+- **APK de release.** O APK publicado nas Releases é assinado com a chave
+  privada de release (guardada nos GitHub Secrets) e o workflow confere a
+  impressão digital antes de publicar. Builds locais sem `keystore.properties`
+  saem com a chave de debug e servem apenas para teste. Verifique a origem do
+  APK que você instala.
+- **UAC e janelas elevadas (na versão atual).** O servidor roda na sessão do
+  usuário e **não** captura o UAC nem injeta entrada em janelas elevadas; ele
+  apenas avisa o app. O serviço `SYSTEM` planejado será **opt-in**, cobrirá
+  somente **UAC e janelas elevadas** (tela de login e de bloqueio ficam de fora),
+  terá projeto e modelo de ameaça próprios
+  ([`docs/servico-windows.md`](docs/servico-windows.md) e
+  [`docs/servico-windows-ameacas.md`](docs/servico-windows-ameacas.md)) e, quando
+  ativo, amplia o poder de quem controla o PC — inclusive para aprovar UAC.
 
 ## Boas práticas para quem usa
 
