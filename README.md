@@ -680,6 +680,11 @@ Lint (as mesmas regras que rodam no CI):
 O CI (`.github/workflows/ci.yml`) roda o lint e os dois conjuntos de testes em
 cada PR e push na `main`.
 
+Validação em aparelho real (Moto G86 5G, Android 16) por USB com `adb reverse`:
+envio e recebimento de pastas com subpastas nos dois sentidos, SHA-256 dos
+arquivos conferido, colisão renomeada para `nome (1).ext` e arquivo vazio
+ignorado (sem "falhou" no fim do lote).
+
 As dependências de runtime ficam em `requirements.in` (faixas) e o
 `requirements.txt` é o lock pinado. Para atualizar o lock:
 
