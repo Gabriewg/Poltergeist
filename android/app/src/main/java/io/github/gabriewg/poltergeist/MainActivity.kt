@@ -5,6 +5,9 @@ import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
 import android.app.DownloadManager
+import android.content.ClipData
+import android.content.ClipDescription
+import android.content.ClipboardManager
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.ActivityInfo
@@ -26,10 +29,12 @@ import android.view.View
 import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
 import android.view.animation.AnimationUtils
+import android.widget.Button
 import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
+import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 import com.google.zxing.integration.android.IntentIntegrator
@@ -114,6 +119,7 @@ class MainActivity : Activity(), RemoteView.Listener {
     private lateinit var filesProgress: ProgressBar
     private lateinit var filesOpenBtn: TextView
     private lateinit var filesCloseBtn: TextView
+    private lateinit var clipBtn: TextView
 
     private var client: RemoteClient? = null
     private var presetIndex = 1
@@ -155,6 +161,24 @@ class MainActivity : Activity(), RemoteView.Listener {
     private var activeDevice: Pair<String, String>? = null
 
     private val stopFileService = Runnable { FileTransferService.stop(this) }
+
+    // area de transferencia (texto) pela conexao de controle
+    private var clipSupported = false
+    private var clipAuto = true
+    private val clipboardManager by lazy {
+        getSystemService(ClipboardManager::class.java)
+    }
+    private val clipHandler = Handler(Looper.getMainLooper())
+    private var lastClipSent = ""
+    private var lastClipApplied = ""
+    private var clipDialog: AlertDialog? = null
+    private var clipStatus: TextView? = null
+    private val clipPoll = Runnable { sendClipboardFromPhone(false) }
+    private val onClipChanged = ClipboardManager.OnPrimaryClipChangedListener {
+        if (!connected || !clipSupported || !clipAuto) return@OnPrimaryClipChangedListener
+        clipHandler.removeCallbacks(clipPoll)
+        clipHandler.postDelayed(clipPoll, 350)
+    }
 
     // video: H.264 via MediaCodec no TextureView, ou JPEG no RemoteView
     private var h264Supported = false
@@ -290,8 +314,12 @@ class MainActivity : Activity(), RemoteView.Listener {
         monitorBtn.setOnClickListener { cycleMonitor() }
         filesBtn.setOnClickListener { pickFiles() }
         pastaBtn.setOnClickListener { pickFolder() }
+        clipBtn.setOnClickListener { showClipboardDialog() }
         filesOpenBtn.setOnClickListener { openDownloads() }
         filesCloseBtn.setOnClickListener { hideFilesPanel() }
+
+        clipAuto = prefs.getBoolean("clip_auto", true)
+        clipboardManager.addPrimaryClipChangedListener(onClipChanged)
 
         setupKeyboard()
         buildKeys()
@@ -342,6 +370,7 @@ class MainActivity : Activity(), RemoteView.Listener {
         filesProgress = findViewById(R.id.filesProgress)
         filesOpenBtn = findViewById(R.id.filesOpenBtn)
         filesCloseBtn = findViewById(R.id.filesCloseBtn)
+        clipBtn = findViewById(R.id.clipBtn)
     }
 
     // ---------------------------------------------------------- atualizacao
@@ -426,6 +455,11 @@ class MainActivity : Activity(), RemoteView.Listener {
     override fun onDestroy() {
         cancelRetry()
         stopFiles()
+        clipHandler.removeCallbacks(clipPoll)
+        clipboardManager.removePrimaryClipChangedListener(onClipChanged)
+        clipDialog?.dismiss()
+        clipDialog = null
+        clipStatus = null
         client?.stop()
         client = null
         decoder?.stop()
@@ -440,7 +474,14 @@ class MainActivity : Activity(), RemoteView.Listener {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) hideSystemBars()
+        if (hasFocus) {
+            hideSystemBars()
+            // Texto copiado em outro app enquanto o Poltergeist estava atras.
+            if (connected && clipSupported && clipAuto) {
+                clipHandler.removeCallbacks(clipPoll)
+                clipHandler.postDelayed(clipPoll, 600)
+            }
+        }
     }
 
     // ------------------------------------------------------------ pareamento por QR
@@ -849,6 +890,7 @@ class MainActivity : Activity(), RemoteView.Listener {
             pairToken, device?.first, device?.second
         )
         c.offerH264 = h264Supported
+        c.clipAuto = clipAuto
         c.listener = object : RemoteClient.Listener {
 
             override fun onConnected() {
@@ -857,6 +899,7 @@ class MainActivity : Activity(), RemoteView.Listener {
                 connectBtn.isEnabled = true
                 connectStatus.text = ""
                 showRemote()
+                resetClipBaseline()
             }
 
             override fun onPaired(id: String, key: String, name: String) {
@@ -892,6 +935,9 @@ class MainActivity : Activity(), RemoteView.Listener {
                 filesBtn.alpha = if (filesSupported) 1f else 0.45f
                 pastaBtn.alpha = if (filesSupported) 1f else 0.45f
                 if (info.optInt("files", 0) > 0) ensureFileChannel()
+
+                clipSupported = info.optBoolean("clip_ok", false)
+                clipBtn.alpha = if (clipSupported) 1f else 0.45f
 
                 val codec = info.optString("codec", "jpeg")
                 if (codec == "h264") {
@@ -950,6 +996,18 @@ class MainActivity : Activity(), RemoteView.Listener {
                         pendingFileFetch = true
                     }
                 }
+            }
+
+            override fun onClipboard(text: String) {
+                if (client !== c) return
+                applyClipboardFromPc(text)
+            }
+
+            override fun onClipboardStatus(message: String) {
+                if (client !== c) return
+                val atual = clipStatus
+                if (atual != null) atual.text = "PC: $message"
+                else toast("Área de transferência: $message")
             }
 
             override fun onError(message: String) {
@@ -2015,6 +2073,140 @@ class MainActivity : Activity(), RemoteView.Listener {
 
     override fun onScroll(dy: Float, dx: Float) {
         client?.scroll(dy, dx)
+    }
+
+    // ------------------------------------------------ area de transferencia
+
+    /** Texto puro copiado no celular (null se nao houver texto). */
+    private fun clipboardText(): String? {
+        val clip = try {
+            clipboardManager.primaryClip
+        } catch (_: Exception) {
+            null
+        } ?: return null
+        val desc = clip.description ?: return null
+        if (!desc.hasMimeType(ClipDescription.MIMETYPE_TEXT_PLAIN)) return null
+        val texto = clip.getItemAt(0)?.text?.toString() ?: return null
+        return texto.ifEmpty { null }
+    }
+
+    /** Aplica no celular o texto que veio do PC (0x1A). */
+    private fun applyClipboardFromPc(texto: String) {
+        lastClipApplied = texto
+        val ok = try {
+            clipboardManager.setPrimaryClip(ClipData.newPlainText("Poltergeist", texto))
+            true
+        } catch (_: Exception) {
+            false
+        }
+        if (!ok) {
+            toast("Não foi possível copiar no celular")
+            return
+        }
+        clipStatus?.text = "Recebido do PC: ${previewClip(texto)}"
+        if (clipDialog?.isShowing != true && Build.VERSION.SDK_INT < 33) {
+            toast("Texto copiado do PC")
+        }
+    }
+
+    private fun previewClip(texto: String): String {
+        val linha = texto.replace("\r", "").replace("\n", " ").trim()
+        return if (linha.length > 60) linha.take(60) + "…" else linha
+    }
+
+    /**
+     * Envia o texto do celular para o PC. No automatico, ignora o que veio do
+     * proprio PC (anti-eco) e o que ja' estava copiado antes de conectar.
+     */
+    private fun sendClipboardFromPhone(manual: Boolean) {
+        if (!connected || !clipSupported) {
+            if (manual) toast("Este PC não tem área de transferência")
+            return
+        }
+        if (!manual && !clipAuto) return
+        val texto = clipboardText()
+        if (texto == null) {
+            if (manual) toast("Nenhum texto copiado no celular")
+            return
+        }
+        if (!manual && (texto == lastClipSent || texto == lastClipApplied)) return
+        if (client?.sendClipboard(texto) != true) return
+        lastClipSent = texto
+        if (manual) {
+            clipStatus?.text = "Enviado para o PC: ${previewClip(texto)}"
+            if (clipDialog?.isShowing != true) toast("Texto enviado para o PC")
+        }
+    }
+
+    /** Nao despeja no PC o texto que ja' estava copiado ao conectar. */
+    private fun resetClipBaseline() {
+        lastClipApplied = ""
+        lastClipSent = clipboardText().orEmpty()
+    }
+
+    private fun showClipboardDialog() {
+        if (!connected) {
+            toast("Conecte-se primeiro")
+            return
+        }
+        if (!clipSupported) {
+            toast("Este PC não tem suporte a área de transferência")
+            return
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(22), dp(6), dp(22), 0)
+        }
+        val ajuda = TextView(this).apply {
+            text = "Copie no PC ou no celular: o texto vai para o outro lado. " +
+                "Só texto, até 16 KB."
+            textSize = 13f
+            setTextColor(getColor(R.color.muted))
+        }
+        val toggle = Switch(this).apply {
+            text = "Sincronizar automaticamente (PC ↔ celular)"
+            isChecked = clipAuto
+            setTextColor(getColor(R.color.text))
+            setPadding(0, dp(10), 0, dp(6))
+        }
+        val status = TextView(this).apply {
+            text = ""
+            textSize = 12f
+            setTextColor(getColor(R.color.accent))
+            setPadding(0, 0, 0, dp(6))
+        }
+        clipStatus = status
+        toggle.setOnCheckedChangeListener { _, on ->
+            clipAuto = on
+            prefs.edit().putBoolean("clip_auto", on).apply()
+            client?.applyClipAuto(on)
+            // Ao religar, nao manda de volta o que ja' esta' no celular.
+            if (on) lastClipSent = clipboardText().orEmpty()
+        }
+        box.addView(ajuda)
+        box.addView(toggle)
+        box.addView(status)
+        box.addView(
+            Button(this).apply {
+                text = "Enviar texto do celular"
+                setOnClickListener { sendClipboardFromPhone(true) }
+            }
+        )
+        box.addView(
+            Button(this).apply {
+                text = "Pegar texto do PC"
+                setOnClickListener { client?.pullClipboard() }
+            }
+        )
+        clipDialog = AlertDialog.Builder(this)
+            .setTitle("Área de transferência")
+            .setView(box)
+            .setPositiveButton("Fechar", null)
+            .setOnDismissListener {
+                clipStatus = null
+                clipDialog = null
+            }
+            .show()
     }
 
     // ------------------------------------------------------------ util

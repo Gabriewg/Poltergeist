@@ -90,6 +90,12 @@ class RemoteClient(
          * Servidores antigos nao mandam esta mensagem.
          */
         fun onFilesAvailable(count: Int, from: String) {}
+
+        /** Texto recebido do PC (copiado la' ou resposta de "Pegar do PC"). */
+        fun onClipboard(text: String) {}
+
+        /** Erro/aviso do canal de area de transferencia. */
+        fun onClipboardStatus(message: String) {}
     }
 
     var listener: Listener? = null
@@ -100,6 +106,10 @@ class RemoteClient(
      */
     @Volatile
     var offerH264 = false
+
+    /** Sincronizar automaticamente a area de transferencia? Definir antes de `start()`. */
+    @Volatile
+    var clipAuto = true
 
     // Sink H.264: o `pendingConfig` guarda SPS/PPS que chegaram antes do
     // TextureView existir; o app reaplica ao anexar o decoder.
@@ -197,6 +207,8 @@ class RemoteClient(
                     if (offerH264) JSONArray().put("h264").put("jpeg")
                     else JSONArray().put("jpeg")
                 )
+                .put("clip", true)
+                .put("clip_auto", clipAuto)
 
             val token = pairToken
             val savedId = deviceId
@@ -320,6 +332,24 @@ class RemoteClient(
                         val count = info.optInt("count", 0)
                         val from = info.optString("from", "")
                         post { listener?.onFilesAvailable(count, from) }
+                    }
+
+                    TYPE_CLIP -> {
+                        val info = try {
+                            JSONObject(String(payload, Charsets.UTF_8))
+                        } catch (_: Exception) {
+                            JSONObject()
+                        }
+                        if (info.has("text")) {
+                            val texto = info.optString("text", "")
+                            post { listener?.onClipboard(texto) }
+                        }
+                        val erro = info.optString("error", "")
+                        if (erro.isNotEmpty()) {
+                            post { listener?.onClipboardStatus(erro) }
+                        } else if (info.optBoolean("empty", false)) {
+                            post { listener?.onClipboardStatus("O PC esta' sem texto copiado") }
+                        }
                     }
                 }
             }
@@ -611,6 +641,29 @@ class RemoteClient(
         sendInput("{\"t\":\"mon\",\"i\":$index}")
     }
 
+    // ------------------------------------------------ area de transferencia
+
+    /** Envia texto do celular para o clipboard do PC (limite de 16 KiB). */
+    fun sendClipboard(texto: String): Boolean {
+        if (texto.toByteArray(Charsets.UTF_8).size > MAX_CLIP_BYTES) {
+            post { listener?.onClipboardStatus("texto grande demais") }
+            return false
+        }
+        sendJson(TYPE_CLIP, JSONObject().put("text", texto))
+        return true
+    }
+
+    /** Pede ao PC o texto que esta' copiado la'. */
+    fun pullClipboard() {
+        sendJson(TYPE_CLIP, JSONObject().put("pull", true))
+    }
+
+    /** Liga/desliga a sincronizacao automatica nos dois sentidos. */
+    fun applyClipAuto(on: Boolean) {
+        clipAuto = on
+        sendJson(TYPE_CLIP, JSONObject().put("auto", on))
+    }
+
     // ------------------------------------------------------------ util
 
     private val main = Handler(Looper.getMainLooper())
@@ -632,9 +685,11 @@ class RemoteClient(
         const val TYPE_PAIR_OK = 0x16
         const val TYPE_VIDEO_H264 = 0x17
         const val TYPE_VIDEO_CONFIG = 0x18
+        const val TYPE_CLIP = 0x1A
         const val TYPE_FILES_AVAILABLE = 0x28
 
         private const val MAX_INCOMING = 16 * 1024 * 1024
+        private const val MAX_CLIP_BYTES = 16 * 1024
 
         internal fun tlsContext(expected: String?): SSLContext {
             val ctx = SSLContext.getInstance("TLS")

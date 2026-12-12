@@ -26,6 +26,8 @@ Protocolo (os dois sentidos): [4 bytes tamanho][1 byte tipo][payload]
   0x17 VIDEO_H264: 2 bytes cursorX + 2 bytes cursorY + 1 byte flags + Annex-B
   0x18 VIDEO_CFG : 2 bytes largura + 2 bytes altura + SPS/PPS (Annex-B)
   0x19 FILE_READY: JSON do canal de arquivos (limite, chunk, pasta de destino)
+  0x1A CLIP     : JSON {"text":...} nos dois sentidos; {"pull":true} pede ao PC;
+                  {"auto":bool} liga/desliga a sincronizacao automatica
   0x20..0x28    : arquivos (OFFER/ACCEPT/DATA/ACK/END/RESULT/CANCEL/AVAILABLE)
   0x30..0x32    : reservados para navegar pastas do PC (v2, opt-in)
 
@@ -86,6 +88,7 @@ from PIL import Image
 
 import security
 import wininput
+import clipboard
 from files import FileService, MSG_FILES_AVAILABLE
 
 try:
@@ -107,6 +110,7 @@ MSG_CHALLENGE = 0x15
 MSG_PAIR_OK = 0x16
 MSG_VIDEO_H264 = 0x17
 MSG_VIDEO_CONFIG = 0x18
+MSG_CLIP = 0x1A
 
 DISCOVERY_PORT = 8766
 DISCOVERY_MAGIC = b"POLTERGEIST_DISCOVER"
@@ -116,6 +120,11 @@ DISCOVERY_MAGIC_LEGACY = b"LOCALCONTROL_DISCOVER"
 # Teto das mensagens que o app manda. O servidor e quem envia os JPEGs; aceitar
 # qualquer tamanho do cliente permitiria derrubar o PC com um cabecalho falso.
 MAX_APP_MESSAGE = 64 * 1024
+# Area de transferencia: o texto vai dentro de JSON, que pode quase dobrar de
+# tamanho com escapes. 16 KiB de UTF-8 cabe com folga no limite acima.
+MAX_CLIP_BYTES = 16 * 1024
+# De quanto em quanto tempo o PC confere se o clipboard mudou.
+CLIP_POLL = 0.5
 # Tempo para o app responder ao desafio e mandar o HELLO.
 HELLO_TIMEOUT = 5.0
 KEEPALIVE = 1.0  # reenvia o ultimo quadro parado a cada 1s (seguranca)
@@ -933,6 +942,9 @@ class Session:
     auto_level: int = 0          # 0 = original; 1 = 720p60; 2 = 720p30
     monitors: list[dict] = field(default_factory=list)
     key_request: bool = False    # app pediu IDR (perda/reconexao do decoder)
+    clip: bool = False           # app anunciou suporte a area de transferencia
+    clip_auto: bool = True       # envia mudancas do PC automaticamente
+    clip_hash: str = ""          # ultimo texto enviado/aplicado (anti-eco)
 
 
 def _clamp_int(value: object, default: int, low: int, high: int) -> int:
@@ -1356,6 +1368,9 @@ class Server:
             # antigo ignora as chaves; servidor antigo nao manda nenhuma delas.
             "files_ok": True,
             "files": self.files.pending_count(session.ip),
+            # Area de transferencia (texto). O app novo mostra o botao; app
+            # antigo ignora a chave.
+            "clip_ok": clipboard.available(),
         }
         if auto:
             payload["auto"] = True
@@ -1675,6 +1690,9 @@ class Server:
             if mtype == MSG_PING:
                 await conn.send(MSG_PONG, payload, drain=conn.backlog() < FLOW_LOW_BYTES)
                 continue
+            if mtype == MSG_CLIP:
+                await self.handle_clip(conn, session, payload)
+                continue
             if mtype != MSG_INPUT:
                 continue
             try:
@@ -1768,6 +1786,86 @@ class Server:
             self.grabber.bump()
             if kind in ("b", "c", "k", "kt"):
                 self._input_at = time.perf_counter()
+
+    # -------------------------------------------------- area de transferencia
+
+    async def handle_clip(self, conn: Conn, session: Session, payload: bytes) -> None:
+        """Texto entre PC e celular (0x1A). App antigo nunca manda este tipo."""
+        if not session.clip:
+            return
+        try:
+            msg = json.loads(payload)
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            return
+        if not isinstance(msg, dict):
+            return
+        # Preferencia do app: sincronizacao automatica ligada?
+        if "auto" in msg and "text" not in msg and not msg.get("pull"):
+            session.clip_auto = bool(msg.get("auto"))
+            return
+        # "Pegar do PC": resposta com o texto atual (ou vazio).
+        if msg.get("pull"):
+            texto = await asyncio.to_thread(clipboard.read_text)
+            if texto is None:
+                await conn.send_json(MSG_CLIP, {"empty": True})
+            elif len(texto.encode("utf-8")) > MAX_CLIP_BYTES:
+                # Mesmo limite do caminho automatico: o app nao deve receber
+                # um texto que ele proprio nao conseguiria devolver.
+                await conn.send_json(MSG_CLIP, {"error": "texto grande"})
+            else:
+                session.clip_hash = clipboard.hash_text(texto)
+                await conn.send_json(MSG_CLIP, {"text": texto})
+            return
+        # Celular -> PC: grava no clipboard. O hash evita devolver o mesmo
+        # texto ao app no proximo ciclo do `clip_loop`.
+        texto = msg.get("text")
+        if not isinstance(texto, str) or not texto:
+            return
+        if len(texto.encode("utf-8")) > MAX_CLIP_BYTES:
+            await conn.send_json(MSG_CLIP, {"error": "texto grande"})
+            return
+        if await asyncio.to_thread(clipboard.write_text, texto):
+            session.clip_hash = clipboard.hash_text(texto)
+            await conn.send_json(MSG_CLIP, {"ok": True})
+        else:
+            await conn.send_json(MSG_CLIP, {"error": "clipboard ocupado"})
+
+    async def clip_loop(self, conn: Conn, session: Session) -> None:
+        """Empurra mudancas do clipboard do PC para o app que pediu (0x1A)."""
+        if not session.clip or not clipboard.available():
+            return
+        try:
+            last_seq = await asyncio.to_thread(clipboard.sequence)
+        except Exception:  # noqa: BLE001
+            return
+        while True:
+            await asyncio.sleep(CLIP_POLL)
+            if not session.clip_auto:
+                # Descarta mudancas enquanto o automatico esta desligado; ao
+                # religar, nao despeja um texto antigo no celular.
+                last_seq = await asyncio.to_thread(clipboard.sequence)
+                continue
+            seq = await asyncio.to_thread(clipboard.sequence)
+            if seq == last_seq:
+                continue
+            last_seq = seq
+            texto = await asyncio.to_thread(clipboard.read_text)
+            if not texto:
+                continue
+            resumo = clipboard.hash_text(texto)
+            if resumo == session.clip_hash:
+                continue
+            if len(texto.encode("utf-8")) > MAX_CLIP_BYTES:
+                continue
+            session.clip_hash = resumo
+            try:
+                await conn.send_json(
+                    MSG_CLIP,
+                    {"text": texto},
+                    drain=conn.backlog() < FLOW_LOW_BYTES,
+                )
+            except (ConnectionError, OSError):
+                return
 
     # -------------------------------------------------------------- conexao
 
@@ -1883,6 +1981,7 @@ class Server:
         log(f"conexao de {ip}")
 
         stream_task: asyncio.Task | None = None
+        clip_task: asyncio.Task | None = None
         session_key: int | None = None
         try:
             bloqueio = self.limiter.blocked_for(ip)
@@ -1953,6 +2052,10 @@ class Server:
                 500_000,
                 20_000_000,
             )
+            # Area de transferencia: so' quando o app anuncia (0x1A). App
+            # antigo continua sem receber nada deste canal.
+            session.clip = bool(hello.get("clip")) and clipboard.available()
+            session.clip_auto = bool(hello.get("clip_auto", True))
             # H.264 so quando o app anuncia suporte E existe encoder. Qualquer
             # outro caso (app antigo, PyAV ausente, --video jpeg) fica em JPEG.
             pref = getattr(self.args, "video", "auto")
@@ -1991,6 +2094,7 @@ class Server:
 
             stream_task = asyncio.create_task(self.stream(conn, session))
             stream_task.add_done_callback(self._stream_done)
+            clip_task = asyncio.create_task(self.clip_loop(conn, session))
             await self.input_loop(conn, session)
 
         except asyncio.IncompleteReadError:
@@ -2009,6 +2113,12 @@ class Server:
                 stream_task.cancel()
                 try:
                     await stream_task
+                except BaseException:
+                    pass
+            if clip_task is not None:
+                clip_task.cancel()
+                try:
+                    await clip_task
                 except BaseException:
                     pass
             if session_key is not None:

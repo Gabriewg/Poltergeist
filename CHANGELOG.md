@@ -5,6 +5,26 @@ O histórico detalhado de cada mudança fica no `git log`.
 
 ## [Não lançado]
 
+### Adicionado
+
+- **Sincronização da área de transferência (texto) entre PC e celular**: botão
+  **Clip** na barra do app com envio do texto copiado no celular, leitura do
+  texto do PC e um switch para ligar/desligar a sincronização automática nos
+  dois sentidos. O caminho
+  automático usa o `GetClipboardSequenceNumber` a cada 0,5 s no PC e o listener
+  de clipboard no Android (mais uma conferência ao voltar ao foco); um hash
+  SHA-256 por sessão evita devolver o texto recém-chegado (anti-eco) e o
+  conteúdo que já estava copiado antes de conectar não é enviado. Limite de
+  **16 KiB de UTF-8** por texto (respostas `{"error":"texto grande"}` acima
+  disso); vazio e não-texto são ignorados. O recurso é anunciado no `HELLO`
+  (`clip`, `clip_auto`) e confirmado no `SCREEN` (`clip_ok`), então app ou
+  servidor antigos continuam funcionando sem mudança.
+- **Testes sem celular**: `server/test_clip.py` (5 testes) lê e escreve o
+  clipboard real do Windows via `ctypes`, cobre texto vazio, número de
+  sequência, hash anti-eco e Unicode, restaura o conteúdo original e é pulado
+  fora do Windows; entrou no CI ao lado de `test_pair.py` (20) e
+  `test_files.py` (22).
+
 ## [2.3.1] - 2026-12-12
 
 ### Adicionado
