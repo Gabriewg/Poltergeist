@@ -1196,6 +1196,11 @@ class _Session:
                 await asyncio.to_thread(
                     alvo_dir.mkdir, parents=True, exist_ok=True
                 )
+                # App antigo ainda pode oferecer arquivo vazio: o `.part` e'
+                # aberto so' no primeiro FILE_DATA, entao nunca existiu. Cria
+                # o arquivo vazio para concluir o lote sem "falhou".
+                if inc.offer.size == 0:
+                    await asyncio.to_thread(inc.part.touch)
                 final = _unique_dest(alvo_dir, inc.offer.name)
                 await asyncio.to_thread(os.replace, inc.part, final)
                 salvo = final.relative_to(destino).as_posix()
