@@ -115,7 +115,10 @@ controlar a sessão do primeiro.
 
 O serviço é um alvo de persistência. Mitigações: pasta admin-only, manifesto
 de hash, verificação na instalação/atualização, assinatura Authenticode quando
-houver certificado e release com SHA-256 publicado.
+houver certificado e release com SHA-256 publicado. O instalador copia o
+binário para `%ProgramFiles%\Poltergeist`, grava `manifest.json` e aplica DACL
+protegida; a pasta de dados (`%ProgramData%\Poltergeist`) recusa dono
+inesperado e só é criada/ajustada com elevação.
 
 ## 7. Riscos aceitos
 

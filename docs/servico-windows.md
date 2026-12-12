@@ -13,6 +13,10 @@ mudança.
   feature flag e com revisão de segurança antes de qualquer release.
 - **D4 — sem pré-login:** não haverá servidor de rede antes do logon nem
   controle da tela de login. O PC é assumido ligado e com sessão aberta.
+- **D5 — host do serviço:** Python 3.12 + `ctypes`, sem `pywin32` e sem .NET.
+  Mantém uma única linguagem, reutiliza `wininput.py` nas fases seguintes e não
+  adiciona dependência ao processo `SYSTEM`. O preço é mais código de API
+  nativa, isolado em `server/service/`.
 
 > **Aviso.** Quando ativo, este recurso permite que o aparelho pareado **aprove
 > UAC** e digite em janelas elevadas. Isso é equivalente a dar ao celular o
@@ -248,10 +252,10 @@ explicitamente por D1 e documentado em `SECURITY.md`.
 
 ## 9. Empacotamento e instalação
 
-- **Binários novos:** `PoltergeistService.exe` (host do SCM) e
-  `PoltergeistAgent.exe` (ou um único exe com `--service` / `--agent`).
-  Decisão de linguagem na Fase 1: `pywin32` mantém uma base Python; um host
-  C#/.NET reduz dependências do serviço. O protocolo do pipe é o mesmo.
+- **Binários novos:** `PoltergeistService.exe` (host do SCM + broker + cliente
+  do pipe). O agente da sessão ativa será o mesmo executável com
+  `--agent` nas fases seguintes. **Decisão D5:** Python 3.12 + `ctypes`, sem
+  `pywin32` e sem .NET; o protocolo do pipe é independente da linguagem.
 - **Instalação:** botão **Instalar serviço de tela segura** na janela do PC →
   UAC → copia os binários para `%ProgramFiles%\Poltergeist`, cria o serviço
   (`auto`, atrasado) e grava o manifesto com hash e versão.
@@ -293,6 +297,46 @@ Sem quebrar app/servidor antigos:
 - **Saída:** com o serviço instalado e a flag off, o comportamento é idêntico
   ao 2.3.2; `netstat` sem portas novas; cliente de outro usuário recebe
   `ACCESS_DENIED`.
+
+**Implementação (esta mudança):**
+
+| Arquivo | Papel |
+|---|---|
+| `server/service/framing.py` | enquadramento, tipos e limites (64 KiB / 8 MiB) |
+| `server/service/protocol.py` | HELLO/HELLO_OK, PING/PONG, ERROR em JSON |
+| `server/service/acl.py` | SDDL do pipe, SID interativo, DACL de pasta/arquivo |
+| `server/service/identity.py` | validação de PID, sessão, SID, caminho e hash |
+| `server/service/pipe.py` | named pipe sobreposto, `PIPE_REJECT_REMOTE_CLIENTS`, `FIRST_PIPE_INSTANCE` |
+| `server/service/broker.py` | handshake, auditoria e recusa de CAPTURE/INPUT |
+| `server/service/client.py` | cliente local que confere o servidor `SYSTEM` |
+| `server/service/winsvc.py` | SCM, instalação (cópia + manifesto + ACL) e ciclo de vida |
+| `server/service/cli.py` | `--install`, `--uninstall`, `--start`, `--stop`, `--status`, `--console` |
+| `server/test_service.py` | testes de CI, sem admin e com round-trip real no pipe |
+| `server/PoltergeistService.spec` | build PyInstaller do serviço |
+
+Comandos:
+
+```powershell
+# build (server/)
+.\build-service.bat
+
+# instalar/remover (console elevado)
+.\dist\PoltergeistService.exe --install
+.\dist\PoltergeistService.exe --uninstall
+
+# ligar/desligar o modo (elevado)
+.\dist\PoltergeistService.exe --set-enabled on
+.\dist\PoltergeistService.exe --set-enabled off
+
+# desenvolvimento, sem instalar
+python -m service --console --enable --sid current --session 1
+```
+
+O instalador copia `PoltergeistService.exe` para
+`%ProgramFiles%\Poltergeist`, grava `manifest.json` com SHA-256 e aplica DACL
+somente SYSTEM/Administradores. `%ProgramData%\Poltergeist` é criada ou
+verificada: pasta pré-existente com dono inesperado é recusada, e criar/ajustar
+sem elevação falha de propósito.
 
 ### Fase 2 — UAC (somente leitura) e janelas elevadas
 
@@ -338,7 +382,7 @@ Sem quebrar app/servidor antigos:
 
 | # | Questão | Opções | Dono |
 |---|---|---|---|
-| 1 | Linguagem/host do serviço | `pywin32` vs host C#/.NET | Fase 1 |
+| 1 | Linguagem/host do serviço | **decidido (D5):** Python + `ctypes` | — |
 | 2 | Expiração do modo privilegiado | por sessão / N minutos ocioso / manual | Fase 3 |
 | 3 | Multi-monitor na tela de UAC | tela virtual inteira vs monitor primário | Fase 2 |
 | 4 | Assinatura Authenticode | certificado próprio vs só SHA-256 | Release |
