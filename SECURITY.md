@@ -168,9 +168,10 @@ Seja explícito sobre os limites:
   impressão digital antes de publicar. Builds locais sem `keystore.properties`
   saem com a chave de debug e servem apenas para teste. Verifique a origem do
   APK que você instala.
-- **Telas seguras e janelas elevadas (na versão atual).** O servidor roda na
-  sessão do usuário e **não** controla UAC, tela de bloqueio/login nem janelas
-  elevadas; ele apenas avisa o app. O serviço `SYSTEM` planejado será **opt-in**,
+- **UAC e janelas elevadas (na versão atual).** O servidor roda na sessão do
+  usuário e **não** captura o UAC nem injeta entrada em janelas elevadas; ele
+  apenas avisa o app. O serviço `SYSTEM` planejado será **opt-in**, cobrirá
+  somente **UAC e janelas elevadas** (tela de login e de bloqueio ficam de fora),
   terá projeto e modelo de ameaça próprios
   ([`docs/servico-windows.md`](docs/servico-windows.md) e
   [`docs/servico-windows-ameacas.md`](docs/servico-windows-ameacas.md)) e, quando

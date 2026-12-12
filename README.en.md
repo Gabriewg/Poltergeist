@@ -655,8 +655,8 @@ them:
   video driver) may also trigger the banner. It is only a warning: the session
   stays alive and video returns when the screen does.
 
-The complete fix is an **opt-in** Windows `SYSTEM` service that sees UAC/login
-and injects input into elevated windows. The design and threat model are in
+The fix for UAC and elevated windows is an **opt-in** Windows `SYSTEM`
+service. The design and threat model are in
 [`docs/servico-windows.md`](docs/servico-windows.md) and
 [`docs/servico-windows-ameacas.md`](docs/servico-windows-ameacas.md); the manual
 validation checklist is in
@@ -664,9 +664,14 @@ validation checklist is in
 
 The design keeps the network unprivileged: the current server keeps running as
 the user and talks over a local pipe to a minimal broker; a helper in the active
-session is what touches the secure desktop. Clicking UAC sits behind a separate
+session is what touches the UAC desktop. Clicking UAC sits behind a separate
 switch, off by default and only enableable on the PC — with a warning that the
 phone can then elevate programs.
+
+**Login and lock screens are out of scope**: the PC is assumed on with the
+session unlocked. The helper only attaches to the secure desktop when the
+foreground process is the UAC's `consent.exe`; `Win+L` keeps showing today's
+warning and **never** transmits the lock screen.
 
 ## Roadmap
 
@@ -697,12 +702,10 @@ phone can then elevate programs.
       checklist ([`docs/servico-windows.md`](docs/servico-windows.md),
       [`docs/servico-windows-ameacas.md`](docs/servico-windows-ameacas.md),
       [`docs/servico-windows-validacao.md`](docs/servico-windows-validacao.md))
-- [ ] Windows service — Phase 1: skeleton (install/uninstall, ACL'd pipe, flag
+- [ ] Windows service - Phase 1: skeleton (install/uninstall, ACL'd pipe, flag
       off)
-- [ ] Windows service — Phase 2: read-only secure-desktop capture (UAC/lock)
-- [ ] Windows service — Phase 3: input on secure desktop and elevated windows
-- [ ] Windows service — Phase 4: opt-in UAC click, pre-login after reboot and
-      hardening
+- [ ] Windows service - Phase 2: read-only UAC and input into elevated windows
+- [ ] Windows service - Phase 3: opt-in UAC click and hardening
 
 ## Contributing
 
