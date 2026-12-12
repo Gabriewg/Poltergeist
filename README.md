@@ -948,7 +948,7 @@ aviso atual e **nunca** transmite a tela de bloqueio.
       de validação ([`docs/servico-windows.md`](docs/servico-windows.md),
       [`docs/servico-windows-ameacas.md`](docs/servico-windows-ameacas.md),
       [`docs/servico-windows-validacao.md`](docs/servico-windows-validacao.md))
-- [ ] Serviço do Windows — Fase 1: esqueleto (instalar/desinstalar, pipe com ACL,
+- [x] Serviço do Windows — Fase 1: esqueleto (instalar/desinstalar, pipe com ACL,
       flag off)
 - [ ] Serviço do Windows — Fase 2: UAC somente leitura e entrada em janelas
       elevadas

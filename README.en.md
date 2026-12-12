@@ -703,7 +703,7 @@ warning and **never** transmits the lock screen.
       checklist ([`docs/servico-windows.md`](docs/servico-windows.md),
       [`docs/servico-windows-ameacas.md`](docs/servico-windows-ameacas.md),
       [`docs/servico-windows-validacao.md`](docs/servico-windows-validacao.md))
-- [ ] Windows service - Phase 1: skeleton (install/uninstall, ACL'd pipe, flag
+- [x] Windows service - Phase 1: skeleton (install/uninstall, ACL'd pipe, flag
       off)
 - [ ] Windows service - Phase 2: read-only UAC and input into elevated windows
 - [ ] Windows service - Phase 3: opt-in UAC click and hardening
