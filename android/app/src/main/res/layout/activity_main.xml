@@ -426,6 +426,13 @@
                         android:text="Pasta" />
 
                     <TextView
+                        android:id="@+id/clipBtn"
+                        style="@style/RemoteButton"
+                        android:layout_marginStart="4dp"
+                        android:alpha="0.45"
+                        android:text="Clip" />
+
+                    <TextView
                         android:id="@+id/hideBtn"
                         style="@style/RemoteButton"
                         android:text="▾" />

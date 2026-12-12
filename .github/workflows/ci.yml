@@ -62,6 +62,10 @@ jobs:
         working-directory: server
         run: python test_files.py
 
+      - name: Testes da area de transferencia
+        working-directory: server
+        run: python test_clip.py
+
   android:
     name: APK de debug
     runs-on: ubuntu-latest

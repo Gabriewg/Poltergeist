@@ -122,6 +122,11 @@ antiga. Só o link novo, `poltergeist://`, é gerado daqui em diante.
   limite de banda que não atrapalha o vídeo. O celular envia pelo seletor do
   Android (SAF) e recebe em `Download/Poltergeist`; o PC recebe em
   `Downloads\Poltergeist`.
+- **Área de transferência nos dois sentidos** (texto, até 16 KiB): o botão
+  **Clip** no app envia o texto copiado no celular, pega o texto do PC e liga
+  ou desliga a sincronização automática nos dois sentidos. O caminho automático
+  ignora o texto que acabou de chegar (anti-eco) e não despeja no outro lado o
+  que já estava copiado antes de conectar.
 - **Credencial por aparelho** (`devices.json`): as conexões seguintes não pedem
   PIN; cada aparelho pode ser revogado no PC, encerrando na hora a sessão
   aberta (controle e arquivos).
@@ -148,6 +153,7 @@ antiga. Só o link novo, `poltergeist://`, é gerado daqui em diante.
 │   ├── desktop/                # tema, widgets, host, bandeja e diálogos
 │   ├── server.py               # TCP/TLS, captura, protocolo, descoberta e pareamento
 │   ├── files.py                # canal de arquivos (protocolo, .part, SHA-256, banda)
+│   ├── clipboard.py            # área de transferência do Windows (ctypes, só texto)
 │   ├── security.py             # PIN (PBKDF2), desafio HMAC, tokens, aparelhos e TLS
 │   ├── tray.py                 # ícone de bandeja do modo console
 │   ├── wininput.py             # injeção de mouse/teclado via SendInput
@@ -162,6 +168,7 @@ antiga. Só o link novo, `poltergeist://`, é gerado daqui em diante.
 │   ├── gerar_icone_exe.py      # gera .ico e brand.png a partir do icon.jpg
 │   ├── test_client.py          # cliente de teste (sem celular)
 │   ├── test_files.py           # testes do canal de arquivos (sem celular)
+│   ├── test_clip.py            # testes da área de transferência (sem celular)
 │   ├── test_pair.py            # testes do pareamento por QR e da credencial
 │   ├── bench*.py               # benchmarks de captura/codificação
 │   └── requirements.txt
@@ -506,9 +513,9 @@ Toda mensagem nos dois sentidos:
 | Tipo | Direção | Payload |
 |---|---|---|
 | `0x01` VIDEO | servidor → app | `[2 bytes cursorX][2 bytes cursorY][JPEG]` |
-| `0x02` SCREEN | servidor → app | JSON `{name, version, w, h, monitor, monitors, tls, codec, encoder, fps, bitrate, vw, vh, auto?, files_ok?, files?}` |
+| `0x02` SCREEN | servidor → app | JSON `{name, version, w, h, monitor, monitors, tls, codec, encoder, fps, bitrate, vw, vh, auto?, files_ok?, files?, clip_ok?}` |
 | `0x03` CURSOR | servidor → app | `[2 bytes cursorX][2 bytes cursorY]` (só o cursor) |
-| `0x10` HELLO | app → servidor | JSON `{v:4, name, width, quality, fps, bitrate, video, mac}` + `pid` (QR) ou `device` (aparelho) |
+| `0x10` HELLO | app → servidor | JSON `{v:4, name, width, quality, fps, bitrate, video, clip?, clip_auto?, mac}` + `pid` (QR) ou `device` (aparelho) |
 | `0x11` INPUT | app → servidor | JSON do evento |
 | `0x12` INFO | servidor → app | JSON `{warn?, on?, error?}` (aviso não fatal ou erro fatal) |
 | `0x13/0x14` PING/PONG | ambos | JSON `{ts}` (latência) |
@@ -517,6 +524,7 @@ Toda mensagem nos dois sentidos:
 | `0x17` VIDEO_H264 | servidor → app | `[2 bytes cursorX][2 bytes cursorY][1 byte flags][Annex-B]` (bit0 = keyframe) |
 | `0x18` VIDEO_CONFIG | servidor → app | `[2 bytes largura][2 bytes altura][SPS/PPS Annex-B]` |
 | `0x19` FILE_READY | servidor → app | JSON `{ok, max, chunk, rate, dir, resume}` |
+| `0x1A` CLIP | ambos | JSON `{"text":...}` (texto nos dois sentidos), `{"pull":true}` (pede o texto do PC), `{"auto":bool}` (sincronização automática); respostas `{"ok":true}`, `{"text":...}`, `{"empty":true}` ou `{"error":...}` |
 | `0x20` FILE_OFFER | ambos | JSON `{id, name, size, mtime, batch, index, total[, rel]}` |
 | `0x21` FILE_ACCEPT | ambos | JSON `{id, offset}` (`offset < 0` = recusado) |
 | `0x22` FILE_DATA | ambos | `[4 bytes id][4 bytes seq][dados]` (blocos de 64 KiB) |
@@ -532,6 +540,11 @@ Toda mensagem nos dois sentidos:
 cursor, entrada e o aviso `0x28`. Servidores antigos não mandam
 `files_ok` no `SCREEN` nem `0x28`; nesse caso o botão de arquivos fica
 desabilitado com a dica de atualizar o servidor.
+
+O `0x1A` também viaja na conexão de controle, mas **só depois que o app anuncia
+`"clip": true` no HELLO**; o servidor confirma com `clip_ok` no `SCREEN`. Apps
+antigos não mandam a capacidade e continuam recebendo só vídeo/entrada;
+servidores antigos não mandam `clip_ok`, e o botão **Clip** fica desabilitado.
 
 O `INFO` com `{"warn":"secure_desktop","on":true}` (UAC/bloqueio/login) ou
 `{"warn":"admin_window","on":true}` (janela elevada) é **não fatal**: o app
@@ -616,6 +629,29 @@ afetados por uma transferência.
 - **Console sem janela**: não há como perguntar, então ofertas do celular são
   recusadas na hora e registradas no log.
 
+### Área de transferência (texto, PC ↔ celular)
+
+O botão **Clip** usa a própria conexão de controle (tipo `0x1A`, JSON) e não
+interfere no vídeo nem no canal de arquivos.
+
+- **Celular → PC**: copie o texto em qualquer app. Com o envio automático
+  ligado, o app percebe a mudança (e confere de novo quando volta ao foco) e
+  grava no clipboard do PC; **Enviar texto do celular** faz o mesmo na hora. O
+  Android 10+ só entrega mudanças de clipboard com o app em primeiro plano.
+- **PC → celular**: com **Sincronizar automaticamente** ligado, o
+  servidor compara o `GetClipboardSequenceNumber` a cada 0,5 s e empurra o
+  texto novo; **Pegar texto do PC** força a leitura. O app aplica com
+  `setPrimaryClip`, então o texto pode ser colado em qualquer campo. Com o
+  switch desligado os dois sentidos automáticos param; os botões manuais
+  continuam funcionando.
+- **Anti-eco e baseline**: o texto recém-chegado não volta para o outro lado
+  (hash SHA-256 por sessão) e o conteúdo que já estava copiado ao conectar não
+  é enviado.
+- **Limite**: 16 KiB de UTF-8 por texto, para caber com folga no teto de
+  64 KiB das mensagens app → PC; textos vazios, não-texto e maiores que isso
+  são ignorados (o pull responde `{"error":"texto grande"}`). Imagens ficam
+  para uma versão futura.
+
 ### Handshake (PIN por desafio-resposta e credencial)
 
 1. O app abre **TLS 1.3** e confere a chave pública (SPKI) do servidor com a que
@@ -670,6 +706,14 @@ pastas/árvore; roda em loopback com sockets reais, sem celular):
 .venv\Scripts\python.exe test_files.py
 ```
 
+Testes da área de transferência (leitura/escrita real do clipboard do Windows
+via `ctypes`, texto vazio, sequência e hash anti-eco; o texto original é
+restaurado no fim e o teste é pulado fora do Windows):
+
+```powershell
+.venv\Scripts\python.exe test_clip.py
+```
+
 Lint (as mesmas regras que rodam no CI):
 
 ```powershell
@@ -677,13 +721,19 @@ Lint (as mesmas regras que rodam no CI):
 .venv\Scripts\python.exe -m ruff check .
 ```
 
-O CI (`.github/workflows/ci.yml`) roda o lint e os dois conjuntos de testes em
-cada PR e push na `main`.
+O CI (`.github/workflows/ci.yml`) roda o lint e os três conjuntos de testes
+(**47** no total: 20 do pareamento, 22 do canal de arquivos e 5 da área de
+transferência) em cada PR e push na `main`.
 
 Validação em aparelho real (Moto G86 5G, Android 16) por USB com `adb reverse`:
 envio e recebimento de pastas com subpastas nos dois sentidos, SHA-256 dos
 arquivos conferido, colisão renomeada para `nome (1).ext` e arquivo vazio
-ignorado (sem "falhou" no fim do lote).
+ignorado (sem "falhou" no fim do lote). A área de transferência também foi
+validada no aparelho: texto do PC chega automaticamente ao celular (e o botão
+**Clip** mostra o status), texto copiado no celular chega ao PC, o switch
+desligado bloqueia os dois sentidos automáticos, o envio/pegada manual continua
+funcionando, texto de 12.000 bytes passa e o de 20.000 é recusado nos dois
+sentidos.
 
 As dependências de runtime ficam em `requirements.in` (faixas) e o
 `requirements.txt` é o lock pinado. Para atualizar o lock:
@@ -862,7 +912,7 @@ remoto.
 - [ ] Áudio do PC → celular
 - [x] Transferência de arquivos (PC ↔ celular, sem nuvem, com retomada e limite
       de banda que não atrapalha o vídeo)
-- [ ] Sincronização da área de transferência (copiar e colar entre PC e celular)
+- [x] Sincronização da área de transferência (copiar e colar entre PC e celular)
 - [ ] Barra de teclas especiais (Esc, Tab, Win, F1–F12)
 - [ ] Atalhos personalizados e macros
 - [x] Reconexão automática no app quando a rede cai

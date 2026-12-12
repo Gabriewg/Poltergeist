@@ -134,6 +134,10 @@ rendering/gesture layer. No remote-desktop framework (VNC, RDP, WebRTC) is used.
   (SAF) and receives into `Download/Poltergeist`; the PC receives into
   `Downloads\Poltergeist`. Up to 5,000 files per batch (a whole folder tree at
   once), with one summary at the end instead of one notification per file.
+- **Two-way clipboard sync** (text, up to 16 KiB): the **Clip** button sends the
+  text copied on the phone, fetches the PC text and toggles automatic sync in
+  both directions. The automatic path skips text that just arrived (anti-echo) and
+  does not dump whatever was already copied before connecting.
 - **Per-device credential** (`devices.json`): later connections skip the PIN, and
   each device can be revoked on the PC, which drops its open session (control
   and files) immediately.
@@ -182,6 +186,8 @@ rendering/gesture layer. No remote-desktop framework (VNC, RDP, WebRTC) is used.
 │   ├── app.py                  # desktop window (Poltergeist.exe)
 │   ├── desktop/                # theme, widgets, host, tray and dialogs
 │   ├── server.py               # TCP/TLS, capture, protocol, discovery, pairing
+│   ├── files.py                # file channel (protocol, .part, SHA-256, bandwidth)
+│   ├── clipboard.py            # Windows clipboard (ctypes, text only)
 │   ├── security.py             # PIN (PBKDF2), HMAC challenge, tokens, devices, TLS
 │   ├── tray.py                 # console-mode system tray icon
 │   ├── wininput.py             # mouse/keyboard injection via SendInput
@@ -195,6 +201,8 @@ rendering/gesture layer. No remote-desktop framework (VNC, RDP, WebRTC) is used.
 │   ├── Poltergeist.spec        # PyInstaller recipe
 │   ├── gerar_icone_exe.py      # builds .ico and brand.png from icon.jpg
 │   ├── test_client.py          # headless test client (no phone needed)
+│   ├── test_files.py           # file-channel tests (no phone needed)
+│   ├── test_clip.py            # clipboard tests (no phone needed)
 │   ├── test_pair.py            # QR pairing and device-credential tests
 │   ├── bench*.py               # capture/encoding benchmarks
 │   └── requirements.txt
@@ -364,9 +372,9 @@ Every message in both directions:
 | Type | Direction | Payload |
 |---|---|---|
 | `0x01` VIDEO | server → app | `[2 bytes cursorX][2 bytes cursorY][JPEG]` |
-| `0x02` SCREEN | server → app | JSON `{name, version, w, h, monitor, monitors, tls, codec, encoder, fps, bitrate, vw, vh, auto?, files_ok?, files?}` |
+| `0x02` SCREEN | server → app | JSON `{name, version, w, h, monitor, monitors, tls, codec, encoder, fps, bitrate, vw, vh, auto?, files_ok?, files?, clip_ok?}` |
 | `0x03` CURSOR | server → app | `[2 bytes cursorX][2 bytes cursorY]` (cursor only) |
-| `0x10` HELLO | app → server | JSON `{v:4, name, width, quality, fps, bitrate, video, mac}` + `pid` (QR) or `device` |
+| `0x10` HELLO | app → server | JSON `{v:4, name, width, quality, fps, bitrate, video, clip?, clip_auto?, mac}` + `pid` (QR) or `device` |
 | `0x11` INPUT | app → server | Event JSON |
 | `0x12` INFO | server → app | JSON `{warn?, on?, error?}` (non-fatal warning or fatal error) |
 | `0x13/0x14` PING/PONG | both | JSON `{ts}` (latency) |
@@ -375,6 +383,7 @@ Every message in both directions:
 | `0x17` VIDEO_H264 | server → app | `[2 bytes cursorX][2 bytes cursorY][1 byte flags][Annex-B]` (bit0 = keyframe) |
 | `0x18` VIDEO_CONFIG | server → app | `[2 bytes width][2 bytes height][SPS/PPS Annex-B]` |
 | `0x19` FILE_READY | server → app | JSON `{ok, max, chunk, rate, dir, resume}` |
+| `0x1A` CLIP | both | JSON `{"text":...}` (text both ways), `{"pull":true}` (asks for the PC text), `{"auto":bool}` (automatic sync); answers `{"ok":true}`, `{"text":...}`, `{"empty":true}` or `{"error":...}` |
 | `0x20` FILE_OFFER | both | JSON `{id, name, size, mtime, batch, index, total[, rel]}` |
 | `0x21` FILE_ACCEPT | both | JSON `{id, offset}` (`offset < 0` = refused) |
 | `0x22` FILE_DATA | both | `[4 bytes id][4 bytes seq][data]` (64 KiB blocks) |
@@ -390,6 +399,12 @@ with `HELLO {"purpose":"files"}`. The control connection keeps only video,
 cursor, input and the `0x28` hint. Old servers send neither `files_ok` in
 `SCREEN` nor `0x28`; in that case the file button is disabled with a hint to
 update the server.
+
+`0x1A` also travels on the control connection, but **only after the app
+announces `"clip": true` in HELLO**; the server confirms with `clip_ok` in
+`SCREEN`. Old apps never send the capability and keep receiving only
+video/input; old servers do not send `clip_ok`, so the **Clip** button stays
+disabled.
 
 `INFO` with `{"warn":"secure_desktop","on":true}` (UAC/lock/login) or
 `{"warn":"admin_window","on":true}` (elevated window) is **non-fatal**: the app
@@ -475,6 +490,27 @@ never affected by a transfer.
 - **Windowless console mode**: there is no one to ask, so phone offers are
   refused immediately and logged.
 
+### Clipboard (text, PC ↔ phone)
+
+The **Clip** button uses the control connection itself (type `0x1A`, JSON) and
+does not touch the video or the file channel.
+
+- **Phone → PC**: copy text in any app. With auto-send on, the app notices the
+  change (and checks again when it regains focus) and writes it to the PC
+  clipboard; **Send phone text** does the same immediately. Android 10+ only
+  delivers clipboard changes while the app is in the foreground.
+- **PC → phone**: with **Sync automatically** on, the server
+  compares `GetClipboardSequenceNumber` every 0.5 s and pushes new text;
+  **Fetch PC text** forces a read. The app applies it with `setPrimaryClip`, so
+  it can be pasted into any field. Turning the switch off stops both automatic
+  directions; the manual buttons keep working.
+- **Anti-echo and baseline**: text that just arrived is not sent back (per
+  session SHA-256 hash) and whatever was already copied when connecting is not
+  pushed to the other side.
+- **Limit**: 16 KiB of UTF-8 per text, leaving room under the 64 KiB cap for
+  app → PC messages; empty, non-text and oversized content is ignored (pull
+  answers `{"error":"texto grande"}`). Images are left for a future version.
+
 ### Handshake
 
 1. The app opens **TLS 1.3** and compares the server's public key (SPKI) with the
@@ -550,13 +586,15 @@ Everything below runs without a phone:
 cd server
 .venv\Scripts\python.exe test_pair.py                      # 20 pairing tests
 .venv\Scripts\python.exe test_files.py                     # 22 file-channel tests
+.venv\Scripts\python.exe test_clip.py                      # 5 clipboard tests
 .venv\Scripts\python.exe test_client.py 127.0.0.1 8765 40 SEU_PIN
 .venv\Scripts\python.exe test_client.py 127.0.0.1 8765 120 SEU_PIN --video h264 --fps 60 --width 1280 --save-h264 frame.h264
 .venv\Scripts\python.exe test_client.py 127.0.0.1 8765 0 "" --show-fingerprint
 ```
 
-CI (`.github/workflows/ci.yml`) runs both suites above plus `ruff` on every PR
-and push to `main`. To run the lint locally (`ruff.toml` at the repo root):
+CI (`.github/workflows/ci.yml`) runs all three suites above plus `ruff` on every
+PR and push to `main` (**47** tests: 20 pairing, 22 file channel and 5
+clipboard). To run the lint locally (`ruff.toml` at the repo root):
 
 ```powershell
 .venv\Scripts\python.exe -m pip install -r requirements-dev.txt
@@ -593,6 +631,10 @@ Verified scenarios:
 - on a physical Moto G86 5G (Android 16) over USB (`adb reverse`): folder trees
   sent and received both ways with matching SHA-256, name collisions renamed to
   `name (1).ext`, and zero-byte files ignored without a "failed" batch;
+- clipboard on the same phone: PC text arrives automatically (the **Clip**
+  dialog shows the status), phone text reaches the PC, turning the switch off
+  blocks both automatic directions, manual send/fetch still works, a 12,000-byte
+  text goes through and a 20,000-byte one is refused both ways;
 - DXGI failure falls back to GDI and recovers without dropping the session.
 
 ## Known limitations
@@ -631,7 +673,7 @@ same approach used by mainstream remote-access tools.
       a modest PC delivers ~45–50 fps at 720p60; 30 fps remains guaranteed.
 - [ ] PC audio → phone
 - [x] File transfer (drag and drop)
-- [ ] Clipboard sync (copy and paste between PC and phone)
+- [x] Clipboard sync (copy and paste between PC and phone)
 - [ ] Special-keys bar (Esc, Tab, Win, F1–F12)
 - [ ] Custom shortcuts and macros
 - [x] Automatic reconnect in the app when the network drops
