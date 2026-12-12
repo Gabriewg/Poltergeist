@@ -253,6 +253,9 @@ class Broker:
         self.log = log or logging.getLogger("poltergeist.service")
         self.dynamic = dynamic
         self._server: PipeServer | None = None
+        # SIDs que ja' receberam consulta no processo do broker (evita ACEs
+        # duplicadas ao recriar o pipe na troca de sessao).
+        self._query_sids: set[str] = set()
 
     def serve(self, stop: threading.Event) -> None:
         if not self.dynamic and not self.cfg.enabled:
@@ -284,6 +287,7 @@ class Broker:
                 continue
             self.policy = policy
             if self._server is None:
+                self._grant_process_query(policy.expected_sid)
                 sddl = acl.build_sddl(policy.expected_sid)
                 try:
                     self._server = PipeServer(
@@ -332,6 +336,22 @@ class Broker:
                 self._close_server()
             if not self.dynamic:
                 break
+
+    def _grant_process_query(self, sid: str) -> None:
+        """Deixa o usuario interativo consultar este processo (caminho/hash).
+
+        Só leitura: `PROCESS_QUERY_LIMITED_INFORMATION` não permite terminar nem
+        alterar o broker. Sem isso o app sem elevação não consegue verificar a
+        identidade do servidor do pipe e o caminho privilegiado nunca sobe.
+        """
+        if sid in self._query_sids:
+            return
+        try:
+            acl.allow_process_query(sid)
+        except OSError as exc:
+            self.log.error("nao foi possivel conceder consulta do processo: %s", exc)
+            return
+        self._query_sids.add(sid)
 
     def _close_server(self) -> None:
         if self._server is not None:

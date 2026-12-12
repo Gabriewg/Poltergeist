@@ -236,13 +236,23 @@ class PipeConnection:
         if escritos.value != len(data):
             raise PipeError(f"escrita parcial: {escritos.value}/{len(data)}")
 
-    def send_message(self, mtype: int, payload: bytes = b"") -> None:
-        self.send(framing.pack(mtype, payload))
+    def send_message(
+        self, mtype: int, payload: bytes = b"", *, max_size: int | None = None
+    ) -> None:
+        # Quadros de video passam do limite de controle (64 KiB): sem isso o
+        # agente gerava o quadro e fechava a conexao ao tentar envia-lo.
+        if max_size is None:
+            max_size = (
+                framing.MAX_FRAME if mtype == framing.FRAME else framing.MAX_CONTROL
+            )
+        self.send(framing.pack(mtype, payload, max_size=max_size))
 
     def recv_message(
         self, *, max_bytes: int = DEFAULT_BUFFER, timeout_ms: int = 5000
     ) -> tuple[int, bytes]:
-        return framing.unpack(self.recv(max_bytes=max_bytes, timeout_ms=timeout_ms))
+        return framing.unpack(
+            self.recv(max_bytes=max_bytes, timeout_ms=timeout_ms), max_size=max_bytes
+        )
 
     # ------------------------------------------------------- identidade
 

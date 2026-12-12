@@ -20,7 +20,18 @@ import threading
 import time
 from pathlib import Path
 
-from service import acl, agent, broker, config, desktop, framing, identity, pipe, protocol
+from service import (
+    acl,
+    agent,
+    broker,
+    config,
+    desktop,
+    framing,
+    identity,
+    pipe,
+    protocol,
+    winsvc,
+)
 from service import client as service_client
 
 FALHAS = 0
@@ -192,6 +203,26 @@ def testes_acl() -> None:
     check(
         "SDDL do agente exige require_user=False",
         espera_erro(acl.validate_sddl, sistema),
+    )
+    for nome, sddl in (
+        ("pasta instalada", winsvc.INSTALL_DIR_SDDL),
+        ("binarios instalados", winsvc.INSTALL_FILE_SDDL),
+        ("manifesto", winsvc.MANIFEST_SDDL),
+    ):
+        check(
+            f"{nome}: leitura/execucao para Users",
+            "BU" in sddl and acl.validate_sddl(sddl, require_user=False) == sddl,
+        )
+    check(
+        "pasta de dados: Administradores herdam escrita",
+        "(A;OICI;GA;;;BA)" in config._DIR_SDDL
+        and acl.validate_sddl(config._DIR_SDDL, require_user=False) == config._DIR_SDDL,
+    )
+    # O app sem elevacao precisa consultar o processo do broker (imagem/hash).
+    acl.allow_process_query(acl.current_sid())
+    check(
+        "processo do broker consultavel apos allow_process_query",
+        identity.process_image(os.getpid()).casefold().endswith(".exe"),
     )
 
 
@@ -578,7 +609,7 @@ def testes_pipe() -> None:
     sddl = acl.build_sddl(sid, owner=sid)
     nome = f"poltergeist-test-{os.getpid()}-{int(time.time() * 1000)}"
     stop = threading.Event()
-    servidor = pipe.PipeServer(nome, sddl=sddl, stop=stop)
+    servidor = pipe.PipeServer(nome, sddl=sddl, stop=stop, buffer=framing.MAX_FRAME)
     fila: queue.Queue = queue.Queue()
 
     def aceitar() -> None:
@@ -596,6 +627,11 @@ def testes_pipe() -> None:
         servidor.close()
         check("conectar no pipe", False, str(exc))
         return
+    check("dono do pipe", acl.pipe_owner_sid(handle) == sid)
+    check(
+        "identidade do servidor pelo dono do pipe",
+        identity.describe_pipe_server(handle).sid == sid,
+    )
     estado, item = fila.get(timeout=10)
     check("servidor aceitou", estado == "ok")
     if estado != "ok":
@@ -638,6 +674,24 @@ def testes_pipe() -> None:
             mtype == framing.ERROR
             and protocol.parse_error(payload)["code"] == "unavailable",
         )
+        # Quadros de video passam do limite de controle (64 KiB); o pipe tem
+        # que aceitar FRAME ate' MAX_FRAME sem fechar a conexao.
+        grande = b"F" * (framing.MAX_CONTROL + 4096)
+        servidor_conn.send_message(framing.FRAME, grande)
+        mtype, payload = cliente.recv_message(max_bytes=framing.MAX_FRAME)
+        check(
+            "FRAME acima do limite de controle",
+            mtype == framing.FRAME and payload == grande,
+        )
+        try:
+            servidor_conn.send_message(
+                framing.PING, b"x" * (framing.MAX_CONTROL + 1)
+            )
+        except framing.FrameError:
+            recusado = True
+        else:
+            recusado = False
+        check("controle acima do limite ainda recusado", recusado)
     finally:
         cliente.close()
         servidor_conn.close()

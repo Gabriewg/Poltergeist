@@ -146,6 +146,9 @@ KEEPALIVE = 1.0  # reenvia o ultimo quadro parado a cada 1s (seguranca)
 IDLE_PROBE_INTERVAL = 0.18  # s entre conferidas do GDI com a tela parada
 IDLE_HEARTBEAT = 0.5  # s: reenvia um quadro parado so' para o app nao zerar o fps
 DXGI_STALE_RECREATE = 3.0  # s: recria o duplicador parado (uma vez por episodio)
+# Troca para o desktop seguro: a captura normal pode ficar presa. O timeout
+# devolve o controle ao loop para avisar o app e entrar no caminho do UAC.
+CAPTURE_TIMEOUT = 2.0
 
 # Controle de fluxo. Se o cliente nao acompanha (4G, Wi-Fi ruim), o buffer de
 # escrita do socket cresce e cada frame novo entra atras de varios antigos: a
@@ -1560,7 +1563,16 @@ class Server:
                     changed = False
                 bbox = wininput.virtual_bounds()
             else:
-                jpeg, changed = await self.grabber.capture(session.width, session.quality)
+                # A troca para o desktop seguro pode prender o Desktop
+                # Duplication; sem timeout o loop nao volta para avisar o app
+                # nem para usar o caminho do agente.
+                try:
+                    jpeg, changed = await asyncio.wait_for(
+                        self.grabber.capture(session.width, session.quality),
+                        timeout=CAPTURE_TIMEOUT,
+                    )
+                except TimeoutError:
+                    jpeg, changed = None, False
                 last_secure = None
                 bbox = self.grabber.bbox
             now = time.perf_counter()
@@ -1668,9 +1680,19 @@ class Server:
                 congested = False
                 log("rede recuperada")
 
-            chunk = await self.grabber.capture_h264(
-                session.width, session.fps, session.bitrate, force_key
-            )
+            try:
+                chunk = await asyncio.wait_for(
+                    self.grabber.capture_h264(
+                        session.width, session.fps, session.bitrate, force_key
+                    ),
+                    timeout=CAPTURE_TIMEOUT,
+                )
+            except TimeoutError:
+                # Troca para o desktop seguro: reancora e deixa o dispatcher
+                # ver o UAC no proximo laco (o aviso ja' sai antes da captura).
+                force_key = True
+                deadline = time.perf_counter()
+                continue
             force_key = False
 
             csd = chunk.csd

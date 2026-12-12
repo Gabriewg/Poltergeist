@@ -40,6 +40,26 @@ O histórico detalhado de cada mudança fica no `git log`.
 - **Decisão D5** no projeto do serviço: Python 3.12 + `ctypes`, sem `pywin32` e
   sem .NET.
 
+### Corrigido
+
+- **ACL da instalação do serviço**: `%ProgramFiles%\Poltergeist`, os binários e
+  o `manifest.json` passam a permitir leitura/execução para Usuários (escrita
+  continua só para SYSTEM/Administradores). Sem isso o app não elevado não
+  conseguia abrir o próprio `.exe` nem ler o manifesto para conferir o hash do
+  serviço.
+- **Identidade do servidor do pipe**: o cliente confere o SID dono do pipe
+  (`S-1-5-18`) em vez de abrir o token do processo `SYSTEM`; o broker concede
+  ao usuário interativo apenas `PROCESS_QUERY_LIMITED_INFORMATION`, suficiente
+  para ler o caminho/hash e insuficiente para terminar ou alterar o serviço.
+- **Quadros do agente no pipe**: `FRAME` usa o limite de 8 MiB no envio e na
+  leitura; antes o quadro BGRA do UAC (~1,8 MB) era recusado pelo limite de
+  controle de 64 KiB e o agente fechava a conexão.
+- **Captura do UAC com vídeo ativo**: um timeout de 2 s na captura normal
+  devolve o controle ao loop quando o Desktop Duplication prende na troca para
+  o desktop seguro, permitindo avisar o app e usar o caminho do agente.
+- **Parada do serviço**: `ControlService(STOP)` tolera o erro 109 e aguarda o
+  SCM reportar `STOPPED`.
+
 ## [2.3.2] - 2026-12-12
 
 ### Adicionado
