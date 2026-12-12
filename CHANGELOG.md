@@ -3,6 +3,25 @@
 Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 O histórico detalhado de cada mudança fica no `git log`.
 
+## [Não lançado]
+
+### Adicionado
+
+- **Esqueleto do serviço do Windows (`SYSTEM`) para UAC e janelas elevadas**
+  (Fase 1, atrás de flag desligada por padrão): host do SCM em Python/`ctypes`,
+  named pipe local com `PIPE_REJECT_REMOTE_CLIENTS` e
+  `FILE_FLAG_FIRST_PIPE_INSTANCE`, DACL por SID, validação de PID/sessão/SID/
+  caminho/hash, HELLO/PING e auditoria. O broker **não** captura tela nem injeta
+  entrada nesta fase: `CAPTURE`, `INPUT` e `DESKTOP` são recusados com `ERROR`,
+  e as capacidades anunciadas são todas `false`. A rede continua fora do
+  processo privilegiado e o serviço é opt-in, instalado por elevação explícita.
+- **Build e testes do serviço**: `server/PoltergeistService.spec`,
+  `server/build-service.bat` e `server/test_service.py` (enquadramento,
+  protocolo, SDDL, identidade, configuração, máquina de estados do broker e
+  round-trip real no pipe). O CI roda os testes sem admin.
+- **Decisão D5** no projeto do serviço: Python 3.12 + `ctypes`, sem `pywin32` e
+  sem .NET.
+
 ## [2.3.2] - 2026-12-12
 
 ### Adicionado

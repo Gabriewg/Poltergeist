@@ -587,14 +587,15 @@ cd server
 .venv\Scripts\python.exe test_pair.py                      # 20 pairing tests
 .venv\Scripts\python.exe test_files.py                     # 22 file-channel tests
 .venv\Scripts\python.exe test_clip.py                      # 5 clipboard tests
+.venv\Scripts\python.exe test_service.py                   # service phase 1 tests
 .venv\Scripts\python.exe test_client.py 127.0.0.1 8765 40 SEU_PIN
 .venv\Scripts\python.exe test_client.py 127.0.0.1 8765 120 SEU_PIN --video h264 --fps 60 --width 1280 --save-h264 frame.h264
 .venv\Scripts\python.exe test_client.py 127.0.0.1 8765 0 "" --show-fingerprint
 ```
 
-CI (`.github/workflows/ci.yml`) runs all three suites above plus `ruff` on every
-PR and push to `main` (**47** tests: 20 pairing, 22 file channel and 5
-clipboard). To run the lint locally (`ruff.toml` at the repo root):
+CI (`.github/workflows/ci.yml`) runs all suites above plus `ruff` on every
+PR and push to `main` (47 tests in the three original suites, plus the service
+phase 1 checks). To run the lint locally (`ruff.toml` at the repo root):
 
 ```powershell
 .venv\Scripts\python.exe -m pip install -r requirements-dev.txt

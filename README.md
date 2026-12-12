@@ -714,6 +714,14 @@ restaurado no fim e o teste é pulado fora do Windows):
 .venv\Scripts\python.exe test_clip.py
 ```
 
+Testes do serviço (Fase 1: enquadramento, protocolo, SDDL, identidade,
+configuração, máquina de estados e um round-trip real no named pipe; não
+instalam nada e não precisam de admin):
+
+```powershell
+.venv\Scripts\python.exe test_service.py
+```
+
 Lint (as mesmas regras que rodam no CI):
 
 ```powershell

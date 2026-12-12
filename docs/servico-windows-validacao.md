@@ -27,7 +27,10 @@ só os testes unitários.
 | 1.4 | Usar o app normalmente | Vídeo, arquivos, clipboard e pareamento iguais ao 2.3.2 |
 | 1.5 | Ver o log do serviço | Instalação e início registrados, sem segredos |
 | 1.6 | Conectar ao pipe como usuário **B** | `ACCESS_DENIED` |
-| 1.7 | Desinstalar | Serviço e binários removidos; dados do usuário intactos |
+| 1.7 | Procurar `\\.\pipe\poltergeist-broker-v1` com a flag off | **Não existe** (pipe só sobe com o modo ligado) |
+| 1.8 | `--set-enabled on` sem elevação | Negado; nada muda |
+| 1.9 | Conferir `manifest.json` e a DACL de `%ProgramData%\Poltergeist` | Hash do `.exe` confere; DACL só SYSTEM/Administradores |
+| 1.10 | Desinstalar | Serviço e binários removidos; dados do usuário intactos |
 
 ## 2. UAC somente leitura e janelas elevadas (Fase 2)
 
