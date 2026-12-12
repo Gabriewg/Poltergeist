@@ -44,6 +44,9 @@ só os testes unitários.
 | 2.6 | Trocar para o usuário **B** | Sessão de **A** não vaza; agente re-targeta; logs |
 | 2.7 | Voltar para **A** | Captura/entrada voltam à sessão correta |
 | 2.8 | Desligar o interruptor | Agente encerra; banner some; comportamento 2.3.2 |
+| 2.9 | Fechar o app e esperar ~30 s | Agente não fica vivo sem cliente (invariante I4); `tasklist` sem `PoltergeistService` na sessão |
+| 2.10 | Abrir o app de novo e usar a janela elevada | Novo agente sobe sob demanda; entrada volta a funcionar |
+| 2.11 | Logoff/login com o serviço ligado | Broker recria o pipe para a nova sessão sem reiniciar o serviço |
 
 ## 3. Clique no UAC e hardening (Fase 3)
 

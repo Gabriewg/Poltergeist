@@ -30,14 +30,19 @@ class ServiceConfig:
     uac: bool = False           # permitir clicar no UAC
     schema: int = SCHEMA
 
-    def capabilities(self) -> dict[str, bool]:
-        """O que o broker anuncia. Na Fase 1 nada privilegiado esta ativo."""
+    def capabilities(self) -> dict[str, bool | int]:
+        """O que o broker/agente anunciam.
+
+        A captura do UAC existe a partir da Fase 2 (somente leitura). Nesta
+        fase a entrada so' vale para janelas elevadas: o clique no UAC fica
+        para a Fase 3, mesmo que o JSON de configuracao tenha `uac:true`.
+        """
         return {
-            "capture": False,
-            "input": False,
-            "elevated": False,
+            "capture": bool(self.enabled),
+            "input": bool(self.enabled and self.elevated),
+            "elevated": bool(self.enabled and self.elevated),
             "uac": False,
-            "phase": 1,
+            "phase": 2,
         }
 
 

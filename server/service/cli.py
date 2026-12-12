@@ -23,7 +23,7 @@ from pathlib import Path
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from service import acl, broker, config as service_config, winsvc  # noqa: E402
+from service import agent, acl, broker, config as service_config, winsvc  # noqa: E402
 
 
 def _logger(verbose: bool = False) -> logging.Logger:
@@ -96,6 +96,13 @@ def _config_command(args: argparse.Namespace) -> int:
             print("UAC so' sera' habilitavel na fase 3; nada alterado")
             return 2
         cfg.uac = False
+    if args.set_elevated:
+        if args.set_elevated == "on" and not cfg.enabled:
+            print("ligue o modo privilegiado primeiro (--set-enabled on)")
+            return 2
+        cfg.elevated = args.set_elevated == "on"
+        if not cfg.elevated:
+            cfg.uac = False
     if args.set_enabled:
         cfg.enabled = args.set_enabled == "on"
         if not cfg.enabled:
@@ -124,6 +131,7 @@ def build_parser() -> argparse.ArgumentParser:
     grupo.add_argument("--stop", action="store_true", help="para o servico")
     grupo.add_argument("--status", action="store_true", help="estado do servico")
     grupo.add_argument("--console", action="store_true", help="roda o broker no console")
+    grupo.add_argument("--agent", action="store_true", help=argparse.SUPPRESS)
     grupo.add_argument("--service", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--exe", help="executavel a registrar (padrao: o atual)")
     parser.add_argument("--enable", action="store_true", help="console: forca modo ligado")
@@ -137,6 +145,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--set-enabled",
         choices=("on", "off"),
         help="grava o interruptor do modo privilegiado (requer admin)",
+    )
+    parser.add_argument(
+        "--set-elevated",
+        choices=("on", "off"),
+        help="liga/desliga a entrada em janelas elevadas (requer admin)",
     )
     parser.add_argument(
         "--set-uac",
@@ -175,9 +188,11 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.console:
             return _console(args)
+        if args.agent:
+            return agent.serve(threading.Event())
         if args.service:
             return winsvc.run_service()
-        if args.set_enabled or args.set_uac:
+        if args.set_enabled or args.set_elevated or args.set_uac:
             return _config_command(args)
         build_parser().print_help()
         return 0

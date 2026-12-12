@@ -82,6 +82,11 @@ def validate_sid(sid: str) -> str:
     return sid
 
 
+def build_system_sddl() -> str:
+    """SDDL do pipe do agente: somente SYSTEM e Administradores."""
+    return "O:SYG:SYD:P(A;;GA;;;SY)(A;;GA;;;BA)"
+
+
 def build_sddl(user_sid: str, *, owner: str = "SY") -> str:
     """SDDL do pipe: dono SYSTEM, DACL protegida, GA para SYSTEM/BA/usuario."""
     sid = validate_sid(user_sid)
@@ -297,13 +302,13 @@ advapi32.GetNamedSecurityInfoW.argtypes = (
 advapi32.GetNamedSecurityInfoW.restype = wintypes.DWORD
 
 
-def make_security_attributes(sddl: str):
+def make_security_attributes(sddl: str, *, require_user: bool = True):
     """Devolve (SECURITY_ATTRIBUTES, ponteiro do SD) para CreateNamedPipeW.
 
     Quem chama precisa manter o ponteiro do SD vivo enquanto o objeto existir e
     liberar com `free_security_descriptor`.
     """
-    validate_sddl(sddl)
+    validate_sddl(sddl, require_user=require_user)
     return _security_attributes(sddl)
 
 

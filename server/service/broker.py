@@ -1,13 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Broker do servico: handshake, estado e recusa do que ainda nao existe.
+"""Broker do servico: ponte autenticada entre o servidor e o agente.
 
-A Fase 1 nao captura tela nem injeta entrada. O broker:
+O broker roda na sessao 0 e nao captura tela: ele valida a identidade do
+servidor (sessao/SID/imagem/hash), conversa com o agente na sessao ativa por um
+pipe restrito a `SYSTEM` e repassa `DESKTOP`, `CAPTURE` e `INPUT`.
 
 - cria o pipe somente quando o modo esta' ligado na configuracao;
-- valida sessao, SID, caminho e (se houver manifesto) hash do cliente;
-- responde `HELLO_OK` com todas as capacidades em `false`;
-- responde `PING` e recusa `CAPTURE`/`INPUT`/`DESKTOP` com `ERROR`;
-- registra cada conexao no log de auditoria.
+- responde `HELLO_OK` com as capacidades reais (captura, UAC, elevado);
+- conecta/recria o agente sob demanda, se o supervisor ainda nao o fez;
+- registra cada conexao e cada bloco de entrada privilegiada.
 """
 
 from __future__ import annotations
@@ -15,27 +16,124 @@ from __future__ import annotations
 import logging
 import os
 import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import acl, config as service_config, framing, identity, protocol
-from .pipe import PipeClosed, PipeError, PipeServer, PipeTimeout
+from . import acl, agentmgr, config as service_config, framing, identity, protocol
+from . import client as service_client
+from .pipe import PIPE_PREFIX, PipeClosed, PipeConnection, PipeError, PipeServer, PipeTimeout
 
 PIPE_NAME = "poltergeist-broker-v1"
+AGENT_PIPE_NAME = "poltergeist-agent-v1"
+SERVICE_CLIENT = "PoltergeistService.exe"
 INSTALL_DIR_ENV = "POLTERGEIST_INSTALL_DIR"
 DEFAULT_INSTALL_DIR = r"C:\Program Files\Poltergeist"
 DEFAULT_CLIENT = "Poltergeist.exe"
 HANDSHAKE_TIMEOUT_MS = 5000
-IDLE_TIMEOUT_MS = 30000
+IDLE_TIMEOUT_MS = 120000
+
+
+class AgentBridge:
+    """Conexao do broker (SYSTEM, sessao 0) com o agente (SYSTEM, sessao ativa)."""
+
+    def __init__(self, policy: "BrokerPolicy", log: logging.Logger) -> None:
+        self.policy = policy
+        self.log = log
+        self.conn: PipeConnection | None = None
+
+    def _connect(self) -> None:
+        if self.conn is not None:
+            return
+        # O agente nao fica vivo sem cliente (I4): o supervisor o cria quando
+        # este pedido acorda o processo. Ate' ele subir, tentamos por ~10 s.
+        handle = None
+        ultimo: Exception | None = None
+        for _ in range(20):
+            agentmgr.request_agent()
+            try:
+                handle = service_client._open(PIPE_PREFIX + AGENT_PIPE_NAME, 500)
+                break
+            except service_client.ClientError as exc:
+                ultimo = exc
+                time.sleep(0.5)
+        if handle is None:
+            raise PipeError(f"agente indisponivel: {ultimo}")
+        conn = PipeConnection(handle)
+        try:
+            quem = identity.describe_pipe_server(handle)
+            identity.validate_identity(
+                quem,
+                expected_sid="S-1-5-18",
+                expected_session=self.policy.expected_session,
+                allowed_dir=self.policy.allowed_dir,
+                allowed_name=SERVICE_CLIENT,
+                expected_sha256=None,
+            )
+            conn.send_message(
+                framing.HELLO,
+                protocol.hello(
+                    os.getpid(), self.policy.expected_session, _nonce()
+                ),
+            )
+            mtype, payload = conn.recv_message(timeout_ms=5000)
+            if mtype == framing.ERROR:
+                erro = protocol.parse_error(payload)
+                raise PipeError(f"agente recusou HELLO: {erro['code']}")
+            if mtype != framing.HELLO_OK:
+                raise PipeError(f"resposta inesperada do agente: {mtype:#x}")
+            protocol.parse_hello_ok(payload)
+        except BaseException:
+            conn.close()
+            raise
+        self.conn = conn
+        self.log.info("agente conectado pid=%s imagem=%s", quem.pid, quem.image)
+
+    def request(
+        self, mtype: int, payload: bytes, *, timeout_ms: int = 5000
+    ) -> tuple[int, bytes]:
+        self._connect()
+        assert self.conn is not None
+        try:
+            self.conn.send_message(mtype, payload)
+            grande = mtype == framing.CAPTURE
+            return self.conn.recv_message(
+                max_bytes=framing.MAX_FRAME if grande else framing.MAX_CONTROL,
+                timeout_ms=max(timeout_ms, 10000) if grande else timeout_ms,
+            )
+        except (PipeClosed, PipeTimeout):
+            self.close()
+            raise
+
+    def close(self) -> None:
+        if self.conn is not None:
+            try:
+                self.conn.send_message(framing.STOP, b"{}")
+            except PipeError:
+                pass
+            self.conn.close()
+            self.conn = None
+
+
+def _nonce() -> str:
+    return os.urandom(16).hex()
 
 
 class BrokerSession:
     """Maquina de estados pura de uma conexao (testavel sem pipe)."""
 
-    def __init__(self, cfg: service_config.ServiceConfig, session: int, desktop: str = "Default"):
+    def __init__(
+        self,
+        cfg: service_config.ServiceConfig,
+        session: int,
+        desktop: str = "Default",
+        *,
+        agent: "AgentBridge | None" = None,
+    ):
         self.cfg = cfg
         self.session = session
         self.desktop = desktop
+        self.agent = agent
         self.hello = False
         self.closed = False
         self.pid = 0
@@ -65,12 +163,26 @@ class BrokerSession:
             return framing.PONG, protocol.pong(ts)
         if mtype == framing.STOP:
             self.closed = True
+            if self.agent is not None:
+                self.agent.close()
             return None
         if mtype in (framing.CAPTURE, framing.INPUT, framing.DESKTOP):
-            return framing.ERROR, protocol.error(
-                "disabled", "captura/entrada ainda nao implementadas (fase 1)"
-            )
+            if not self.cfg.enabled:
+                return framing.ERROR, protocol.error("disabled", "modo privilegiado desligado")
+            if self.agent is None:
+                return framing.ERROR, protocol.error("unavailable", "agente indisponivel")
+            try:
+                return self.agent.request(mtype, payload)
+            except (PipeClosed, PipeTimeout, PipeError, identity.IdentityError, OSError) as exc:
+                self.log_info("falha ao falar com o agente: %s", exc)
+                return framing.ERROR, protocol.error("agent_error", str(exc)[:200])
         return framing.ERROR, protocol.error("bad_type", "tipo nao permitido neste canal")
+
+    def log_info(self, msg: str, *args) -> None:
+        # A maquina de estados pura nao tem logger; o broker instala um opcional.
+        logger = getattr(self, "logger", None)
+        if logger is not None:
+            logger.info(msg, *args)
 
 
 @dataclass
@@ -134,67 +246,108 @@ class Broker:
         policy: BrokerPolicy | None,
         *,
         log: logging.Logger | None = None,
+        dynamic: bool = False,
     ) -> None:
         self.cfg = cfg
         self.policy = policy
         self.log = log or logging.getLogger("poltergeist.service")
+        self.dynamic = dynamic
         self._server: PipeServer | None = None
 
     def serve(self, stop: threading.Event) -> None:
-        if not self.cfg.enabled:
+        if not self.dynamic and not self.cfg.enabled:
             self.log.info("modo privilegiado desligado: pipe nao criado")
             stop.wait()
             return
-        if self.policy is None:
-            self.log.warning("modo ligado, mas sem sessao ativa: broker fica ocioso")
-            stop.wait()
-            return
-        sddl = acl.build_sddl(self.policy.expected_sid)
-        try:
-            self._server = PipeServer(PIPE_NAME, sddl=sddl, stop=stop)
-        except OSError as exc:
-            self.log.error("nao foi possivel criar o pipe: %s", exc)
-            stop.wait()
-            return
-        self.log.info(
-            "pipe escutando em %s (sessao=%s sid=%s)",
-            self._server.path,
-            self.policy.expected_session,
-            self.policy.expected_sid,
-        )
-        try:
-            while not stop.is_set():
-                try:
-                    conn = self._server.accept()
-                except PipeClosed:
+        while not stop.is_set():
+            # No servico, relê a configuracao: ligar/desligar o interruptor
+            # vale sem reiniciar o servico (o agente tambem relê a cada pedido).
+            cfg = service_config.load() if self.dynamic else self.cfg
+            if not cfg.enabled:
+                self._close_server()
+                if not self.dynamic:
+                    stop.wait()
                     break
+                if stop.wait(1.0):
+                    break
+                continue
+            policy = self.policy
+            if self.dynamic or policy is None:
+                # Sessao ativa pode mudar (troca de usuario). Fail closed: se
+                # nao houver sessao, o pipe nao existe.
+                policy = resolve_policy(log=self.log)
+            if policy is None:
+                self._close_server()
+                self.log.warning("modo ligado, mas sem sessao ativa; aguardando")
+                if stop.wait(2.0):
+                    break
+                continue
+            self.policy = policy
+            if self._server is None:
+                sddl = acl.build_sddl(policy.expected_sid)
+                try:
+                    self._server = PipeServer(
+                        PIPE_NAME, sddl=sddl, stop=stop, buffer=framing.MAX_FRAME
+                    )
                 except OSError as exc:
-                    self.log.error("aceitar conexao falhou: %s", exc)
-                    if stop.wait(1.0):
+                    self.log.error("nao foi possivel criar o pipe: %s", exc)
+                    if stop.wait(2.0):
                         break
                     continue
-                if conn is None:
-                    continue
-                try:
-                    self._serve_client(conn)
-                except (PipeClosed, PipeTimeout, PipeError, framing.FrameError) as exc:
-                    self.log.info("conexao encerrada: %s", exc)
-                except Exception:  # nunca derrubar o servico por um cliente
-                    self.log.exception("erro inesperado no cliente do pipe")
-                finally:
-                    conn.close()
-        finally:
+                self.log.info(
+                    "pipe escutando em %s (sessao=%s sid=%s)",
+                    self._server.path,
+                    policy.expected_session,
+                    policy.expected_sid,
+                )
+            try:
+                while not stop.is_set():
+                    if self.dynamic and not service_config.load().enabled:
+                        self.log.info("modo desligado; fechando o pipe")
+                        break
+                    if self.dynamic and acl.active_console_session() != policy.expected_session:
+                        self.log.info("sessao ativa mudou; recriando o pipe")
+                        break
+                    try:
+                        conn = self._server.accept(timeout_ms=1000)
+                    except PipeClosed:
+                        break
+                    except OSError as exc:
+                        self.log.error("aceitar conexao falhou: %s", exc)
+                        if stop.wait(1.0):
+                            break
+                        continue
+                    if conn is None:
+                        continue
+                    atual = service_config.load() if self.dynamic else self.cfg
+                    try:
+                        self._serve_client(conn, policy, atual)
+                    except (PipeClosed, PipeTimeout, PipeError, framing.FrameError) as exc:
+                        self.log.info("conexao encerrada: %s", exc)
+                    except Exception:  # nunca derrubar o servico por um cliente
+                        self.log.exception("erro inesperado no cliente do pipe")
+                    finally:
+                        conn.close()
+            finally:
+                self._close_server()
+            if not self.dynamic:
+                break
+
+    def _close_server(self) -> None:
+        if self._server is not None:
             self._server.close()
             self._server = None
             self.log.info("pipe encerrado")
 
-    def _serve_client(self, conn) -> None:
+    def _serve_client(
+        self, conn, policy: BrokerPolicy, cfg: service_config.ServiceConfig
+    ) -> None:
         try:
             who = conn.client_identity()
         except OSError as exc:
             self.log.warning("cliente recusado: identidade indisponivel (%s)", exc)
             return
-        if not self._authorize(who):
+        if not self._authorize(who, policy):
             return
         self.log.info(
             "cliente aceito pid=%s sessao=%s sid=%s imagem=%s hash=%s",
@@ -204,39 +357,43 @@ class Broker:
             who.image,
             (who.sha256 or "-")[:16],
         )
-        sessao = BrokerSession(self.cfg, self.policy.expected_session)
-        mtype, payload = conn.recv_message(timeout_ms=HANDSHAKE_TIMEOUT_MS)
-        resposta = sessao.handle(mtype, payload)
-        if resposta is None:
-            return
-        conn.send_message(*resposta)
-        while not sessao.closed:
-            try:
-                mtype, payload = conn.recv_message(timeout_ms=IDLE_TIMEOUT_MS)
-            except PipeTimeout:
-                self.log.info("cliente ocioso: encerrando sessao do pipe")
-                return
+        bridge = AgentBridge(policy, self.log)
+        sessao = BrokerSession(cfg, policy.expected_session, agent=bridge)
+        sessao.logger = self.log
+        try:
+            mtype, payload = conn.recv_message(timeout_ms=HANDSHAKE_TIMEOUT_MS)
             resposta = sessao.handle(mtype, payload)
             if resposta is None:
                 return
             conn.send_message(*resposta)
-            if resposta[0] == framing.ERROR:
-                self.log.info(
-                    "protocolo recusou tipo=%s: %s",
-                    mtype,
-                    protocol.parse_error(resposta[1])["code"],
-                )
+            while not sessao.closed:
+                try:
+                    mtype, payload = conn.recv_message(timeout_ms=IDLE_TIMEOUT_MS)
+                except PipeTimeout:
+                    self.log.info("cliente ocioso: encerrando sessao do pipe")
+                    return
+                resposta = sessao.handle(mtype, payload)
+                if resposta is None:
+                    return
+                conn.send_message(*resposta)
+                if resposta[0] == framing.ERROR:
+                    self.log.info(
+                        "protocolo recusou tipo=%s: %s",
+                        mtype,
+                        protocol.parse_error(resposta[1])["code"],
+                    )
+        finally:
+            bridge.close()
 
-    def _authorize(self, who: identity.Identity) -> bool:
-        assert self.policy is not None
+    def _authorize(self, who: identity.Identity, policy: BrokerPolicy) -> bool:
         try:
             identity.validate_identity(
                 who,
-                expected_sid=self.policy.expected_sid,
-                expected_session=self.policy.expected_session,
-                allowed_dir=self.policy.allowed_dir,
-                allowed_name=self.policy.allowed_name,
-                expected_sha256=self.policy.expected_sha256,
+                expected_sid=policy.expected_sid,
+                expected_session=policy.expected_session,
+                allowed_dir=policy.allowed_dir,
+                allowed_name=policy.allowed_name,
+                expected_sha256=policy.expected_sha256,
             )
         except identity.IdentityError as exc:
             self.log.warning(

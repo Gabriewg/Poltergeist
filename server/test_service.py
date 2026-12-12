@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Testes do servico (Fase 1) sem admin e sem instalar nada.
+"""Testes do servico (Fases 1 e 2) sem admin e sem instalar nada.
 
 Cobre o que da' para testar de forma segura no CI: enquadramento, protocolo,
-SDDL, identidade, configuracao, maquina de estados do broker e um round-trip
-real no named pipe com o SID do usuario atual.
+SDDL, identidade, configuracao, maquina de estados do broker, gate do
+`consent.exe` do agente (com backend falso) e um round-trip real no named pipe
+com o SID do usuario atual.
 
 Uso:  .venv\\Scripts\\python.exe test_service.py
 """
@@ -19,7 +20,7 @@ import threading
 import time
 from pathlib import Path
 
-from service import acl, broker, config, framing, identity, pipe, protocol
+from service import acl, agent, broker, config, desktop, framing, identity, pipe, protocol
 from service import client as service_client
 
 FALHAS = 0
@@ -92,6 +93,70 @@ def testes_protocolo() -> None:
     check("ERROR", erro == {"code": "x", "msg": "y"})
     check("PING", protocol.parse_ping(protocol.ping(7))["ts"] == 7)
 
+    # Fase 2: CAPTURE, DESKTOP_INFO, FRAME e INPUT.
+    pedido = protocol.parse_capture(protocol.capture(9999, 300, 99))
+    check(
+        "CAPTURE limitado",
+        pedido["max_w"] == protocol.CAPTURE_MAX_WIDTH
+        and pedido["quality"] == 95
+        and pedido["fps"] == 15,
+    )
+    check("CAPTURE invalido", espera_erro(protocol.parse_capture, b'{"max_w":1}'))
+    info = protocol.parse_desktop_info(
+        protocol.desktop_info("Winlogon", secure=True, uac=True, elevated=False)
+    )
+    check("DESKTOP_INFO", info["uac"] and info["secure"] and not info["elevated"])
+    check(
+        "DESKTOP_INFO booleano invalido",
+        espera_erro(
+            protocol.parse_desktop_info,
+            b'{"name":"Default","secure":1,"uac":false,"elevated":false}',
+        ),
+    )
+    cabecalho = protocol.frame_header(7, 2, 2, 123)
+    quadro = protocol.parse_frame(cabecalho + bytes(range(16)))
+    check(
+        "FRAME ida e volta",
+        quadro["seq"] == 7
+        and (quadro["w"], quadro["h"]) == (2, 2)
+        and len(quadro["data"]) == 16,
+    )
+    check("FRAME truncado", espera_erro(protocol.parse_frame, cabecalho + b"\x00" * 15))
+    check(
+        "FRAME dimensoes erradas",
+        espera_erro(protocol.frame_header, 1, 0, 2),
+    )
+    evento = protocol.parse_input(
+        protocol.input_event({"t": "m", "x": 0.25, "y": 1.0})
+    )
+    check("INPUT mouse", evento["t"] == "m" and evento["x"] == 0.25)
+    tecla = protocol.parse_input(
+        protocol.input_event({"t": "k", "key": "Enter", "mods": ["ctrl"]})
+    )
+    check("INPUT tecla", tecla["key"] == "enter" and tecla["mods"] == ["ctrl"])
+    check(
+        "INPUT coordenada fora da faixa",
+        espera_erro(
+            protocol.parse_input, protocol.input_event({"t": "m", "x": 1.5, "y": 0})
+        ),
+    )
+    check(
+        "INPUT botao desconhecido",
+        espera_erro(
+            protocol.parse_input,
+            protocol.input_event({"t": "b", "btn": "x", "down": True}),
+        ),
+    )
+    check(
+        "INPUT texto grande",
+        espera_erro(
+            protocol.parse_input,
+            protocol.input_event({"t": "kt", "text": "x" * 513}),
+        ),
+    )
+    ack = protocol.parse_input_ack(protocol.input_ack(False, "denied"))
+    check("INPUT_ACK", ack == {"ok": False, "code": "denied"})
+
 
 # ----------------------------------------------------------------------- ACL
 
@@ -119,6 +184,15 @@ def testes_acl() -> None:
     check("SID invalido", espera_erro(acl.validate_sid, "S-1-"))
     dono_usuario = acl.build_sddl(sid, owner=sid)
     check("dono alternativo (teste)", acl.validate_sddl(dono_usuario) == dono_usuario)
+    sistema = acl.build_system_sddl()
+    check(
+        "SDDL do agente (SY/BA)",
+        acl.validate_sddl(sistema, require_user=False) == sistema,
+    )
+    check(
+        "SDDL do agente exige require_user=False",
+        espera_erro(acl.validate_sddl, sistema),
+    )
 
 
 # ----------------------------------------------------------------- identidade
@@ -198,7 +272,37 @@ def testes_config() -> None:
     print("5) configuracao")
     cfg = config.ServiceConfig()
     check("padrao desligado", not cfg.enabled and not cfg.uac and not cfg.elevated)
-    check("caps da fase 1 falsas", all(v is False for k, v in cfg.capabilities().items() if k != "phase"))
+    check(
+        "caps desligadas",
+        all(v is False for k, v in cfg.capabilities().items() if k != "phase"),
+    )
+    so_captura = config.ServiceConfig(enabled=True).capabilities()
+    check(
+        "ligado: so' captura",
+        so_captura["capture"] is True
+        and so_captura["input"] is False
+        and so_captura["elevated"] is False
+        and so_captura["uac"] is False
+        and so_captura["phase"] == 2,
+    )
+    elevado = config.ServiceConfig(enabled=True, elevated=True).capabilities()
+    check(
+        "elevado: entrada em janela elevada",
+        elevado["capture"] is True
+        and elevado["input"] is True
+        and elevado["elevated"] is True
+        and elevado["uac"] is False,
+    )
+    uac_desligado = config.ServiceConfig(enabled=False, uac=True).capabilities()
+    check(
+        "UAC sem enabled nao liga nada",
+        not any(v for k, v in uac_desligado.items() if k != "phase"),
+    )
+    uac_travado = config.ServiceConfig(enabled=True, uac=True).capabilities()
+    check(
+        "UAC travado na fase 2",
+        uac_travado["uac"] is False and uac_travado["input"] is False,
+    )
     with tempfile.TemporaryDirectory() as tmp:
         destino = Path(tmp) / "service.json"
         check("ausente = padrao", config.load(destino) == config.ServiceConfig())
@@ -216,6 +320,22 @@ def testes_config() -> None:
 # ------------------------------------------------------------- maquina de estados
 
 
+class FakeAgent:
+    """Agente de mentira: devolve uma resposta fixa e registra os pedidos."""
+
+    def __init__(self, resposta: tuple[int, bytes]) -> None:
+        self.resposta = resposta
+        self.pedidos: list[tuple[int, bytes]] = []
+        self.fechado = False
+
+    def request(self, mtype: int, payload: bytes) -> tuple[int, bytes]:
+        self.pedidos.append((mtype, payload))
+        return self.resposta
+
+    def close(self) -> None:
+        self.fechado = True
+
+
 def testes_broker() -> None:
     print("6) broker (maquina de estados)")
     cfg = config.ServiceConfig(enabled=True)
@@ -225,18 +345,49 @@ def testes_broker() -> None:
     )
     check("HELLO -> HELLO_OK", mtype == framing.HELLO_OK)
     caps = protocol.parse_hello_ok(payload)["caps"]
-    check("caps falsas", caps["capture"] is False and caps["uac"] is False)
+    check(
+        "caps da fase 2",
+        caps["capture"] is True
+        and caps["uac"] is False
+        and caps["elevated"] is False,
+    )
     mtype, payload = sessao.handle(framing.PING, protocol.ping(9))
     check("PING -> PONG", mtype == framing.PONG and protocol.parse_ping(payload)["ts"] == 9)
     for tipo in (framing.CAPTURE, framing.INPUT, framing.DESKTOP):
         mtype, payload = sessao.handle(tipo, b"{}")
         check(
-            f"{tipo:#x} recusado",
-            mtype == framing.ERROR and protocol.parse_error(payload)["code"] == "disabled",
+            f"{tipo:#x} sem agente",
+            mtype == framing.ERROR
+            and protocol.parse_error(payload)["code"] == "unavailable",
         )
     mtype, payload = sessao.handle(0x99 if 0x99 in framing.KNOWN_TYPES else framing.FRAME, b"")
     check("tipo nao permitido", mtype == framing.ERROR)
     check("STOP encerra", sessao.handle(framing.STOP, b"{}") is None and sessao.closed)
+
+    # Ponte para o agente: o broker so' repassa, sem reinterpretar o payload.
+    resposta = (framing.DESKTOP_INFO, protocol.desktop_info(
+        "Winlogon", secure=True, uac=True, elevated=False
+    ))
+    falso = FakeAgent(resposta)
+    ponte = broker.BrokerSession(cfg, session=4, agent=falso)  # type: ignore[arg-type]
+    ponte.handle(framing.HELLO, protocol.hello(os.getpid(), 4, "n" * 32))
+    mtype, payload = ponte.handle(framing.DESKTOP, b"{}")
+    check(
+        "DESKTOP repassado",
+        (mtype, payload) == resposta and falso.pedidos[0][0] == framing.DESKTOP,
+    )
+    ponte.handle(framing.STOP, b"{}")
+    check("STOP fecha o agente", falso.fechado)
+
+    # Desligado: nem com agente o broker aceita captura/entrada.
+    desligado = broker.BrokerSession(config.ServiceConfig(), session=4, agent=falso)
+    desligado.handle(framing.HELLO, protocol.hello(os.getpid(), 4, "n" * 32))
+    mtype, payload = desligado.handle(framing.CAPTURE, b"{}")
+    check(
+        "CAPTURE recusado com modo desligado",
+        mtype == framing.ERROR and protocol.parse_error(payload)["code"] == "disabled",
+    )
+
     nova = broker.BrokerSession(cfg, session=4)
     mtype, payload = nova.handle(framing.PING, protocol.ping(1))
     check("exige HELLO", mtype == framing.ERROR and protocol.parse_error(payload)["code"] == "hello_required")
@@ -245,11 +396,181 @@ def testes_broker() -> None:
     check("recusa outra sessao", mtype == framing.ERROR and protocol.parse_error(payload)["code"] == "bad_session")
 
 
+# ------------------------------------------------------------- agente (fase 2)
+
+
+class FakeDesktop:
+    """Backend do agente sem Windows: estado fixo, captura e entrada falsas."""
+
+    def __init__(self, estado: dict, quadro: tuple[bytes, int, int] | None = None) -> None:
+        self.estado = dict(estado)
+        self.quadro = quadro or (bytes(range(16)), 2, 2)
+        self.capturas = 0
+        self.eventos: list[dict] = []
+        self.fechado = False
+
+    def state(self) -> dict:
+        return dict(self.estado)
+
+    def capture(self, max_width: int) -> tuple[bytes, int, int]:
+        self.capturas += 1
+        return self.quadro
+
+    def inject(self, evento: dict) -> None:
+        self.eventos.append(evento)
+
+    def close(self) -> None:
+        self.fechado = True
+
+
+ESTADO_UAC = {"name": "Winlogon", "secure": True, "uac": True, "elevated": False}
+ESTADO_LOGIN = {"name": "Winlogon", "secure": True, "uac": False, "elevated": False}
+ESTADO_ELEVADO = {"name": "Default", "secure": False, "uac": False, "elevated": True}
+ESTADO_NORMAL = {"name": "Default", "secure": False, "uac": False, "elevated": False}
+
+
+def testes_agente() -> None:
+    print("7) agente e gate do consent.exe")
+    uac = desktop.classify("Winlogon", r"C:\Windows\System32\consent.exe", False)
+    check("classify UAC", uac["secure"] and uac["uac"] and not uac["elevated"])
+    login = desktop.classify("Winlogon", r"C:\Windows\System32\LogonUI.exe", True)
+    check(
+        "classify login (nunca UAC)",
+        login["secure"] and not login["uac"] and not login["elevated"],
+    )
+    normal = desktop.classify("Default", r"C:\Windows\explorer.exe", True)
+    check("classify janela elevada", normal["elevated"] and not normal["secure"])
+    check(
+        "classify Default comum",
+        desktop.classify("Default", r"C:\Windows\explorer.exe", False)
+        == {"secure": False, "uac": False, "elevated": False},
+    )
+
+    # UAC: captura liberada, entrada NAO (fase 2, interruptor uac desligado).
+    backend = FakeDesktop(ESTADO_UAC)
+    cfg = config.ServiceConfig(enabled=True, elevated=True)
+    sessao = agent.AgentSession(7, backend, cfg)  # type: ignore[arg-type]
+    mtype, payload = sessao.handle(
+        framing.HELLO, protocol.hello(os.getpid(), 7, "a" * 32)
+    )
+    check("agente HELLO", mtype == framing.HELLO_OK)
+    info = protocol.parse_desktop_info(sessao.handle(framing.DESKTOP, b"{}")[1])
+    check("agente DESKTOP uac", info["uac"] and info["name"] == "Winlogon")
+    mtype, payload = sessao.handle(framing.CAPTURE, protocol.capture(1280, 70, 8))
+    quadro = protocol.parse_frame(payload) if mtype == framing.FRAME else None
+    check(
+        "agente CAPTURE no UAC",
+        quadro is not None and quadro["data"] == bytes(range(16)) and backend.capturas == 1,
+    )
+    mtype, payload = sessao.handle(
+        framing.INPUT, protocol.input_event({"t": "m", "x": 0.5, "y": 0.5})
+    )
+    check(
+        "UAC sem clique (fase 2)",
+        mtype == framing.ERROR and protocol.parse_error(payload)["code"] == "denied",
+    )
+    check("nada injetado no UAC", backend.eventos == [])
+
+    # Mesmo com `uac:true` no JSON, a Fase 2 nao clica no UAC.
+    travado = agent.AgentSession(  # type: ignore[arg-type]
+        7, FakeDesktop(ESTADO_UAC), config.ServiceConfig(enabled=True, uac=True)
+    )
+    travado.handle(framing.HELLO, protocol.hello(os.getpid(), 7, "h" * 32))
+    mtype, payload = travado.handle(
+        framing.INPUT, protocol.input_event({"t": "m", "x": 0.5, "y": 0.5})
+    )
+    check(
+        "UAC travado mesmo com uac:true",
+        mtype == framing.ERROR and protocol.parse_error(payload)["code"] == "denied",
+    )
+
+    # LogonUI: nem captura nem entrada; o backend nem e' chamado.
+    login_backend = FakeDesktop(ESTADO_LOGIN)
+    login_sessao = agent.AgentSession(7, login_backend, cfg)  # type: ignore[arg-type]
+    login_sessao.handle(framing.HELLO, protocol.hello(os.getpid(), 7, "b" * 32))
+    mtype, payload = login_sessao.handle(framing.CAPTURE, protocol.capture())
+    check(
+        "login nao captura",
+        mtype == framing.ERROR
+        and protocol.parse_error(payload)["code"] == "not_uac"
+        and login_backend.capturas == 0,
+    )
+    mtype, payload = login_sessao.handle(
+        framing.INPUT, protocol.input_event({"t": "k", "key": "enter"})
+    )
+    check(
+        "login nao aceita entrada",
+        mtype == framing.ERROR and protocol.parse_error(payload)["code"] == "denied",
+    )
+    check("logonui sem injecao", login_backend.eventos == [])
+
+    # Janela elevada: entrada so' com o interruptor elevado ligado.
+    elevado_backend = FakeDesktop(ESTADO_ELEVADO)
+    desligado = agent.AgentSession(  # type: ignore[arg-type]
+        7, elevado_backend, config.ServiceConfig(enabled=True)
+    )
+    desligado.handle(framing.HELLO, protocol.hello(os.getpid(), 7, "c" * 32))
+    mtype, payload = desligado.handle(
+        framing.INPUT, protocol.input_event({"t": "b", "btn": "left", "down": True})
+    )
+    check(
+        "elevado desligado recusa",
+        mtype == framing.ERROR and protocol.parse_error(payload)["code"] == "denied",
+    )
+    ligado = agent.AgentSession(7, elevado_backend, cfg)  # type: ignore[arg-type]
+    ligado.handle(framing.HELLO, protocol.hello(os.getpid(), 7, "d" * 32))
+    mtype, payload = ligado.handle(
+        framing.INPUT,
+        protocol.input_event(
+            {"t": "b", "btn": "left", "down": True, "bbox": [10, 20, 800, 600]}
+        ),
+    )
+    check(
+        "elevado ligado injeta",
+        mtype == framing.INPUT_ACK
+        and protocol.parse_input_ack(payload)["ok"]
+        and elevado_backend.eventos
+        and elevado_backend.eventos[-1]["bbox"] == [10, 20, 800, 600],
+    )
+
+    # O agente relê a configuracao a cada pedido (interruptor em tempo real).
+    estado = {"cfg": config.ServiceConfig(enabled=True)}
+    dinamico = agent.AgentSession(  # type: ignore[arg-type]
+        7, elevado_backend, cfg_provider=lambda: estado["cfg"]
+    )
+    dinamico.handle(framing.HELLO, protocol.hello(os.getpid(), 7, "e" * 32))
+    mtype, _ = dinamico.handle(
+        framing.INPUT, protocol.input_event({"t": "m", "x": 0.1, "y": 0.1})
+    )
+    check("interruptor lido a cada pedido", mtype == framing.ERROR)
+    estado["cfg"] = config.ServiceConfig(enabled=True, elevated=True)
+    mtype, _ = dinamico.handle(
+        framing.INPUT, protocol.input_event({"t": "m", "x": 0.1, "y": 0.1})
+    )
+    check("interruptor ligado em tempo real", mtype == framing.INPUT_ACK)
+
+    # Modo desligado e sessao errada.
+    sem_modo = agent.AgentSession(7, FakeDesktop(ESTADO_UAC), config.ServiceConfig())
+    sem_modo.handle(framing.HELLO, protocol.hello(os.getpid(), 7, "f" * 32))
+    mtype, payload = sem_modo.handle(framing.CAPTURE, protocol.capture())
+    check(
+        "captura com modo desligado",
+        mtype == framing.ERROR and protocol.parse_error(payload)["code"] == "disabled",
+    )
+    outra = agent.AgentSession(7, FakeDesktop(ESTADO_UAC), cfg)  # type: ignore[arg-type]
+    mtype, payload = outra.handle(framing.HELLO, protocol.hello(os.getpid(), 8, "g" * 32))
+    check(
+        "agente recusa outra sessao",
+        mtype == framing.ERROR and protocol.parse_error(payload)["code"] == "bad_session",
+    )
+    check("STOP no agente", sessao.handle(framing.STOP, b"{}") is None and sessao.closed)
+
+
 # --------------------------------------------------------------- pipe de verdade
 
 
 def testes_pipe() -> None:
-    print("7) pipe local (round-trip)")
+    print("8) pipe local (round-trip)")
     if os.name != "nt":
         print("  [pulado] nao e' Windows")
         return
@@ -313,13 +634,32 @@ def testes_pipe() -> None:
         servidor_conn.send_message(*sessao.handle(mtype, payload))
         mtype, payload = cliente.recv_message()
         check(
-            "CAPTURE recusado no pipe",
-            mtype == framing.ERROR and protocol.parse_error(payload)["code"] == "disabled",
+            "CAPTURE recusado no pipe (sem agente)",
+            mtype == framing.ERROR
+            and protocol.parse_error(payload)["code"] == "unavailable",
         )
     finally:
         cliente.close()
         servidor_conn.close()
         servidor.close()
+
+
+def testes_securelink() -> None:
+    print("9) ponte do servidor (sem pipe)")
+    try:
+        import securelink
+    except Exception as exc:  # pragma: no cover - diagnostico
+        check("importar securelink", False, str(exc))
+        return
+    jpeg = securelink.encode_jpeg(bytes(4 * 4 * 4), 4, 4, 70)
+    check("BGRA cru -> JPEG", jpeg[:2] == b"\xff\xd8" and jpeg[-2:] == b"\xff\xd9")
+    try:
+        securelink.encode_jpeg(b"curto", 4, 4, 70)
+    except securelink.SecureError:
+        erro = True
+    else:
+        erro = False
+    check("quadro com tamanho errado", erro)
 
 
 def main() -> int:
@@ -333,7 +673,9 @@ def main() -> int:
     testes_identidade()
     testes_config()
     testes_broker()
+    testes_agente()
     testes_pipe()
+    testes_securelink()
     print()
     if FALHAS:
         print(f"{FALHAS} teste(s) falharam")

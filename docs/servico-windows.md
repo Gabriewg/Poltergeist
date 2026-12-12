@@ -1,7 +1,10 @@
 # Serviço do Windows (`SYSTEM`): projeto e decisões
 
-**Status:** proposta (Fase 0). Nenhum código privilegiado faz parte desta
-mudança.
+**Status:** Fases 1 e 2 implementadas. A captura do UAC (somente leitura) e a
+entrada em janelas elevadas estão no código, atrás do interruptor do modo
+privilegiado; o clique no UAC continua reservado para a Fase 3. A validação
+manual em VM com administrador ainda precisa ser executada (ver
+[`servico-windows-validacao.md`](servico-windows-validacao.md)).
 
 **Decisões já tomadas pelo mantenedor:**
 
@@ -126,8 +129,12 @@ desktops da sessão 1; por isso o trabalho privilegiado acontece no agente.
   2. encerra o agente;
   3. recria na nova sessão ativa, se o modo continuar habilitado.
 - Sem sessão ativa, o serviço fica ocioso e registra o motivo.
-- O agente só atende **um** cliente por vez e encerra a sessão de captura
-  quando o cliente desconecta.
+- O agente **não fica vivo sem cliente** (invariante I4): o supervisor só o cria
+  quando o broker pede (`request_agent`) e ele encerra ao terminar de atender o
+  cliente, se ninguém conectar em 30 s ou depois de 120 s sem mensagens. O
+  broker recria o agente sob demanda na próxima conexão.
+- O broker acompanha a sessão ativa e recria o pipe quando o usuário do console
+  muda, sem reiniciar o serviço.
 
 ### 5.3 Modo único: UAC e janelas elevadas
 
@@ -327,10 +334,15 @@ Comandos:
 # ligar/desligar o modo (elevado)
 .\dist\PoltergeistService.exe --set-enabled on
 .\dist\PoltergeistService.exe --set-enabled off
+.\dist\PoltergeistService.exe --set-elevated on
 
 # desenvolvimento, sem instalar
 python -m service --console --enable --sid current --session 1
 ```
+
+Ligar/desligar o modo e o interruptor de janelas elevadas vale **sem reiniciar**
+o serviço: o broker e o agente relêem o `service.json`, e o pipe é criado ou
+fechado na hora.
 
 O instalador copia `PoltergeistService.exe` para
 `%ProgramFiles%\Poltergeist`, grava `manifest.json` com SHA-256 e aplica DACL
@@ -345,6 +357,29 @@ sem elevação falha de propósito.
 - **Saída:** UAC aparece no app, **sem** clique; `cmd` elevado controlável;
   bloqueio/login **não** aparece (banner atual); volta ao vídeo normal sem
   reconectar; nenhum vazamento entre sessões.
+
+**Implementação (esta mudança):**
+
+| Arquivo | Papel |
+|---|---|
+| `server/service/desktop.py` | gate do `consent.exe`/`LogonUI.exe`, captura GDI em BGRA e injeção via `wininput` |
+| `server/service/agent.py` | agente na sessão: pipe `poltergeist-agent-v1`, `AgentSession` pura, ciclo de vida por cliente |
+| `server/service/agentmgr.py` | criação sob demanda via `CreateProcessAsUserW` com token `SYSTEM` e `TokenSessionId` da sessão ativa |
+| `server/service/broker.py` | `AgentBridge` (broker `SYSTEM` ↔ agente), repasse de `DESKTOP`/`CAPTURE`/`INPUT` e broker dinâmico por sessão |
+| `server/service/protocol.py` | `CAPTURE`/`FRAME`/`DESKTOP_INFO`/`INPUT_ACK` e a mesma lista de eventos do `INPUT` externo |
+| `server/securelink.py` | `SecureLink`/`SecureManager`: handshake com o broker e conversão do BGRA cru em JPEG |
+| `server/server.py` | detecção de desktop seguro/janela elevada, vídeo do UAC (JPEG), roteamento de entrada e `secure_ok`/`secure_uac_ok` no `SCREEN` |
+
+Comportamento nesta fase:
+
+- **UAC** (`uac:true`): captura liberada, entrada **sempre** recusada com
+  `denied`; `--set-uac on` continua recusado (Fase 3).
+- **`LogonUI.exe`/`Win+L`**: `uac:false`, handles fechados, nada é transmitido.
+- **Janela elevada**: entrada só com o interruptor `elevated` ligado; sem ele o
+  app mostra o banner e a sessão cai no caminho normal.
+- O agente relê a configuração a cada pedido, então desligar o interruptor vale
+  na hora; o serviço encerra o agente quando o modo é desligado ou a sessão
+  muda.
 
 ### Fase 3 — clique no UAC e hardening
 

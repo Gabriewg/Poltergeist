@@ -19,6 +19,24 @@ O histórico detalhado de cada mudança fica no `git log`.
   `server/build-service.bat` e `server/test_service.py` (enquadramento,
   protocolo, SDDL, identidade, configuração, máquina de estados do broker e
   round-trip real no pipe). O CI roda os testes sem admin.
+- **Fase 2 do serviço: UAC somente leitura e janelas elevadas** (ainda opt-in e
+  desligada por padrão): agente na sessão ativa, criado sob demanda pelo broker
+  e encerrado quando não há cliente (invariante I4); captura do desktop seguro
+  **somente** quando o primeiro plano é o `consent.exe` do UAC (`LogonUI.exe` e
+  `Win+L` continuam bloqueados e não transmitem nada); entrada em janelas
+  elevadas quando o interruptor `elevated` está ligado; `STOP`/desligamento
+  derrubam o caminho privilegiado. O clique no UAC continua recusado
+  (`--set-uac on` não é aceito) até a Fase 3. O broker passa a acompanhar a
+  sessão do console e recria o pipe na troca de usuário, e o `SCREEN` anuncia
+  `secure_ok`/`secure_uac_ok` para manter compatibilidade com app e servidor
+  antigos.
+- **App: volta ao H.264 depois do UAC.** O quadro do UAC chega em JPEG mesmo com
+  H.264 selecionado; ao sair do UAC, o primeiro `VIDEO_CONFIG` reativa o vídeo
+  externo para o bitmap congelado não cobrir mais a imagem.
+- **Testes da Fase 2** em `server/test_service.py`: protocolo de
+  `CAPTURE`/`FRAME`/`DESKTOP_INFO`/`INPUT_ACK`, SDDL do agente, gate
+  `consent.exe`/`LogonUI.exe` com backend falso, interruptor em tempo real e
+  conversão BGRA → JPEG.
 - **Decisão D5** no projeto do serviço: Python 3.12 + `ctypes`, sem `pywin32` e
   sem .NET.
 

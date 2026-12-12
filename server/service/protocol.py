@@ -130,5 +130,216 @@ def parse_error(payload: bytes) -> dict[str, str]:
     }
 
 
+def _bool(obj: dict[str, Any], key: str, default: bool = False) -> bool:
+    value = obj.get(key, default)
+    if not isinstance(value, bool):
+        raise ProtocolError("bad_field", f"{key} precisa ser booleano")
+    return value
+
+
+def _number(obj: dict[str, Any], key: str, minimum: float, maximum: float) -> float:
+    value = obj.get(key)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ProtocolError("bad_field", f"{key} precisa ser numero")
+    value = float(value)
+    if not minimum <= value <= maximum:
+        raise ProtocolError("bad_field", f"{key} fora da faixa")
+    return value
+
+
+# ---------------------------------------------------------------- captura
+
+CAPTURE_MAX_WIDTH = 1920
+CAPTURE_MIN_WIDTH = 320
+
+
+def capture(max_w: int = 1280, quality: int = 70, fps: int = 8) -> bytes:
+    return _encode(
+        {
+            "max_w": max(CAPTURE_MIN_WIDTH, min(CAPTURE_MAX_WIDTH, int(max_w))),
+            "quality": max(20, min(95, int(quality))),
+            "fps": max(1, min(15, int(fps))),
+        }
+    )
+
+
+def parse_capture(payload: bytes) -> dict[str, Any]:
+    obj = _decode(payload)
+    return {
+        "max_w": _int(obj, "max_w", CAPTURE_MIN_WIDTH, CAPTURE_MAX_WIDTH),
+        "quality": _int(obj, "quality", 20, 95),
+        "fps": _int(obj, "fps", 1, 15),
+    }
+
+
+# ---------------------------------------------------------------- desktop
+
+DESKTOP_NAME_MAX = 64
+
+
+def desktop_info(name: str, *, secure: bool, uac: bool, elevated: bool) -> bytes:
+    return _encode(
+        {
+            "name": str(name)[:DESKTOP_NAME_MAX],
+            "secure": bool(secure),
+            "uac": bool(uac),
+            "elevated": bool(elevated),
+        }
+    )
+
+
+def parse_desktop_info(payload: bytes) -> dict[str, Any]:
+    obj = _decode(payload)
+    return {
+        "name": _text(obj, "name", maximum=DESKTOP_NAME_MAX),
+        "secure": _bool(obj, "secure"),
+        "uac": _bool(obj, "uac"),
+        "elevated": _bool(obj, "elevated"),
+    }
+
+
+# ---------------------------------------------------------------- quadro
+#
+# FRAME leva um quadro BGRA cru (o agente nao carrega codec de imagem). O
+# servidor codifica em JPEG antes de mandar ao celular. Cabecalho de 16 bytes:
+# [4 seq][2 w][2 h][8 ts] seguido de w*h*4 bytes.
+
+FRAME_HEADER = 16
+FRAME_MAX_BYTES = framing.MAX_FRAME - FRAME_HEADER
+
+
+def frame_header(seq: int, width: int, height: int, timestamp: int = 0) -> bytes:
+    if not (1 <= width <= 8192) or not (1 <= height <= 8192):
+        raise ProtocolError("bad_frame", "dimensoes do quadro invalidas")
+    if width * height * 4 > FRAME_MAX_BYTES:
+        raise ProtocolError("bad_frame", "quadro grande demais")
+    return (
+        int(seq & 0xFFFFFFFF).to_bytes(4, "big")
+        + int(width).to_bytes(2, "big")
+        + int(height).to_bytes(2, "big")
+        + int(max(0, timestamp)).to_bytes(8, "big")
+    )
+
+
+def parse_frame(payload: bytes) -> dict[str, Any]:
+    if len(payload) < FRAME_HEADER:
+        raise ProtocolError("bad_frame", "cabecalho do quadro incompleto")
+    seq = int.from_bytes(payload[0:4], "big")
+    width = int.from_bytes(payload[4:6], "big")
+    height = int.from_bytes(payload[6:8], "big")
+    timestamp = int.from_bytes(payload[8:16], "big")
+    if not (1 <= width <= 8192) or not (1 <= height <= 8192):
+        raise ProtocolError("bad_frame", "dimensoes do quadro invalidas")
+    esperado = width * height * 4
+    corpo = payload[FRAME_HEADER:]
+    if len(corpo) != esperado:
+        raise ProtocolError("bad_frame", "tamanho do quadro nao confere")
+    return {
+        "seq": seq,
+        "w": width,
+        "h": height,
+        "ts": timestamp,
+        "data": corpo,
+    }
+
+
+# ---------------------------------------------------------------- entrada
+
+INPUT_KINDS = frozenset({"m", "mr", "b", "c", "s", "k", "kt"})
+BUTTONS = frozenset({"left", "right", "middle"})
+KEYS = frozenset(
+    {
+        "esc", "tab", "enter", "backspace", "delete", "insert", "home", "end",
+        "pageup", "pagedown", "left", "up", "right", "down", "space",
+        "capslock", "numlock", "printscreen", "win", "apps", "ctrl", "shift",
+        "alt", "f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "f10",
+        "f11", "f12",
+    }
+)
+MAX_INPUT_TEXT = 512
+
+
+def _key(value: Any) -> str:
+    if not isinstance(value, str):
+        raise ProtocolError("bad_input", "tecla precisa ser texto")
+    key = value.strip().lower()
+    if len(key) == 1 and (key.isalpha() and key.isascii() or key.isdigit()):
+        return key
+    if key not in KEYS:
+        raise ProtocolError("bad_input", "tecla desconhecida")
+    return key
+
+
+def parse_input(payload: bytes) -> dict[str, Any]:
+    """Valida um evento de entrada do app (mesmo formato do 0x11 externo)."""
+    obj = _decode(payload)
+    kind = obj.get("t")
+    if kind not in INPUT_KINDS:
+        raise ProtocolError("bad_input", "tipo de entrada desconhecido")
+    evento: dict[str, Any] = {"t": kind}
+    bbox = obj.get("bbox")
+    if bbox is not None:
+        if not isinstance(bbox, (list, tuple)) or len(bbox) != 4:
+            raise ProtocolError("bad_input", "bbox invalida")
+        try:
+            valores = [int(v) for v in bbox]
+        except (TypeError, ValueError) as exc:
+            raise ProtocolError("bad_input", "bbox invalida") from exc
+        if abs(valores[0]) > 100000 or abs(valores[1]) > 100000:
+            raise ProtocolError("bad_input", "bbox fora da faixa")
+        if not (1 <= valores[2] <= 100000 and 1 <= valores[3] <= 100000):
+            raise ProtocolError("bad_input", "bbox fora da faixa")
+        evento["bbox"] = valores
+    if kind == "m":
+        evento["x"] = _number(obj, "x", 0.0, 1.0)
+        evento["y"] = _number(obj, "y", 0.0, 1.0)
+    elif kind == "mr":
+        evento["dx"] = _number(obj, "dx", -100000.0, 100000.0)
+        evento["dy"] = _number(obj, "dy", -100000.0, 100000.0)
+    elif kind == "b":
+        btn = obj.get("btn", "left")
+        if btn not in BUTTONS:
+            raise ProtocolError("bad_input", "botao desconhecido")
+        evento["btn"] = btn
+        evento["down"] = _bool(obj, "down")
+    elif kind == "c":
+        btn = obj.get("btn", "left")
+        if btn not in BUTTONS:
+            raise ProtocolError("bad_input", "botao desconhecido")
+        evento["btn"] = btn
+        evento["count"] = 2 if _int(obj, "count", 1, 2) >= 2 else 1
+    elif kind == "s":
+        evento["dy"] = _number(obj, "dy", -100000.0, 100000.0)
+        evento["dx"] = _number(obj, "dx", -100000.0, 100000.0)
+    elif kind == "k":
+        evento["key"] = _key(obj.get("key"))
+        mods = obj.get("mods", [])
+        if not isinstance(mods, list) or len(mods) > 4:
+            raise ProtocolError("bad_input", "modificadores invalidos")
+        evento["mods"] = [_key(m) for m in mods]
+    elif kind == "kt":
+        texto = obj.get("text")
+        if not isinstance(texto, str):
+            raise ProtocolError("bad_input", "texto invalido")
+        if len(texto) > MAX_INPUT_TEXT:
+            raise ProtocolError("bad_input", "texto grande demais")
+        evento["text"] = texto
+    return evento
+
+
+def input_event(evento: dict[str, Any]) -> bytes:
+    """Serializa um evento ja' validado por `parse_input` (uso do servidor)."""
+    return _encode(dict(evento))
+
+
+def input_ack(ok: bool = True, code: str = "") -> bytes:
+    return _encode({"ok": bool(ok), "code": str(code)[:64]})
+
+
+def parse_input_ack(payload: bytes) -> dict[str, Any]:
+    obj = _decode(payload)
+    return {"ok": _bool(obj, "ok"), "code": _text(obj, "code", minimum=0, maximum=64)}
+
+
 def encode(mtype: int, payload: bytes = b"") -> bytes:
     return framing.pack(mtype, payload)

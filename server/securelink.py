@@ -1,0 +1,346 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Ponte do servidor (sem privilegio) para o broker/agente do servico.
+
+So' e' usada quando o desktop de entrada muda para o UAC ou quando a janela em
+primeiro plano e' elevada. Fora desses casos o caminho antigo (captura local +
+SendInput) continua exatamente igual.
+
+O servidor nao confia no pipe: o cliente do servico confere que o outro lado e'
+`SYSTEM`, mora em `%ProgramFiles%\\Poltergeist` e, se houver manifesto, tem o
+hash esperado. Tudo roda em uma thread/`asyncio.to_thread`, para nao bloquear o
+loop de video.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import threading
+import time
+from typing import Any
+
+import numpy as np
+
+try:
+    import cv2
+except ImportError:  # pragma: no cover - fallback
+    cv2 = None
+
+from PIL import Image
+
+from service import client as service_client
+from service import framing, identity, protocol
+
+PIPE_NAME = "poltergeist-broker-v1"
+INSTALL_DIR_ENV = "POLTERGEIST_INSTALL_DIR"
+DEFAULT_INSTALL_DIR = r"C:\Program Files\Poltergeist"
+SERVICE_EXE = "PoltergeistService.exe"
+
+
+class SecureError(RuntimeError):
+    """Falha ao falar com o broker/agente ou quadro invalido."""
+
+
+def install_dir() -> str:
+    return os.environ.get(INSTALL_DIR_ENV) or DEFAULT_INSTALL_DIR
+
+
+def _manifest_hash(install: str) -> str | None:
+    from service import broker
+
+    return broker.read_manifest_hash(install, SERVICE_EXE)
+
+
+def service_installed() -> bool:
+    from service import winsvc
+
+    try:
+        return winsvc.service_status() == "running"
+    except OSError:
+        return False
+
+
+def encode_jpeg(raw: bytes, width: int, height: int, quality: int) -> bytes:
+    """Codifica BGRA cru em JPEG (o agente nao carrega codec de imagem)."""
+    esperado = width * height * 4
+    if len(raw) != esperado:
+        raise SecureError(f"quadro com tamanho inesperado: {len(raw)} != {esperado}")
+    if cv2 is not None:
+        arr = np.frombuffer(raw, dtype=np.uint8).reshape(height, width, 4)
+        bgr = cv2.cvtColor(arr, cv2.COLOR_BGRA2BGR)
+        ok, buf = cv2.imencode(
+            ".jpg", bgr, [int(cv2.IMWRITE_JPEG_QUALITY), int(max(20, min(95, quality)))]
+        )
+        if not ok:
+            raise SecureError("falha ao codificar JPEG")
+        return buf.tobytes()
+    imagem = Image.frombytes("RGB", (width, height), raw, "BGRX")
+    from io import BytesIO
+
+    out = BytesIO()
+    imagem.save(out, format="JPEG", quality=int(max(20, min(95, quality))))
+    return out.getvalue()
+
+
+class SecureLink:
+    """Uma conexao handshake com o broker (que repassa ao agente)."""
+
+    def __init__(self, conn: service_client.BrokerClient, caps: dict[str, Any]) -> None:
+        self.conn = conn
+        self.caps = caps
+        self._lock = threading.Lock()
+
+    @classmethod
+    def connect(cls, *, timeout_ms: int = 5000) -> "SecureLink":
+        pasta = install_dir()
+        cliente = service_client.BrokerClient.connect(
+            pipe_name=PIPE_NAME,
+            allowed_dir=pasta,
+            allowed_name=SERVICE_EXE,
+            expected_sha256=_manifest_hash(pasta),
+            timeout_ms=timeout_ms,
+        )
+        try:
+            sessao = identity.process_session(os.getpid())
+            dados = cliente.hello(os.getpid(), sessao, os.urandom(16).hex())
+            return cls(cliente, dict(dados.get("caps") or {}))
+        except BaseException:
+            cliente.close()
+            raise
+
+    def desktop(self) -> dict[str, Any]:
+        with self._lock:
+            self.conn.conn.send_message(framing.DESKTOP, b"{}")
+            # O primeiro pedido pode esperar o servico criar o agente.
+            mtype, payload = self.conn.conn.recv_message(timeout_ms=20000)
+        if mtype == framing.ERROR:
+            raise SecureError(protocol.parse_error(payload)["msg"])
+        if mtype != framing.DESKTOP_INFO:
+            raise SecureError(f"resposta inesperada do DESKTOP: {mtype:#x}")
+        return protocol.parse_desktop_info(payload)
+
+    def capture(self, max_w: int, quality: int, fps: int = 8) -> bytes:
+        """Pede um quadro e devolve JPEG ja' codificado."""
+        with self._lock:
+            self.conn.conn.send_message(
+                framing.CAPTURE, protocol.capture(max_w, quality, fps)
+            )
+            mtype, payload = self.conn.conn.recv_message(
+                max_bytes=framing.MAX_FRAME, timeout_ms=10000
+            )
+        if mtype == framing.ERROR:
+            raise SecureError(protocol.parse_error(payload)["msg"])
+        if mtype != framing.FRAME:
+            raise SecureError(f"resposta inesperada do CAPTURE: {mtype:#x}")
+        quadro = protocol.parse_frame(payload)
+        return encode_jpeg(quadro["data"], quadro["w"], quadro["h"], quality)
+
+    def input(self, evento: dict[str, Any]) -> None:
+        with self._lock:
+            self.conn.conn.send_message(
+                framing.INPUT,
+                protocol.input_event(evento),
+            )
+            mtype, payload = self.conn.conn.recv_message(timeout_ms=5000)
+        if mtype == framing.ERROR:
+            raise SecureError(protocol.parse_error(payload)["msg"])
+        if mtype != framing.INPUT_ACK:
+            raise SecureError(f"resposta inesperada do INPUT: {mtype:#x}")
+        if not protocol.parse_input_ack(payload)["ok"]:
+            raise SecureError("entrada recusada pelo agente")
+
+    def close(self) -> None:
+        try:
+            with self._lock:
+                self.conn.conn.send_message(framing.STOP, b"{}")
+        except Exception:
+            pass
+        self.conn.close()
+
+
+class SecureManager:
+    """Estado do caminho privilegiado, dirigido pelo aviso de tela protegida."""
+
+    def __init__(
+        self,
+        log: logging.Logger | None = None,
+        *,
+        on_update=None,
+    ) -> None:
+        self.log = log or logging.getLogger("poltergeist")
+        self._lock = threading.RLock()
+        self._io = threading.Lock()
+        self._link: SecureLink | None = None
+        self._info: dict[str, Any] | None = None
+        self._caps: dict[str, Any] = {}
+        self._wanted: str | None = None
+        self._worker: threading.Thread | None = None
+        self._on_update = on_update
+        self._installed_at = 0.0
+        self._installed = False
+
+    # ---------------------------------------------------------- estado
+
+    def installed(self) -> bool:
+        with self._lock:
+            agora = time.monotonic()
+            if agora - self._installed_at < 5.0:
+                return self._installed
+            self._installed_at = agora
+            self._installed = service_installed()
+            return self._installed
+
+    def update(self, kind: str | None) -> None:
+        """Chamado quando o aviso global muda (thread do monitor)."""
+        link = None
+        iniciar: threading.Thread | None = None
+        with self._lock:
+            self._wanted = kind
+            if kind is None:
+                link = self._take_link_locked()
+            elif self._worker is None or not self._worker.is_alive():
+                iniciar = threading.Thread(
+                    target=self._run, name="secure-link", daemon=True
+                )
+                self._worker = iniciar
+        self._drop_link(link)
+        if iniciar is not None:
+            iniciar.start()
+
+    def _run(self) -> None:
+        try:
+            for tentativa in range(4):
+                with self._lock:
+                    kind = self._wanted
+                if kind is None:
+                    return
+                try:
+                    link = self._ensure_link()
+                    info = link.desktop()
+                    with self._lock:
+                        if self._wanted != kind:
+                            continue
+                        self._info = info
+                    self._notify()
+                    self.log.info(
+                        "desktop seguro: name=%s uac=%s elevated=%s",
+                        info.get("name"),
+                        info.get("uac"),
+                        info.get("elevated"),
+                    )
+                    return
+                except Exception as exc:  # noqa: BLE001
+                    self.log.info("servico de tela segura indisponivel: %s", exc)
+                    with self._lock:
+                        link = self._take_link_locked()
+                    self._drop_link(link)
+                    self._notify()
+                    time.sleep(0.4 * (tentativa + 1))
+        finally:
+            with self._lock:
+                if self._worker is threading.current_thread():
+                    self._worker = None
+
+    def _ensure_link(self) -> SecureLink:
+        with self._lock:
+            if self._link is not None:
+                return self._link
+        link = SecureLink.connect()
+        with self._lock:
+            if self._wanted is None:
+                link.close()
+                raise SecureError("aviso cancelado")
+            self._link = link
+            self._caps = dict(link.caps)
+        return link
+
+    def _take_link_locked(self) -> SecureLink | None:
+        link, self._link = self._link, None
+        self._info = None
+        self._caps = {}
+        return link
+
+    def _drop_link(self, link: SecureLink | None) -> None:
+        """Fecha o link fora do lock (o STOP pode esperar um CAPTURE em voo)."""
+        if link is None:
+            return
+        with self._io:
+            link.close()
+        self._notify()
+
+    def _notify(self) -> None:
+        cb = self._on_update
+        if cb is None:
+            return
+        try:
+            cb()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def invalidate(self) -> None:
+        """Descarta o link atual (falha de I/O) e tenta reconectar."""
+        link = None
+        iniciar: threading.Thread | None = None
+        with self._lock:
+            link = self._take_link_locked()
+            if self._wanted is not None and (
+                self._worker is None or not self._worker.is_alive()
+            ):
+                iniciar = threading.Thread(
+                    target=self._run, name="secure-link", daemon=True
+                )
+                self._worker = iniciar
+        self._drop_link(link)
+        if iniciar is not None:
+            iniciar.start()
+
+    def snapshot(self) -> dict[str, Any] | None:
+        with self._lock:
+            return dict(self._info) if self._info else None
+
+    def caps(self) -> dict[str, Any]:
+        with self._lock:
+            return dict(self._caps)
+
+    # ---------------------------------------------------------- uso
+
+    def video_active(self) -> bool:
+        with self._lock:
+            return bool(self._link is not None and self._info and self._info.get("uac"))
+
+    def input_allowed(self) -> bool:
+        with self._lock:
+            if self._link is None or not self._info:
+                return False
+            if self._info.get("uac"):
+                return bool(self._caps.get("uac"))
+            if self._info.get("elevated"):
+                return bool(self._caps.get("elevated"))
+            return False
+
+    def capture(self, max_w: int, quality: int, fps: int = 8) -> bytes | None:
+        with self._lock:
+            link = self._link
+            info = self._info
+        if link is None or not info or not info.get("uac"):
+            return None
+        with self._io:
+            return link.capture(max_w, quality, fps)
+
+    def input(self, evento: dict[str, Any], bbox: tuple[int, int, int, int]) -> None:
+        with self._lock:
+            link = self._link
+            permitido = self.input_allowed()
+        if link is None or not permitido:
+            raise SecureError("entrada nao permitida")
+        evento = dict(evento)
+        evento["bbox"] = list(bbox)
+        with self._io:
+            link.input(evento)
+
+    def close(self) -> None:
+        link = None
+        with self._lock:
+            self._wanted = None
+            link = self._take_link_locked()
+        self._drop_link(link)

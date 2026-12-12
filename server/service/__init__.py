@@ -7,4 +7,16 @@ rede, TLS, PIN ou arquivos do usuario. O unico canal e' o named pipe local.
 
 from __future__ import annotations
 
-__all__ = ["acl", "broker", "config", "framing", "identity", "pipe", "protocol", "winsvc"]
+__all__ = [
+    "acl",
+    "agent",
+    "agentmgr",
+    "broker",
+    "config",
+    "desktop",
+    "framing",
+    "identity",
+    "pipe",
+    "protocol",
+    "winsvc",
+]

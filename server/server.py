@@ -91,6 +91,16 @@ import wininput
 import clipboard
 from files import FileService, MSG_FILES_AVAILABLE
 
+# Caminho privilegiado (Fase 2): usado so' quando o UAC ou uma janela elevada
+# aparecem. Sem o servico instalado, o modulo carrega mas nunca conecta.
+try:
+    import securelink
+except Exception as _secure_exc:  # pragma: no cover - fora do Windows
+    securelink = None  # type: ignore[assignment]
+    _SECURE_IMPORT_ERROR = _secure_exc
+else:
+    _SECURE_IMPORT_ERROR = None
+
 try:
     import h264
 except Exception:  # pragma: no cover - sem PyAV o video segue em JPEG
@@ -1048,7 +1058,15 @@ class Server:
         # Aviso de tela protegida/janela elevada: enviado uma vez quando muda.
         self._warning: str | None = None
         self._warning_seq = 0
+        self._warning_lock = threading.Lock()
+        self._secure_fail_at = 0.0
         self._guard: ProtectionMonitor | None = None
+        # Fase 2: broker do servico (captura do UAC e entrada elevada).
+        self.secure = (
+            securelink.SecureManager(logger, on_update=self._secure_updated)
+            if securelink is not None
+            else None
+        )
 
     # -------------------------------------------------------------- aviso no PC
 
@@ -1086,13 +1104,26 @@ class Server:
         if kind == self._warning:
             return
         self._warning = kind
-        self._warning_seq += 1
+        with self._warning_lock:
+            self._warning_seq += 1
         if kind == "secure_desktop":
             log("tela protegida pelo Windows (UAC/bloqueio/login); avisando o app")
         elif kind == "admin_window":
             log("janela de administrador em primeiro plano; entrada pode ser ignorada")
         else:
             log("tela normalizada; video e controle remoto de volta")
+        # Fase 2: conecta (ou solta) o caminho privilegiado. O agente confirma
+        # se o primeiro plano e' mesmo o consent.exe antes de capturar.
+        if self.secure is not None:
+            try:
+                self.secure.update(kind)
+            except Exception as exc:  # noqa: BLE001
+                log(f"servico de tela segura indisponivel: {exc}")
+
+    def _secure_updated(self) -> None:
+        """O estado do agente mudou (uac/elevated): manda o aviso de novo."""
+        with self._warning_lock:
+            self._warning_seq += 1
 
     # -------------------------------------------------------------- arquivos
 
@@ -1350,6 +1381,10 @@ class Server:
         index = max(0, min(index, len(monitors) - 1))
         mon = monitors[index]
         view_w, view_h = self._target_size(session, mon)
+        try:
+            secure_ok = bool(self.secure is not None and self.secure.installed())
+        except Exception:  # noqa: BLE001 - SCM indisponivel nao derruba o video
+            secure_ok = False
         payload = {
             "name": socket.gethostname(),
             "version": VERSION,
@@ -1371,6 +1406,11 @@ class Server:
             # Area de transferencia (texto). O app novo mostra o botao; app
             # antigo ignora a chave.
             "clip_ok": clipboard.available(),
+            # Fase 2: o servico de tela segura esta' rodando? `secure_uac_ok`
+            # diz que o app pode pedir o video do UAC (somente leitura nesta
+            # fase). Servidor antigo nao manda estas chaves.
+            "secure_ok": secure_ok,
+            "secure_uac_ok": secure_ok,
         }
         if auto:
             payload["auto"] = True
@@ -1387,18 +1427,35 @@ class Server:
     async def _send_warning(
         self, conn: Conn, seq: int, sent: bool
     ) -> tuple[int, bool]:
-        """Aviso de tela protegida/janela elevada, so quando o estado muda."""
-        if self._warning_seq == seq:
-            return seq, sent
-        seq = self._warning_seq
-        warn = self._warning
-        drain = conn.backlog() < FLOW_LOW_BYTES
+        """Aviso de tela protegida/janela elevada, so quando o estado muda.
+
+        Na Fase 2 o aviso tambem informa o que o servico permite fazer:
+        `control` = none/view/input e, no UAC, `uac` = true quando o agente
+        confirmou o `consent.exe`. Sem essa confirmacao, `uac` fica false.
+        """
+        with self._warning_lock:
+            if self._warning_seq == seq:
+                return seq, sent
+            seq = self._warning_seq
+            warn = self._warning
+        if warn is None and not sent:
+            return seq, False
+        payload: dict[str, object] = {"warn": warn or "", "on": warn is not None}
         if warn is not None:
-            await conn.send_json(MSG_INFO, {"warn": warn, "on": True}, drain=drain)
-            return seq, True
-        if sent:
-            await conn.send_json(MSG_INFO, {"warn": "", "on": False}, drain=drain)
-        return seq, False
+            info = self.secure.snapshot() if self.secure is not None else None
+            uac = bool(info and info.get("uac"))
+            control = "none"
+            if self.secure is not None and info is not None:
+                if uac or info.get("elevated"):
+                    control = "input" if self.secure.input_allowed() else (
+                        "view" if uac else "none"
+                    )
+            payload["control"] = control
+            if warn == "secure_desktop":
+                payload["uac"] = uac
+        drain = conn.backlog() < FLOW_LOW_BYTES
+        await conn.send_json(MSG_INFO, payload, drain=drain)
+        return seq, warn is not None
 
     async def stream(self, conn: Conn, session: Session) -> None:
         """Escolhe H.264 ou JPEG e mantem o video ate' a conexao cair.
@@ -1407,6 +1464,12 @@ class Server:
         automaticamente para JPEG e o app e' avisado por SCREEN.
         """
         while True:
+            # UAC: o quadro vem do agente em JPEG, mesmo que o app tenha
+            # escolhido H.264. Ao voltar ao desktop normal, o codec preferido
+            # e' retomado (o encoder recebe um keyframe novo).
+            if self.secure is not None and self.secure.video_active():
+                await self._stream_jpeg(conn, session, force_secure=True)
+                continue
             if session.video == "h264" and self.encoder is not None:
                 try:
                     await self._stream_h264(conn, session)
@@ -1427,8 +1490,12 @@ class Server:
                 continue
             await self._stream_jpeg(conn, session)
 
-    async def _stream_jpeg(self, conn: Conn, session: Session) -> None:
-        interval = 1.0 / max(1, session.fps)
+    async def _stream_jpeg(
+        self, conn: Conn, session: Session, *, force_secure: bool = False
+    ) -> None:
+        # UAC vem do agente a no maximo 15 fps: o quadro cru (BGRA) e' grande e
+        # o pipe local nao precisa acompanhar o fps do video normal.
+        interval = 1.0 / max(1, min(session.fps, 15) if force_secure else session.fps)
         last_sent = 0.0
         last_cursor: tuple[int, int] | None = None
         frames = 0
@@ -1436,9 +1503,18 @@ class Server:
         congested = False
         warning_seq = -1
         warning_sent = False
+        # Quadro anterior do UAC (para nao reenviar imagem parada) e controle
+        # de log de falha do caminho privilegiado.
+        last_secure: bytes | None = None
+        secure_fail_at = 0.0
 
         while True:
-            if session.video == "h264" and self.encoder is not None:
+            if force_secure and not (
+                self.secure is not None and self.secure.video_active()
+            ):
+                # O UAC terminou: o dispatcher retoma o codec preferido.
+                return
+            if not force_secure and session.video == "h264" and self.encoder is not None:
                 # O app pediu H.264: volta para o dispatcher de codec.
                 return
             t0 = time.perf_counter()
@@ -1463,9 +1539,32 @@ class Server:
                 congested = False
                 log("rede recuperada")
 
-            jpeg, changed = await self.grabber.capture(session.width, session.quality)
+            secure = bool(self.secure is not None and self.secure.video_active())
+            if secure:
+                # UAC: o agente (SYSTEM) captura o desktop seguro e manda BGRA
+                # cru; aqui so' codificamos em JPEG, fora do processo privilegiado.
+                try:
+                    jpeg = await asyncio.to_thread(
+                        self.secure.capture, session.width, session.quality, session.fps
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    if time.perf_counter() - secure_fail_at >= 5.0:
+                        secure_fail_at = time.perf_counter()
+                        log(f"captura do UAC falhou: {exc}")
+                    self.secure.invalidate()
+                    jpeg = None
+                if jpeg is not None:
+                    changed = jpeg != last_secure
+                    last_secure = jpeg
+                else:
+                    changed = False
+                bbox = wininput.virtual_bounds()
+            else:
+                jpeg, changed = await self.grabber.capture(session.width, session.quality)
+                last_secure = None
+                bbox = self.grabber.bbox
             now = time.perf_counter()
-            nx, ny = self._cursor_norm(self.grabber.bbox)
+            nx, ny = self._cursor_norm(bbox)
 
             # Buffer baixo: esperar o drain (detecta quedas de conexao e limita a
             # memoria). Buffer alto: so escrever, sem segurar o loop.
@@ -1483,10 +1582,12 @@ class Server:
 
                 if frames % 60 == 0:
                     elapsed = time.perf_counter() - mark
+                    backend = "UAC (agente)" if secure else self.grabber.backend
+                    grab_ms = 0.0 if secure else self.grabber.last_grab_ms
                     log(
                         f"video: {frames / max(elapsed, 0.001):4.1f} fps "
-                        f"| {self.grabber.backend} "
-                        f"| {self.grabber.last_grab_ms:4.1f} ms "
+                        f"| {backend} "
+                        f"| {grab_ms:4.1f} ms "
                         f"| {len(jpeg) / 1024:5.0f} KB/frame"
                     )
                     frames = 0
@@ -1528,6 +1629,9 @@ class Server:
         while True:
             if session.video != "h264":
                 # O app pediu JPEG: sai para o dispatcher trocar de codec.
+                return
+            if self.secure is not None and self.secure.video_active():
+                # UAC: o dispatcher passa a usar os quadros do agente.
                 return
             agora = time.perf_counter()
             # Relê o preset a cada quadro: trocar de 60 para 30 fps nao pode
@@ -1703,6 +1807,33 @@ class Server:
 
     async def handle_input(self, conn: Conn, session: Session, msg: dict) -> None:
         kind = msg.get("t")
+
+        # Fase 2: UAC e janelas elevadas. O agente confirma o desktop antes de
+        # qualquer coisa; sem confirmacao, o caminho normal continua igual.
+        if kind in ("m", "mr", "b", "c", "s", "k", "kt") and self.secure is not None:
+            info = self.secure.snapshot()
+            if info is not None:
+                uac = bool(info.get("uac"))
+                elevado = bool(info.get("elevated"))
+                if uac or elevado:
+                    if not self.secure.input_allowed():
+                        # UAC sem o interruptor (Fase 2) ou link ainda subindo.
+                        return
+                    bbox = wininput.virtual_bounds() if uac else self.grabber.bbox
+                    try:
+                        await asyncio.to_thread(self.secure.input, msg, bbox)
+                    except Exception as exc:  # noqa: BLE001
+                        log(f"entrada privilegiada recusada: {exc}")
+                        if time.perf_counter() - self._secure_fail_at >= 2.0:
+                            self._secure_fail_at = time.perf_counter()
+                            self.secure.invalidate()
+                    else:
+                        if kind in ("b", "c", "k", "kt"):
+                            self._input_at = time.perf_counter()
+                    return
+                if info.get("secure"):
+                    # LogonUI/bloqueio: nunca injeta entrada no desktop normal.
+                    return
 
         if kind == "m":  # movimento absoluto (toque na tela)
             self.mouse.set_bbox(self.grabber.bbox)
@@ -2222,6 +2353,8 @@ class Server:
             if self._guard is not None:
                 self._guard.stop()
                 self._guard = None
+            if self.secure is not None:
+                self.secure.close()
             _set_console_title(0, "")
 
 

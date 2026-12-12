@@ -28,6 +28,7 @@ FRAME = 0x11
 INPUT = 0x12
 DESKTOP = 0x13
 DESKTOP_INFO = 0x14
+INPUT_ACK = 0x16
 PING = 0x20
 PONG = 0x21
 STOP = 0x30
@@ -42,6 +43,7 @@ KNOWN_TYPES = frozenset(
         INPUT,
         DESKTOP,
         DESKTOP_INFO,
+        INPUT_ACK,
         PING,
         PONG,
         STOP,
