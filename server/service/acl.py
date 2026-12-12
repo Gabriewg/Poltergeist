@@ -36,6 +36,11 @@ TOKEN_ELEVATION = 20
 MAXIMUM_ALLOWED = 0x02000000
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 OWNER_SECURITY_INFORMATION = 0x00000001
+SE_KERNEL_OBJECT = 6
+GRANT_ACCESS = 1
+NO_INHERITANCE = 0
+TRUSTEE_IS_SID = 0
+TRUSTEE_IS_USER = 1
 INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
 
 
@@ -265,6 +270,25 @@ class SECURITY_DESCRIPTOR(ctypes.Structure):
     ]
 
 
+class TRUSTEE_W(ctypes.Structure):
+    _fields_ = [
+        ("pMultipleTrustee", ctypes.c_void_p),
+        ("MultipleTrusteeOperation", wintypes.DWORD),
+        ("TrusteeForm", wintypes.DWORD),
+        ("TrusteeType", wintypes.DWORD),
+        ("ptstrName", ctypes.c_void_p),
+    ]
+
+
+class EXPLICIT_ACCESS_W(ctypes.Structure):
+    _fields_ = [
+        ("grfAccessPermissions", wintypes.DWORD),
+        ("grfAccessMode", wintypes.DWORD),
+        ("grfInheritance", wintypes.DWORD),
+        ("Trustee", TRUSTEE_W),
+    ]
+
+
 advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes = (
     wintypes.LPCWSTR,
     wintypes.DWORD,
@@ -300,6 +324,39 @@ advapi32.GetNamedSecurityInfoW.argtypes = (
     ctypes.POINTER(ctypes.c_void_p),
 )
 advapi32.GetNamedSecurityInfoW.restype = wintypes.DWORD
+advapi32.ConvertStringSidToSidW.argtypes = (
+    wintypes.LPCWSTR,
+    ctypes.POINTER(ctypes.c_void_p),
+)
+advapi32.ConvertStringSidToSidW.restype = wintypes.BOOL
+advapi32.GetSecurityInfo.argtypes = (
+    wintypes.HANDLE,
+    ctypes.c_int,
+    wintypes.DWORD,
+    ctypes.POINTER(ctypes.c_void_p),
+    ctypes.POINTER(ctypes.c_void_p),
+    ctypes.POINTER(ctypes.c_void_p),
+    ctypes.POINTER(ctypes.c_void_p),
+    ctypes.POINTER(ctypes.c_void_p),
+)
+advapi32.GetSecurityInfo.restype = wintypes.DWORD
+advapi32.SetEntriesInAclW.argtypes = (
+    wintypes.ULONG,
+    ctypes.POINTER(EXPLICIT_ACCESS_W),
+    ctypes.c_void_p,
+    ctypes.POINTER(ctypes.c_void_p),
+)
+advapi32.SetEntriesInAclW.restype = wintypes.DWORD
+advapi32.SetSecurityInfo.argtypes = (
+    wintypes.HANDLE,
+    ctypes.c_int,
+    wintypes.DWORD,
+    ctypes.c_void_p,
+    ctypes.c_void_p,
+    ctypes.c_void_p,
+    ctypes.c_void_p,
+)
+advapi32.SetSecurityInfo.restype = wintypes.DWORD
 
 
 def make_security_attributes(sddl: str, *, require_user: bool = True):
@@ -356,4 +413,110 @@ def apply_sddl_to_path(path: str, sddl: str, *, require_user: bool = False) -> N
             raise OSError(rc, f"SetNamedSecurityInfoW({path}) falhou")
     finally:
         free_security_descriptor(sd)
+
+
+def pipe_owner_sid(handle: int) -> str:
+    """SID dono do named pipe (o broker cria com `O:SY...`).
+
+    Não abre o processo nem o token: o cliente sem elevação consegue conferir
+    que o dono do pipe é `SYSTEM` mesmo quando não pode ler o token do serviço.
+    """
+    dono = ctypes.c_void_p()
+    sd = ctypes.c_void_p()
+    rc = advapi32.GetSecurityInfo(
+        wintypes.HANDLE(handle),
+        SE_KERNEL_OBJECT,
+        OWNER_SECURITY_INFORMATION,
+        ctypes.byref(dono),
+        None,
+        None,
+        None,
+        ctypes.byref(sd),
+    )
+    if rc != 0:
+        raise OSError(rc, "GetSecurityInfo(pipe) falhou")
+    try:
+        texto = ctypes.c_wchar_p()
+        if not advapi32.ConvertSidToStringSidW(dono, ctypes.byref(texto)):
+            raise OSError(ctypes.get_last_error(), "ConvertSidToStringSidW falhou")
+        try:
+            return validate_sid(texto.value)
+        finally:
+            kernel32.LocalFree(texto)
+    finally:
+        if sd:
+            kernel32.LocalFree(sd)
+
+
+def allow_process_query(sid: str) -> None:
+    """Permite ao SID consultar este processo sem elevação.
+
+    O serviço roda como `SYSTEM` e o SCM aplica uma DACL restritiva no processo.
+    O app sem privilégio precisa de `PROCESS_QUERY_LIMITED_INFORMATION` para ler
+    o caminho e o hash do binário do broker (`identity.describe_process`) antes
+    de confiar no pipe. O ACE é **adicionado** à DACL existente; nada do que o
+    SCM concedeu é removido. Só concede consulta: terminar/escrever o processo
+    continua restrito a `SYSTEM`/Administradores.
+    """
+    sid = validate_sid(sid)
+    processo = kernel32.GetCurrentProcess()
+    dono = ctypes.c_void_p()
+    grupo = ctypes.c_void_p()
+    dacl = ctypes.c_void_p()
+    sacl = ctypes.c_void_p()
+    sd = ctypes.c_void_p()
+    rc = advapi32.GetSecurityInfo(
+        processo,
+        SE_KERNEL_OBJECT,
+        DACL_SECURITY_INFORMATION,
+        ctypes.byref(dono),
+        ctypes.byref(grupo),
+        ctypes.byref(dacl),
+        ctypes.byref(sacl),
+        ctypes.byref(sd),
+    )
+    if rc != 0:
+        raise OSError(rc, "GetSecurityInfo(processo) falhou")
+    sid_ptr = ctypes.c_void_p()
+    nova = ctypes.c_void_p()
+    try:
+        if not dacl:
+            # DACL nula = acesso total para todos; não há o que restringir.
+            return
+        if not advapi32.ConvertStringSidToSidW(sid, ctypes.byref(sid_ptr)):
+            raise OSError(
+                ctypes.get_last_error(), f"ConvertStringSidToSidW({sid}) falhou"
+            )
+        acesso = EXPLICIT_ACCESS_W()
+        acesso.grfAccessPermissions = PROCESS_QUERY_LIMITED_INFORMATION
+        acesso.grfAccessMode = GRANT_ACCESS
+        acesso.grfInheritance = NO_INHERITANCE
+        acesso.Trustee.pMultipleTrustee = None
+        acesso.Trustee.MultipleTrusteeOperation = 0
+        acesso.Trustee.TrusteeForm = TRUSTEE_IS_SID
+        acesso.Trustee.TrusteeType = TRUSTEE_IS_USER
+        acesso.Trustee.ptstrName = sid_ptr
+        rc = advapi32.SetEntriesInAclW(
+            1, ctypes.byref(acesso), dacl, ctypes.byref(nova)
+        )
+        if rc != 0:
+            raise OSError(rc, "SetEntriesInAclW(processo) falhou")
+        rc = advapi32.SetSecurityInfo(
+            processo,
+            SE_KERNEL_OBJECT,
+            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+            None,
+            None,
+            nova,
+            None,
+        )
+        if rc != 0:
+            raise OSError(rc, "SetSecurityInfo(processo) falhou")
+    finally:
+        if nova:
+            kernel32.LocalFree(nova)
+        if sid_ptr:
+            kernel32.LocalFree(sid_ptr)
+        if sd:
+            kernel32.LocalFree(sd)
 

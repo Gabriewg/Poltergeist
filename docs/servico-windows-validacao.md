@@ -95,3 +95,33 @@ só os testes unitários.
 
 Todas as linhas das seções 1–4 marcadas, nenhuma falha aberta de severidade
 **Alta** ou **Crítica**, e o parecer de segurança registrado no PR da fase.
+
+## 7. Resultado da validação manual (PC real, 2026-12-12)
+
+A validação da Fase 2 foi feita no PC principal do usuário, **sem VM**, por
+decisão explícita. Ambiente: Windows 10 19045, uma conta admin, sessão
+interativa, dois monitores (tela virtual 2560×720). Binários validados:
+`Poltergeist.exe` `cfd7bf7f…` e `PoltergeistService.exe` `245b50a5…`.
+
+| Item | Resultado |
+|---|---|
+| 2.1 interruptor de janelas elevadas | **OK** — `enabled=true`, `elevated=true`; agente criado sob demanda |
+| 2.2 UAC visível/nítido | **OK** — `secure_desktop`, `control:"view"`, `uac:true`; 136 quadros em `frame_uac.jpg` |
+| 2.3 UAC somente leitura | **OK por gate** — o app anunciou `control:"view"`; nenhum `INPUT` foi enviado ao UAC |
+| 2.4 janela elevada controlável | **OK** — `admin_window`/`control:"input"`; comando digitado no `cmd` elevado |
+| 2.5 volta ao desktop | **OK** — `warn:''` e vídeo normal sem reconectar |
+| 2.8 desligar o interruptor | coberto por teste unitário; na limpeza o serviço foi parado |
+| 2.9/I4 fechar o app | **OK** — após ~35 s, nenhum `PoltergeistService` na sessão 1 e nenhum pipe `poltergeist-agent-v1` |
+| 2.10 reabrir o app | **OK** — novo agente sob demanda; vídeo e pareamento normais |
+| 4 `Win+L`/LogonUI | **OK** — `secure_desktop`, `uac:false`, `control:"none"`; nenhum quadro do UAC; vídeo voltou após desbloquear |
+
+Pendentes (bloqueados pelo ambiente, não falhas): 2.3 clique real no UAC
+(exige a Fase 3), 2.6/2.7 troca de usuário e 2.11 logoff/login (o PC tem um
+único usuário). Evidências em `frame_uac.jpg`, `uac-read.log`,
+`elevated-marker.txt` (integridade Alta `S-1-16-12288`), `lock-read.log`,
+`service-final.log` e `install-clean.log`.
+
+Correções necessárias encontradas nesta validação (ACL de leitura para
+Usuários, identidade do servidor pelo dono do pipe, `FRAME` até 8 MiB,
+timeout da captura normal e `STOP` tolerante a 109) estão no PR #30.
+

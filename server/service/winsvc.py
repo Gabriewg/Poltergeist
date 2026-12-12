@@ -27,6 +27,15 @@ SERVICE_DESCRIPTION = (
     "Nao abre portas de rede e nao le PIN nem chaves."
 )
 
+# O app e o servico precisam ser lidos/executados pelo usuario comum; escrita,
+# troca de dono e DACL continuam exclusivas de SYSTEM/Administradores. O
+# manifesto precisa ser legivel pelo app para conferir o hash do servico.
+INSTALL_DIR_SDDL = (
+    "O:SYG:SYD:P(A;OICI;GA;;;SY)(A;OICI;GA;;;BA)(A;OICI;GRGX;;;BU)"
+)
+INSTALL_FILE_SDDL = "O:SYG:SYD:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGX;;;BU)"
+MANIFEST_SDDL = "O:SYG:SYD:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GR;;;BU)"
+
 SC_MANAGER_CONNECT = 0x0001
 SC_MANAGER_CREATE_SERVICE = 0x0002
 SC_MANAGER_ALL_ACCESS = 0xF003F
@@ -56,6 +65,9 @@ ERROR_SERVICE_ALREADY_RUNNING = 1056
 ERROR_SERVICE_NOT_ACTIVE = 1062
 ERROR_SERVICE_DOES_NOT_EXIST = 1060
 ERROR_FAILED_SERVICE_CONTROLLER_CONNECT = 1063
+# O worker pode encerrar antes de o SCM confirmar o STOP; a chamada volta 109
+# mesmo tendo parado. Nao e' falha: esperamos o estado do SCM logo abaixo.
+ERROR_BROKEN_PIPE = 109
 
 advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -223,9 +235,7 @@ def _write_manifest(pasta: Path, arquivos: dict[str, Path]) -> None:
     manifest.write_text(
         json.dumps(dados, indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )
-    acl.apply_sddl_to_path(
-        str(manifest), "O:SYG:SYD:P(A;;GA;;;SY)(A;;GA;;;BA)", require_user=False
-    )
+    acl.apply_sddl_to_path(str(manifest), MANIFEST_SDDL, require_user=False)
 
 
 def install(
@@ -239,11 +249,7 @@ def install(
         raise FileNotFoundError(str(origem))
     destino_dir = Path(install_dir).resolve() if install_dir else Path(broker.install_dir())
     destino_dir.mkdir(parents=True, exist_ok=True)
-    acl.apply_sddl_to_path(
-        str(destino_dir),
-        "O:SYG:SYD:P(A;OICI;GA;;;SY)(A;OICI;GA;;;BA)",
-        require_user=False,
-    )
+    acl.apply_sddl_to_path(str(destino_dir), INSTALL_DIR_SDDL, require_user=False)
     destino = destino_dir / "PoltergeistService.exe"
     if origem != destino:
         shutil.copy2(origem, destino)
@@ -251,12 +257,10 @@ def install(
     app_destino = destino_dir / "Poltergeist.exe"
     if app_origem.is_file() and app_origem.resolve() != app_destino:
         shutil.copy2(app_origem, app_destino)
-    acl.apply_sddl_to_path(
-        str(destino), "O:SYG:SYD:P(A;;GA;;;SY)(A;;GA;;;BA)", require_user=False
-    )
+    acl.apply_sddl_to_path(str(destino), INSTALL_FILE_SDDL, require_user=False)
     if app_destino.is_file():
         acl.apply_sddl_to_path(
-            str(app_destino), "O:SYG:SYD:P(A;;GA;;;SY)(A;;GA;;;BA)", require_user=False
+            str(app_destino), INSTALL_FILE_SDDL, require_user=False
         )
     _write_manifest(
         destino_dir,
@@ -328,7 +332,7 @@ def uninstall(name: str = SERVICE_NAME) -> None:
                     if status.dwCurrentState == SERVICE_STOPPED:
                         break
                     time.sleep(0.1)
-            elif _last_error() != ERROR_SERVICE_NOT_ACTIVE:
+            elif _last_error() not in (ERROR_SERVICE_NOT_ACTIVE, ERROR_BROKEN_PIPE):
                 _raise("ControlService(STOP) falhou")
             if not advapi32.DeleteService(svc):
                 _raise("DeleteService falhou")
@@ -366,8 +370,15 @@ def stop(name: str = SERVICE_NAME) -> None:
             status = SERVICE_STATUS()
             if not advapi32.ControlService(svc, SERVICE_CONTROL_STOP, ctypes.byref(status)):
                 erro = _last_error()
-                if erro != ERROR_SERVICE_NOT_ACTIVE:
+                if erro not in (ERROR_SERVICE_NOT_ACTIVE, ERROR_BROKEN_PIPE):
                     _raise("ControlService(STOP) falhou")
+            # Confirma no SCM; o worker pode sumir antes do STATUS_STOPPED.
+            for _ in range(100):
+                if not advapi32.QueryServiceStatus(svc, ctypes.byref(status)):
+                    break
+                if status.dwCurrentState == SERVICE_STOPPED:
+                    break
+                time.sleep(0.1)
         finally:
             _close(svc)
     finally:

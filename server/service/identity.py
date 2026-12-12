@@ -164,8 +164,25 @@ def describe_pipe_client(handle: int) -> Identity:
 
 
 def describe_pipe_server(handle: int) -> Identity:
+    """Identidade do servidor do pipe sem abrir o token do processo.
+
+    O dono do named pipe é `SYSTEM` por construção (`build_sddl`), então ele
+    substitui a leitura do token — que um cliente sem elevação não tem. O
+    caminho/hash do binário continua sendo conferido via OpenProcess limitado.
+    """
     pid = pipe_server_pid(handle)
-    return describe_process(pid)
+    image = process_image(pid)
+    try:
+        digest: str | None = file_sha256(image)
+    except OSError:
+        digest = None
+    return Identity(
+        pid=pid,
+        session=process_session(pid),
+        sid=acl.pipe_owner_sid(handle),
+        image=image,
+        sha256=digest,
+    )
 
 
 def describe_process(pid: int) -> Identity:

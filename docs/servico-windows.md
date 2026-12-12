@@ -346,9 +346,11 @@ fechado na hora.
 
 O instalador copia `PoltergeistService.exe` para
 `%ProgramFiles%\Poltergeist`, grava `manifest.json` com SHA-256 e aplica DACL
-somente SYSTEM/Administradores. `%ProgramData%\Poltergeist` é criada ou
-verificada: pasta pré-existente com dono inesperado é recusada, e criar/ajustar
-sem elevação falha de propósito.
+com leitura/execução para Usuários e escrita só para SYSTEM/Administradores.
+O app não elevado precisa ler o próprio binário e o manifesto para verificar o
+hash do serviço; por isso os binários não podem ser exclusivos de admin.
+`%ProgramData%\Poltergeist` é criada ou verificada: pasta pré-existente com dono
+inesperado é recusada, e criar/ajustar sem elevação falha de propósito.
 
 ### Fase 2 — UAC (somente leitura) e janelas elevadas
 

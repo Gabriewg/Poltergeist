@@ -20,7 +20,7 @@ CONFIG_NAME = "service.json"
 LOG_NAME = "service.log"
 SERVICE_DIR_NAME = "Poltergeist"
 
-_DIR_SDDL = "O:SYG:SYD:P(A;OICI;GA;;;SY)(A;;GA;;;BA)"
+_DIR_SDDL = "O:SYG:SYD:P(A;OICI;GA;;;SY)(A;OICI;GA;;;BA)"
 
 
 @dataclass
