@@ -5,6 +5,8 @@ O histórico detalhado de cada mudança fica no `git log`.
 
 ## [Não lançado]
 
+## [2.3.1] - 2026-12-12
+
 ### Adicionado
 
 - **CI de verdade no servidor**: o job do GitHub Actions agora roda `ruff`
