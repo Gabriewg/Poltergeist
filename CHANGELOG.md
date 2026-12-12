@@ -8,8 +8,8 @@ O histórico detalhado de cada mudança fica no `git log`.
 ### Adicionado
 
 - **CI de verdade no servidor**: o job do GitHub Actions agora roda `ruff`
-  (regras conservadoras `E4,E7,E9,F,B`, configuradas em `ruff.toml`) e os 41
-  testes sem celular — `test_pair.py` (20) e `test_files.py` (21) — a cada PR e
+  (regras conservadoras `E4,E7,E9,F,B`, configuradas em `ruff.toml`) e os 42
+  testes sem celular — `test_pair.py` (20) e `test_files.py` (22) — a cada PR e
   push na `main`. O ruff fica em `server/requirements-dev.txt`, fora do runtime.
 - **Pastas na transferência, nos dois sentidos**: escolher uma pasta (PC →
   celular pelo link **Enviar pasta**/arrastar, celular → PC pelo botão **Pasta**)
@@ -41,6 +41,15 @@ O histórico detalhado de cada mudança fica no `git log`.
 - **Modal realmente topmost**: `topmost` e `grab` são limpos em qualquer caminho
   de fechamento (botão, Esc, exceção ou fechamento da janela principal), sem
   deixar a janela presa por cima das outras.
+
+### Corrigido
+
+- **Arquivo vazio ignorado de verdade**: o app ainda oferecia um arquivo de
+  0 byte dentro de uma pasta; o PC aceitava, mas o `.part` (aberto só no
+  primeiro bloco) nunca existia e o lote terminava com "falhou". Agora o app
+  não oferece arquivo vazio — o resumo também conta certo — e o PC, por
+  compatibilidade com app antigo, cria o arquivo vazio e conclui o lote.
+  Coberto pelo teste 22 em `test_files.py` e validado em aparelho real.
 
 ## [2.3.0] - 2026-12-10
 

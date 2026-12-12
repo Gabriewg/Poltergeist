@@ -548,8 +548,8 @@ Everything below runs without a phone:
 
 ```powershell
 cd server
-.venv\Scripts\python.exe test_pair.py                      # 18 pairing tests
-.venv\Scripts\python.exe test_files.py                     # 17 file-channel tests
+.venv\Scripts\python.exe test_pair.py                      # 20 pairing tests
+.venv\Scripts\python.exe test_files.py                     # 22 file-channel tests
 .venv\Scripts\python.exe test_client.py 127.0.0.1 8765 40 SEU_PIN
 .venv\Scripts\python.exe test_client.py 127.0.0.1 8765 120 SEU_PIN --video h264 --fps 60 --width 1280 --save-h264 frame.h264
 .venv\Scripts\python.exe test_client.py 127.0.0.1 8765 0 "" --show-fingerprint
@@ -586,10 +586,13 @@ Verified scenarios:
 - QR pairs once; expired/reused tokens are rejected; a wrong MAC does not consume
   the token; the device credential reconnects without a PIN;
 - protected-screen banner appears and disappears on the real device;
-- the file channel (`test_files.py`, 21 tests): offer/accept/refuse, resume from
+- the file channel (`test_files.py`, 22 tests): offer/accept/refuse, resume from
   `.part` offsets, SHA-256 mismatch rejected, batch limits (5,000 files), folder
-  trees preserved, relative-path traversal refused, expired offers and cancel
-  paths, without a phone;
+  trees preserved, relative-path traversal refused, empty files ignored (and
+  handled for old clients), expired offers and cancel paths, without a phone;
+- on a physical Moto G86 5G (Android 16) over USB (`adb reverse`): folder trees
+  sent and received both ways with matching SHA-256, name collisions renamed to
+  `name (1).ext`, and zero-byte files ignored without a "failed" batch;
 - DXGI failure falls back to GDI and recovers without dropping the session.
 
 ## Known limitations

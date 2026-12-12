@@ -801,6 +801,42 @@ async def main() -> int:
     falhas += 0 if ok else 1
     writer.close()
 
+    # ---------------------------------------------------------- 22) vazio de app antigo
+    # O app novo ignora arquivo vazio; um app antigo ainda pode oferecer um.
+    # Antes, o `.part` (aberto so' no primeiro bloco) nunca existia e o lote
+    # terminava com "falhou". Agora o PC cria o arquivo vazio e conclui.
+    peer, writer = await conectar()
+    oid = 22001
+    rel_vazio = "Legado/vazio.txt"
+    await peer.send_json(
+        files.MSG_FILE_OFFER,
+        {
+            "id": oid, "name": "vazio.txt", "rel": rel_vazio,
+            "size": 0, "mtime": 0, "batch": 22, "index": 0, "total": 1,
+        },
+    )
+    mtype, payload = await asyncio.wait_for(peer.recv(), 10)
+    aceite = json.loads(payload) if mtype == files.MSG_FILE_ACCEPT else {}
+    await peer.send_json(
+        files.MSG_FILE_END,
+        {"id": oid, "sha256": hashlib.sha256(b"").hexdigest()},
+    )
+    while True:
+        mtype, payload = await peer.recv()
+        if mtype == files.MSG_FILE_RESULT:
+            break
+    resultado = json.loads(payload)
+    alvo = destino / rel_vazio
+    ok = (
+        int(aceite.get("offset", -1)) >= 0
+        and resultado.get("ok")
+        and alvo.exists()
+        and alvo.stat().st_size == 0
+    )
+    print(f"22) vazio de app antigo: {'OK' if ok else 'FALHOU'} {resultado}")
+    falhas += 0 if ok else 1
+    writer.close()
+
     servidor.close()
     await servidor.wait_closed()
     await asyncio.sleep(0.1)

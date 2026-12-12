@@ -909,7 +909,7 @@ class FileClient(
             return
         }
         val max = ready?.max ?: MAX_FILE_SIZE
-        val valid = picked.filter { it.size >= 0 && it.size <= max }
+        val valid = picked.filter { it.size > 0 && it.size <= max }
         if (valid.isEmpty()) {
             post { listener?.onError("nenhum arquivo valido para enviar") }
             return
@@ -1391,7 +1391,9 @@ class FileClient(
                 } catch (_: Exception) {
                 }
             }
-            if (size < 0) return null
+            // Arquivo vazio nao tem o que transferir; ignorar (nao oferecer)
+            // evita um "falhou" no fim do lote.
+            if (size <= 0) return null
             return Picked(uri, safeName(name), size, mtime, safeRel(rel) ?: "")
         }
 
@@ -1474,7 +1476,7 @@ class FileClient(
                             } catch (_: Exception) {
                             }
                         }
-                        if (size >= 0) out.add(Picked(uri, nome, size, mtime, rel))
+                        if (size > 0) out.add(Picked(uri, nome, size, mtime, rel))
                     }
                 }
             } catch (_: Exception) {
