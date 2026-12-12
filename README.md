@@ -892,10 +892,18 @@ Dicas para quem vai ficar fora de casa:
   teclado e o mouse físicos;
 - o aviso é uma limitação conhecida do Windows, **não um bug** do Poltergeist.
 
-A solução completa (veja o Roadmap) é um serviço do Windows rodando como
-`SYSTEM`, que troca de área de trabalho para enxergar UAC/login e injeta entrada
-nas janelas elevadas. É a mesma abordagem usada por outros apps de acesso
-remoto.
+A solução completa é um serviço do Windows `SYSTEM` **opt-in** que enxerga
+UAC/login e injeta entrada em janelas elevadas. O projeto e o modelo de ameaça
+estão em [`docs/servico-windows.md`](docs/servico-windows.md) e
+[`docs/servico-windows-ameacas.md`](docs/servico-windows-ameacas.md); a
+validação manual está em
+[`docs/servico-windows-validacao.md`](docs/servico-windows-validacao.md).
+
+O desenho mantém a rede sem privilégio: o servidor atual continua rodando como
+o usuário e conversa por um pipe local com um broker mínimo; quem toca na tela
+segura é um agente na sessão ativa. O clique no UAC fica atrás de um
+interruptor separado, desligado por padrão e só habilitável no PC — com aviso de
+que o celular passa a poder elevar programas.
 
 ## 9. Roadmap
 
@@ -923,11 +931,17 @@ remoto.
 - [x] Pareamento por QR Code com token de uso único e credencial por aparelho
 - [x] Servidor empacotado como `.exe` (PyInstaller), sem precisar de Python
 - [ ] Conexão sem digitar IP (fallback entre últimos endereços, MagicDNS e LAN)
-- [ ] Serviço do Windows (`SYSTEM`) com troca de área de trabalho para enxergar
-      UAC/tela de login e permitir entrada em programas elevados. É a mesma
-      abordagem de outros apps de acesso remoto; a implementação deve seguir a
-      documentação da Microsoft (`WTSGetActiveConsoleSessionId`,
-      `CreateProcessAsUser`, `OpenInputDesktop` e `SetThreadDesktop`).
+- [x] Serviço do Windows (`SYSTEM`): RFC + modelo de ameaça STRIDE + checklist
+      de validação ([`docs/servico-windows.md`](docs/servico-windows.md),
+      [`docs/servico-windows-ameacas.md`](docs/servico-windows-ameacas.md),
+      [`docs/servico-windows-validacao.md`](docs/servico-windows-validacao.md))
+- [ ] Serviço do Windows — Fase 1: esqueleto (instalar/desinstalar, pipe com ACL,
+      flag off)
+- [ ] Serviço do Windows — Fase 2: captura somente-leitura da tela segura
+      (UAC/bloqueio)
+- [ ] Serviço do Windows — Fase 3: entrada em tela segura e janelas elevadas
+- [ ] Serviço do Windows — Fase 4: clique no UAC opt-in, pré-login após reiniciar
+      e hardening
 
 ### TLS, PIN e pareamento (implementado)
 
