@@ -135,6 +135,13 @@ tela segura; quem enxerga continua sendo o agente, via pipe. O Modo B exige
 revisão de segurança adicional (ACL de `ProgramData`, dois servidores, ciclo de
 vida) e só entra depois das Fases 1–3 estarem estáveis.
 
+> **Modo B é a parte de maior risco do projeto.** Antes do logon não existe
+> token de usuário; qualquer servidor de rede pré-login herda parte do contexto
+> do sistema, o que enfraquece o invariante I2. Por isso o Modo B só avança com
+> revisão dedicada e **pode ser adiado**: as Fases 1–3 já entregam UAC, bloqueio
+> e janelas elevadas com a sessão aberta. Se não for possível provar que o token
+> restrito não abre o desktop `Winlogon`, o Modo B não será liberado.
+
 ## 6. Transporte interno
 
 - **Named pipe:** `\\.\pipe\poltergeist-broker-v1`, modo mensagem.

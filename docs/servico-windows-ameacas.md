@@ -106,6 +106,21 @@ O serviço é um alvo de persistência. Mitigações: pasta admin-only, manifest
 de hash, verificação na instalação/atualização, assinatura Authenticode quando
 houver certificado e release com SHA-256 publicado.
 
+### 6.5 Pré-login (Modo B)
+
+Antes do logon não há token de usuário. Um servidor de rede iniciado pelo
+serviço herda necessariamente parte do contexto do sistema, o que enfraquece o
+invariante I2 (rede sem privilégio). Controles mínimos:
+
+- token dedicado, de baixa integridade, com o menor conjunto de SIDs e
+  privilégios possível, construído e testado explicitamente;
+- o servidor pré-login **não** pode abrir `Winlogon` nem `OpenInputDesktop` da
+  tela segura (teste negativo obrigatório);
+- dados em `%ProgramData%\Poltergeist` com ACL dedicada;
+- revisão de segurança separada e aprovação explícita antes da Fase 4.
+
+Se não for possível provar o isolamento, o Modo B fica fora da release.
+
 ## 7. Riscos aceitos
 
 | Risco | Justificativa | Condição |
@@ -127,5 +142,6 @@ Não publicar se qualquer item abaixo falhar:
 - [ ] Desligar/parar o serviço corta o privilégio na hora.
 - [ ] App/servidor antigos não quebram (feature off = 2.3.2).
 - [ ] Nenhum segredo (`pin.txt`, `key.pem`, `devices.json`) é lido pelo broker.
+- [ ] Servidor pré-login (Modo B) não abre a tela segura.
 - [ ] Log de auditoria gravado com ACL restrita.
 - [ ] Rollback (desinstalar) testado.
