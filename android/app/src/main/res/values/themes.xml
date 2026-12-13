@@ -9,6 +9,35 @@
         <item name="android:textColorPrimary">@color/text</item>
         <item name="android:textColorSecondary">@color/muted</item>
         <item name="android:textColorHint">@color/muted</item>
+        <!-- Todos os AlertDialog do app usam o tema abaixo: painel escuro
+             arredondado, titulo na fonte do app e botoes no acento. Sem isso
+             o dialogo padrao do sistema quebra a imersao. -->
+        <item name="android:alertDialogTheme">@style/Theme.Poltergeist.Dialog</item>
+    </style>
+
+    <style name="Theme.Poltergeist.Dialog" parent="@android:style/Theme.Material.Dialog.Alert">
+        <item name="android:windowBackground">@drawable/bg_dialog</item>
+        <item name="android:backgroundDimAmount">0.55</item>
+        <item name="android:colorAccent">@color/accent</item>
+        <item name="android:textColorPrimary">@color/text</item>
+        <item name="android:textColorSecondary">@color/muted</item>
+        <item name="android:windowTitleStyle">@style/Theme.Poltergeist.DialogTitle</item>
+        <item name="android:buttonBarButtonStyle">@style/Theme.Poltergeist.DialogButton</item>
+    </style>
+
+    <style name="Theme.Poltergeist.DialogTitle" parent="@android:style/TextAppearance.Material.DialogWindowTitle">
+        <item name="android:fontFamily">@font/pixelify_sans</item>
+        <item name="android:textColor">@color/fantasma_forte</item>
+        <item name="android:textSize">18sp</item>
+        <item name="android:letterSpacing">0.02</item>
+    </style>
+
+    <style name="Theme.Poltergeist.DialogButton" parent="@android:style/Widget.Material.Button.Borderless.Colored">
+        <item name="android:fontFamily">@font/pixelify_sans</item>
+        <item name="android:textColor">@color/accent</item>
+        <item name="android:textSize">13sp</item>
+        <item name="android:textStyle">bold</item>
+        <item name="android:letterSpacing">0.04</item>
     </style>
 
     <!-- Titulo e assinatura: a mesma Pixelify Sans do site. -->
@@ -71,6 +100,23 @@
         <item name="android:textColorHint">@color/dim</item>
         <item name="android:textSize">15sp</item>
         <item name="android:singleLine">true</item>
+    </style>
+
+    <!-- Linha dos menus que sobem da barra inferior (Arquivos e Mais). -->
+    <style name="MenuRow">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">46dp</item>
+        <item name="android:gravity">center_vertical</item>
+        <item name="android:paddingStart">14dp</item>
+        <item name="android:paddingEnd">14dp</item>
+        <item name="android:fontFamily">@font/pixelify_sans</item>
+        <item name="android:textColor">@color/text</item>
+        <item name="android:textSize">14sp</item>
+        <item name="android:singleLine">true</item>
+        <item name="android:ellipsize">end</item>
+        <item name="android:clickable">true</item>
+        <item name="android:focusable">true</item>
+        <item name="android:background">?android:attr/selectableItemBackground</item>
     </style>
 
 </resources>

@@ -122,9 +122,10 @@ antiga. Só o link novo, `poltergeist://`, é gerado daqui em diante.
   limite de banda que não atrapalha o vídeo. O celular envia pelo seletor do
   Android (SAF) e recebe em `Download/Poltergeist`; o PC recebe em
   `Downloads\Poltergeist`.
-- **Área de transferência nos dois sentidos** (texto, até 16 KiB): o botão
-  **Clip** no app envia o texto copiado no celular, pega o texto do PC e liga
-  ou desliga a sincronização automática nos dois sentidos. O caminho automático
+- **Área de transferência nos dois sentidos** (texto, até 16 KiB): o item
+  **Área de transferência** (menu **⋯** da barra) envia o texto copiado no
+  celular, pega o texto do PC e liga ou desliga a sincronização automática nos
+  dois sentidos. O caminho automático
   ignora o texto que acabou de chegar (anti-eco) e não despeja no outro lado o
   que já estava copiado antes de conectar.
 - **Credencial por aparelho** (`devices.json`): as conexões seguintes não pedem
@@ -136,7 +137,11 @@ antiga. Só o link novo, `poltergeist://`, é gerado daqui em diante.
 - **Aviso de conexão ativa no PC**: ícone de bandeja verde/vermelho, notificação
   e log `>>> CONEXAO ATIVA` quando alguém conecta.
 - **Aviso de tela protegida**: detecta UAC, bloqueio, login e janelas elevadas e
-  mostra um banner no app, sem derrubar a conexão.
+  mostra um banner no app, sem derrubar a conexão. Um pedido de administrador
+  também **vibra no celular** e, com o app fora da tela, deixa uma
+  **notificação** — o UAC expira sozinho em cerca de dois minutos. Tocar na
+  notificação abre a confirmação de imediato; cada pedido exige nova
+  autorização e o app nunca responde sozinho.
 - **Limite de tentativas** por IP e global, com atraso progressivo e bloqueio
   persistente entre reinícios.
 - Controle de fluxo: em rede ruim o servidor **descarta quadros** em vez de
