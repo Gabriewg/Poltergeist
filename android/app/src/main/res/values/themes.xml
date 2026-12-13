@@ -67,7 +67,12 @@
 
     <style name="RemoteButton">
         <item name="android:layout_width">wrap_content</item>
-        <item name="android:layout_height">40dp</item>
+        <!-- Fonte grande do sistema nao pode cortar o rotulo: altura minima
+             garante o alvo de toque, mas o texto pode crescer. -->
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:minHeight">40dp</item>
+        <item name="android:paddingTop">8dp</item>
+        <item name="android:paddingBottom">8dp</item>
         <item name="android:gravity">center</item>
         <item name="android:paddingStart">9dp</item>
         <item name="android:paddingEnd">9dp</item>
@@ -92,10 +97,13 @@
 
     <style name="InputField">
         <item name="android:layout_width">match_parent</item>
-        <item name="android:layout_height">48dp</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:minHeight">48dp</item>
         <item name="android:background">@drawable/bg_input</item>
         <item name="android:paddingStart">14dp</item>
+        <item name="android:paddingTop">8dp</item>
         <item name="android:paddingEnd">14dp</item>
+        <item name="android:paddingBottom">8dp</item>
         <item name="android:textColor">@color/text</item>
         <item name="android:textColorHint">@color/dim</item>
         <item name="android:textSize">15sp</item>
@@ -105,10 +113,13 @@
     <!-- Linha dos menus que sobem da barra inferior (Arquivos e Mais). -->
     <style name="MenuRow">
         <item name="android:layout_width">match_parent</item>
-        <item name="android:layout_height">48dp</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:minHeight">48dp</item>
         <item name="android:gravity">center_vertical</item>
         <item name="android:paddingStart">14dp</item>
+        <item name="android:paddingTop">10dp</item>
         <item name="android:paddingEnd">14dp</item>
+        <item name="android:paddingBottom">10dp</item>
         <item name="android:fontFamily">@font/pixelify_sans</item>
         <item name="android:textColor">@color/text</item>
         <item name="android:textSize">14sp</item>

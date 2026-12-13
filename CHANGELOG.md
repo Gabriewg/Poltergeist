@@ -29,6 +29,22 @@ O histórico detalhado de cada mudança fica no `git log`.
   novo uso exige o PC (opt-in). As capacidades anunciam `idle_minutes` e o app
   mostra no banner “desliga sozinha após N min sem uso”.
 
+### Acessibilidade
+
+- **Textos em recursos**: os rótulos e dicas da tela principal, da barra remota,
+  dos menus e do cartão de UAC saíram do layout e foram para
+  `res/values/strings.xml`. Os botões do cartão usam as mesmas strings nos
+  estados “Segurando…”, “Aprovando…” e “Negando…” definidos no código.
+- **TalkBack**: o campo de estrelas e o fantasma do fundo ficaram marcados como
+  decorativos (`importantForAccessibility="no"`); os avisos de tela protegida,
+  o banner de UAC e o status usam `accessibilityLiveRegion="polite"`, e o cartão
+  de UAC tem `accessibilityPaneTitle`. Símbolos (`×`, `⋯`, `▾`, `▴`) têm
+  descrição própria (“Fechar”, “Mais opções”, “Esconder/Mostrar os controles”).
+- **Fonte grande**: `RemoteButton`, `MenuRow` e `InputField` passaram de altura
+  fixa para `wrap_content` com `minHeight` e preenchimento vertical; os botões
+  principais (Conectar, Parear, Procurar, UAC, sair) também crescem com o texto
+  em vez de cortá-lo.
+
 ### Mudado
 
 - Com o cartão semântico na tela, a pergunta genérica de UAC (Fase 3) não
