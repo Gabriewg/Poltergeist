@@ -5,11 +5,13 @@
     android:layout_height="match_parent"
     android:background="@color/bg">
 
-    <!-- Estrelinhas a deriva no fundo (so' na tela de conexao). -->
+    <!-- Estrelinhas a deriva no fundo (so' na tela de conexao). Decorativo:
+         nao deve aparecer na navegacao por TalkBack. -->
     <io.github.gabriewg.poltergeist.StarfieldView
         android:id="@+id/starfield"
         android:layout_width="match_parent"
-        android:layout_height="match_parent" />
+        android:layout_height="match_parent"
+        android:importantForAccessibility="no" />
 
     <!-- ============================ TELA DE CONEXAO ============================ -->
     <ScrollView
@@ -31,6 +33,7 @@
                 android:layout_height="142dp"
                 android:layout_marginTop="18dp"
                 android:contentDescription="@null"
+                android:importantForAccessibility="no"
                 android:scaleType="fitCenter"
                 android:src="@drawable/fantasma" />
 
@@ -106,15 +109,18 @@
                     <TextView
                         android:id="@+id/lastPcBtn"
                         android:layout_width="match_parent"
-                        android:layout_height="44dp"
+                        android:layout_height="wrap_content"
                         android:layout_marginTop="10dp"
                         android:background="@drawable/bg_btn_primary"
                         android:clickable="true"
-                        android:contentDescription="Reconectar ao último PC"
+                        android:contentDescription="@string/cd_reconnect_last_pc"
                         android:focusable="true"
                         android:foreground="?android:attr/selectableItemBackground"
                         android:gravity="center"
-                        android:text="Conectar"
+                        android:minHeight="44dp"
+                        android:paddingTop="8dp"
+                        android:paddingBottom="8dp"
+                        android:text="@string/connect"
                         android:textColor="@color/accent_text"
                         android:textSize="14sp"
                         android:textStyle="bold" />
@@ -122,7 +128,7 @@
 
                 <TextView
                     style="@style/PanelLabel"
-                    android:text="ONDE VOCÊ ESTÁ" />
+                    android:text="@string/profile_where" />
 
                 <LinearLayout
                     android:layout_width="match_parent"
@@ -134,24 +140,24 @@
                         android:id="@+id/profileHomeBtn"
                         style="@style/RemoteButton"
                         android:layout_width="0dp"
-                        android:layout_height="42dp"
+                        android:layout_height="wrap_content"
                         android:layout_marginEnd="6dp"
                         android:layout_weight="1"
-                        android:text="Casa" />
+                        android:text="@string/profile_home" />
 
                     <TextView
                         android:id="@+id/profileAwayBtn"
                         style="@style/RemoteButton"
                         android:layout_width="0dp"
-                        android:layout_height="42dp"
+                        android:layout_height="wrap_content"
                         android:layout_marginStart="6dp"
                         android:layout_weight="1"
-                        android:text="Fora" />
+                        android:text="@string/profile_away" />
                 </LinearLayout>
 
                 <TextView
                     style="@style/PanelLabel"
-                    android:text="ENDEREÇO DO PC" />
+                    android:text="@string/pc_address" />
 
                 <!-- Rede (Wi-Fi/Tailscale) ou USB: troca sem redigitar o IP. -->
                 <LinearLayout
@@ -164,20 +170,20 @@
                         android:id="@+id/netBtn"
                         style="@style/RemoteButton"
                         android:layout_width="0dp"
-                        android:layout_height="40dp"
+                        android:layout_height="wrap_content"
                         android:layout_weight="1"
-                        android:contentDescription="Conectar pela rede (Wi-Fi ou Tailscale)"
-                        android:text="Rede" />
+                        android:contentDescription="@string/cd_net"
+                        android:text="@string/net" />
 
                     <TextView
                         android:id="@+id/usbBtn"
                         style="@style/RemoteButton"
                         android:layout_width="0dp"
-                        android:layout_height="40dp"
+                        android:layout_height="wrap_content"
                         android:layout_marginStart="6dp"
                         android:layout_weight="1"
-                        android:contentDescription="Conectar por USB (adb reverse)"
-                        android:text="USB" />
+                        android:contentDescription="@string/cd_usb"
+                        android:text="@string/usb" />
                 </LinearLayout>
 
                 <EditText
@@ -203,7 +209,7 @@
                         android:importantForAutofill="no"
                         android:inputType="number"
                         android:maxLength="5"
-                        android:text="8765" />
+                        android:text="@string/default_port" />
 
                     <EditText
                         android:id="@+id/pinInput"
@@ -220,13 +226,16 @@
                 <TextView
                     android:id="@+id/connectBtn"
                     android:layout_width="match_parent"
-                    android:layout_height="52dp"
+                    android:layout_height="wrap_content"
                     android:layout_marginTop="18dp"
                     android:background="@drawable/bg_btn_primary"
                     android:clickable="true"
                     android:focusable="true"
                     android:foreground="?android:attr/selectableItemBackground"
                     android:gravity="center"
+                    android:minHeight="52dp"
+                    android:paddingTop="10dp"
+                    android:paddingBottom="10dp"
                     android:text="@string/connect"
                     android:textColor="@color/accent_text"
                     android:textSize="16sp"
@@ -235,13 +244,16 @@
                 <TextView
                     android:id="@+id/pairBtn"
                     android:layout_width="match_parent"
-                    android:layout_height="46dp"
+                    android:layout_height="wrap_content"
                     android:layout_marginTop="10dp"
                     android:background="@drawable/bg_btn"
                     android:clickable="true"
                     android:focusable="true"
                     android:foreground="?android:attr/selectableItemBackground"
                     android:gravity="center"
+                    android:minHeight="46dp"
+                    android:paddingTop="8dp"
+                    android:paddingBottom="8dp"
                     android:text="@string/pair_qr"
                     android:textColor="@color/text"
                     android:textSize="14sp"
@@ -250,13 +262,16 @@
                 <TextView
                     android:id="@+id/scanBtn"
                     android:layout_width="match_parent"
-                    android:layout_height="46dp"
+                    android:layout_height="wrap_content"
                     android:layout_marginTop="10dp"
                     android:background="@drawable/bg_btn"
                     android:clickable="true"
                     android:focusable="true"
                     android:foreground="?android:attr/selectableItemBackground"
                     android:gravity="center"
+                    android:minHeight="46dp"
+                    android:paddingTop="8dp"
+                    android:paddingBottom="8dp"
                     android:text="@string/scan"
                     android:textColor="@color/text"
                     android:textSize="14sp" />
@@ -264,13 +279,16 @@
                 <TextView
                     android:id="@+id/forgetBtn"
                     android:layout_width="match_parent"
-                    android:layout_height="38dp"
+                    android:layout_height="wrap_content"
                     android:layout_marginTop="4dp"
                     android:background="@android:color/transparent"
                     android:clickable="true"
                     android:focusable="true"
                     android:foreground="?android:attr/selectableItemBackground"
                     android:gravity="center"
+                    android:minHeight="38dp"
+                    android:paddingTop="6dp"
+                    android:paddingBottom="6dp"
                     android:text="@string/forget_pc"
                     android:textColor="@color/muted"
                     android:textSize="12sp" />
@@ -282,6 +300,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="16dp"
+                android:accessibilityLiveRegion="polite"
                 android:gravity="center" />
 
             <!-- Aviso de versao nova: so' informa e abre o GitHub. Nunca baixa. -->
@@ -346,7 +365,7 @@
             <TextView
                 android:id="@+id/closeBtn"
                 style="@style/RemoteButton"
-                android:text="Sair"
+                android:text="@string/exit"
                 android:textColor="@color/danger" />
         </LinearLayout>
 
@@ -359,6 +378,7 @@
             android:layout_marginTop="46dp"
             android:layout_marginEnd="12dp"
             android:background="@drawable/bg_warning"
+            android:accessibilityLiveRegion="polite"
             android:clickable="false"
             android:focusable="false"
             android:gravity="center"
@@ -381,6 +401,7 @@
             android:layout_marginTop="46dp"
             android:layout_marginEnd="12dp"
             android:background="@drawable/bg_danger"
+            android:accessibilityLiveRegion="polite"
             android:clickable="false"
             android:focusable="false"
             android:gravity="center"
@@ -389,7 +410,7 @@
             android:shadowDx="0"
             android:shadowDy="1"
             android:shadowRadius="2"
-            android:text="⚠ Aprovação remota de UAC ativa neste PC"
+            android:text="@string/uac_mode_banner"
             android:textColor="@color/text"
             android:textSize="12sp"
             android:visibility="gone" />
@@ -408,12 +429,13 @@
             android:elevation="8dp"
             android:orientation="vertical"
             android:padding="14dp"
+            android:accessibilityPaneTitle="@string/uac_panel_title"
             android:visibility="gone">
 
             <TextView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="PEDIDO DE ADMINISTRADOR"
+                android:text="@string/uac_panel_title"
                 android:textColor="@color/warn"
                 android:textSize="11sp"
                 android:textStyle="bold" />
@@ -423,9 +445,10 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="6dp"
+                android:accessibilityLiveRegion="polite"
                 android:ellipsize="end"
                 android:maxLines="2"
-                android:text="Programa"
+                android:text="@string/uac_program_placeholder"
                 android:textColor="@color/text"
                 android:textSize="16sp"
                 android:textStyle="bold" />
@@ -458,7 +481,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="8dp"
                 android:lineSpacingExtra="2dp"
-                android:text="Permitir que este programa faça alterações no PC?"
+                android:text="@string/uac_question"
                 android:textColor="@color/fantasma"
                 android:textSize="12sp" />
 
@@ -467,6 +490,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="6dp"
+                android:accessibilityLiveRegion="polite"
                 android:textColor="@color/muted"
                 android:textSize="11sp" />
 
@@ -492,9 +516,12 @@
                     android:id="@+id/uacRefreshBtn"
                     style="@style/RemoteButton"
                     android:layout_width="match_parent"
-                    android:layout_height="42dp"
+                    android:layout_height="wrap_content"
                     android:background="@drawable/bg_btn"
-                    android:text="Atualizar pedido"
+                    android:minHeight="42dp"
+                    android:paddingTop="8dp"
+                    android:paddingBottom="8dp"
+                    android:text="@string/uac_refresh"
                     android:textColor="@color/accent"
                     android:visibility="gone" />
 
@@ -502,20 +529,26 @@
                     android:id="@+id/uacDenyBtn"
                     style="@style/RemoteButton"
                     android:layout_width="0dp"
-                    android:layout_height="46dp"
+                    android:layout_height="wrap_content"
                     android:layout_marginEnd="8dp"
                     android:layout_weight="1"
-                    android:text="Negar"
+                    android:minHeight="46dp"
+                    android:paddingTop="8dp"
+                    android:paddingBottom="8dp"
+                    android:text="@string/uac_deny"
                     android:textColor="@color/danger" />
 
                 <TextView
                     android:id="@+id/uacApproveBtn"
                     style="@style/RemoteButton"
                     android:layout_width="0dp"
-                    android:layout_height="46dp"
+                    android:layout_height="wrap_content"
                     android:layout_weight="1"
                     android:background="@drawable/bg_btn_primary"
-                    android:text="Segure p/ aprovar"
+                    android:minHeight="46dp"
+                    android:paddingTop="8dp"
+                    android:paddingBottom="8dp"
+                    android:text="@string/uac_approve"
                     android:textColor="@color/accent_text" />
             </LinearLayout>
         </LinearLayout>
@@ -541,7 +574,7 @@
                 android:shadowDy="1"
                 android:fontFamily="@font/pixelify_sans"
                 android:shadowRadius="3"
-                android:text="conectando…"
+                android:text="@string/connecting"
                 android:textColor="@color/text"
                 android:textSize="12sp" />
 
@@ -571,23 +604,23 @@
                         android:layout_weight="1"
                         android:ellipsize="middle"
                         android:maxLines="1"
-                        android:text="Transferindo arquivos…"
+                        android:text="@string/files_transferring"
                         android:textColor="@color/text"
                         android:textSize="12sp" />
 
                     <TextView
                         android:id="@+id/filesOpenBtn"
                         style="@style/RemoteButton"
-                        android:text="Abrir pasta" />
+                        android:text="@string/files_open" />
 
                     <TextView
                         android:id="@+id/filesCloseBtn"
                         style="@style/RemoteButton"
                         android:layout_marginStart="4dp"
-                        android:contentDescription="Fechar"
+                        android:contentDescription="@string/cd_close"
                         android:paddingStart="6dp"
                         android:paddingEnd="6dp"
-                        android:text="×"
+                        android:text="@string/close_symbol"
                         android:textColor="@color/muted"
                         android:textSize="16sp" />
                 </LinearLayout>
@@ -625,37 +658,37 @@
                 <TextView
                     android:id="@+id/modeBtn"
                     style="@style/RemoteButton"
-                    android:text="Toque" />
+                    android:text="@string/mode_touch" />
 
                 <TextView
                     android:id="@+id/kbBtn"
                     style="@style/RemoteButton"
                     android:layout_marginStart="4dp"
-                    android:text="Teclado" />
+                    android:text="@string/mode_keyboard" />
 
                 <TextView
                     android:id="@+id/filesBtn"
                     style="@style/RemoteButton"
                     android:layout_marginStart="4dp"
                     android:alpha="0.45"
-                    android:contentDescription="Enviar arquivos ou pasta"
-                    android:text="Arquivos" />
+                    android:contentDescription="@string/cd_files"
+                    android:text="@string/files" />
 
                 <TextView
                     android:id="@+id/moreBtn"
                     style="@style/RemoteButton"
                     android:layout_marginStart="4dp"
-                    android:contentDescription="Mais opções"
+                    android:contentDescription="@string/cd_more"
                     android:paddingStart="12dp"
                     android:paddingEnd="12dp"
-                    android:text="⋯" />
+                    android:text="@string/more_symbol" />
 
                 <TextView
                     android:id="@+id/hideBtn"
                     style="@style/RemoteButton"
                     android:layout_marginStart="4dp"
-                    android:contentDescription="Esconder os controles"
-                    android:text="▾" />
+                    android:contentDescription="@string/cd_hide_controls"
+                    android:text="@string/hide_symbol" />
             </LinearLayout>
         </LinearLayout>
 
@@ -664,8 +697,8 @@
             style="@style/RemoteButton"
             android:layout_gravity="bottom|end"
             android:layout_margin="8dp"
-            android:contentDescription="Mostrar os controles"
-            android:text="▴"
+            android:contentDescription="@string/cd_show_controls"
+            android:text="@string/show_symbol"
             android:visibility="gone" />
 
         <HorizontalScrollView
@@ -713,15 +746,15 @@
             <TextView
                 android:id="@+id/filesPickBtn"
                 style="@style/MenuRow"
-                android:contentDescription="Escolher arquivos para enviar"
-                android:text="Enviar arquivos" />
+                android:contentDescription="@string/cd_pick_files"
+                android:text="@string/send_files" />
 
             <TextView
                 android:id="@+id/pastaBtn"
                 style="@style/MenuRow"
                 android:alpha="0.45"
-                android:contentDescription="Escolher uma pasta para enviar"
-                android:text="Enviar pasta" />
+                android:contentDescription="@string/cd_pick_folder"
+                android:text="@string/send_folder" />
         </LinearLayout>
 
         <LinearLayout
@@ -741,24 +774,24 @@
             <TextView
                 android:id="@+id/qualityBtn"
                 style="@style/MenuRow"
-                android:text="Qualidade: Média" />
+                android:text="@string/quality_medium" />
 
             <TextView
                 android:id="@+id/monitorBtn"
                 style="@style/MenuRow"
-                android:text="Monitor 1"
+                android:text="@string/monitor_one"
                 android:visibility="gone" />
 
             <TextView
                 android:id="@+id/keysBtn"
                 style="@style/MenuRow"
-                android:text="Teclas de atalho" />
+                android:text="@string/keys_shortcuts" />
 
             <TextView
                 android:id="@+id/clipBtn"
                 style="@style/MenuRow"
                 android:alpha="0.45"
-                android:text="Área de transferência" />
+                android:text="@string/clipboard" />
         </LinearLayout>
 
         <EditText

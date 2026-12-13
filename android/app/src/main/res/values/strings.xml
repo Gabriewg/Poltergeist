@@ -11,4 +11,62 @@
     <string name="scan">Procurar na rede</string>
     <string name="forget_pc">Esquecer este PC</string>
     <string name="usb_help">USB: rode "adb reverse tcp:8765 tcp:8765" no PC e conecte em 127.0.0.1</string>
+
+    <!-- Tela de conexão -->
+    <string name="profile_where">ONDE VOCÊ ESTÁ</string>
+    <string name="profile_home">Casa</string>
+    <string name="profile_away">Fora</string>
+    <string name="pc_address">ENDEREÇO DO PC</string>
+    <string name="net">Rede</string>
+    <string name="usb">USB</string>
+    <string name="default_port">8765</string>
+
+    <!-- Descrições de acessibilidade (TalkBack) -->
+    <string name="cd_reconnect_last_pc">Reconectar ao último PC</string>
+    <string name="cd_net">Conectar pela rede (Wi-Fi ou Tailscale)</string>
+    <string name="cd_usb">Conectar por USB (adb reverse)</string>
+
+    <!-- Barra remota -->
+    <string name="exit">Sair</string>
+    <string name="uac_mode_banner">⚠ Aprovação remota de UAC ativa neste PC</string>
+
+    <!-- Cartão de UAC -->
+    <string name="uac_panel_title">PEDIDO DE ADMINISTRADOR</string>
+    <string name="uac_program_placeholder">Programa</string>
+    <string name="uac_question">Permitir que este programa faça alterações no PC?</string>
+    <string name="uac_refresh">Atualizar pedido</string>
+    <string name="uac_deny">Negar</string>
+    <string name="uac_approve">Segure p/ aprovar</string>
+    <string name="uac_holding">Segurando…</string>
+    <string name="uac_approving">Aprovando…</string>
+    <string name="uac_denying">Negando no PC…</string>
+    <string name="uac_approving_pc">Aprovando no PC…</string>
+    <string name="uac_reading">Lendo o pedido no PC…</string>
+
+    <!-- Sessão remota -->
+    <string name="connecting">conectando…</string>
+    <string name="files_transferring">Transferindo arquivos…</string>
+    <string name="files_open">Abrir pasta</string>
+    <string name="close_symbol" translatable="false">×</string>
+    <string name="cd_close">Fechar</string>
+    <string name="mode_touch">Toque</string>
+    <string name="mode_keyboard">Teclado</string>
+    <string name="files">Arquivos</string>
+    <string name="cd_files">Enviar arquivos ou pasta</string>
+    <string name="more_symbol" translatable="false">⋯</string>
+    <string name="cd_more">Mais opções</string>
+    <string name="hide_symbol" translatable="false">▾</string>
+    <string name="cd_hide_controls">Esconder os controles</string>
+    <string name="show_symbol" translatable="false">▴</string>
+    <string name="cd_show_controls">Mostrar os controles</string>
+
+    <!-- Menus -->
+    <string name="send_files">Enviar arquivos</string>
+    <string name="cd_pick_files">Escolher arquivos para enviar</string>
+    <string name="send_folder">Enviar pasta</string>
+    <string name="cd_pick_folder">Escolher uma pasta para enviar</string>
+    <string name="quality_medium">Qualidade: Média</string>
+    <string name="monitor_one">Monitor 1</string>
+    <string name="keys_shortcuts">Teclas de atalho</string>
+    <string name="clipboard">Área de transferência</string>
 </resources>

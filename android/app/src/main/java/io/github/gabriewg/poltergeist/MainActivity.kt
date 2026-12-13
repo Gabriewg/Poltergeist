@@ -204,7 +204,7 @@ class MainActivity : Activity(), RemoteView.Listener {
         uacBusy = false
         uacDenyBtn.isEnabled = true
         uacApproveBtn.isEnabled = true
-        uacApproveBtn.text = "Segure p/ aprovar"
+        uacApproveBtn.text = getString(R.string.uac_approve)
         uacStatus.text = "O PC não respondeu. Tente de novo."
     }
     private var resumed = false
@@ -1334,7 +1334,7 @@ class MainActivity : Activity(), RemoteView.Listener {
                 }
                 uacDenyBtn.isEnabled = true
                 uacApproveBtn.isEnabled = true
-                uacApproveBtn.text = "Segure p/ aprovar"
+                uacApproveBtn.text = getString(R.string.uac_approve)
                 when (code) {
                     "rate_limited" ->
                         uacStatus.text = "Aguarde um instante antes de decidir de novo."
@@ -1741,7 +1741,7 @@ class MainActivity : Activity(), RemoteView.Listener {
         uacBusy = false
         cancelUacHold()
         uacHold.visibility = View.GONE
-        uacApproveBtn.text = "Segure p/ aprovar"
+        uacApproveBtn.text = getString(R.string.uac_approve)
         uacProgram.text = programa.ifBlank { "Programa não identificado" }
         uacPublisher.text = "Editor: $editor"
         uacPublisher.visibility = if (editor.isNotEmpty()) View.VISIBLE else View.GONE
@@ -1816,7 +1816,7 @@ class MainActivity : Activity(), RemoteView.Listener {
         cancelUacHold()
         uacHold.visibility = View.VISIBLE
         uacHold.progress = 0
-        uacApproveBtn.text = "Segurando…"
+        uacApproveBtn.text = getString(R.string.uac_holding)
         uacStatus.text = "Continue segurando para aprovar."
         val anim = ValueAnimator.ofInt(0, 100).setDuration(UAC_HOLD_MS)
         anim.addUpdateListener { uacHold.progress = it.animatedValue as Int }
@@ -1839,7 +1839,7 @@ class MainActivity : Activity(), RemoteView.Listener {
         if (anim != null) {
             anim.cancel()
             if (!uacBusy) {
-                uacApproveBtn.text = "Segure p/ aprovar"
+                uacApproveBtn.text = getString(R.string.uac_approve)
                 if (uacSemantic) uacStatus.text = "Segure 1 segundo para aprovar."
             }
         }
@@ -1856,8 +1856,8 @@ class MainActivity : Activity(), RemoteView.Listener {
         cancelUacHold()
         uacDenyBtn.isEnabled = false
         uacApproveBtn.isEnabled = false
-        uacApproveBtn.text = if (approve) "Aprovando…" else "Segure p/ aprovar"
-        uacStatus.text = if (approve) "Aprovando no PC…" else "Negando no PC…"
+        uacApproveBtn.text = if (approve) getString(R.string.uac_approving) else getString(R.string.uac_approve)
+        uacStatus.text = if (approve) getString(R.string.uac_approving_pc) else getString(R.string.uac_denying)
         vibrateUac()
         c.decideUac(approve, uacToken)
         uacHandler.removeCallbacks(uacWatchdog)
@@ -1867,7 +1867,7 @@ class MainActivity : Activity(), RemoteView.Listener {
     private fun requestUacInfo() {
         val c = client
         if (c == null || !connected) return
-        uacStatus.text = "Lendo o pedido no PC…"
+        uacStatus.text = getString(R.string.uac_reading)
         c.requestUac()
     }
 
