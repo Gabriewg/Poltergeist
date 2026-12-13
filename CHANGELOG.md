@@ -3,7 +3,7 @@
 Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 O histórico detalhado de cada mudança fica no `git log`.
 
-## [Não lançado]
+## [2.4.0] - 2026-12-13
 
 ### Adicionado
 
@@ -59,6 +59,17 @@ O histórico detalhado de cada mudança fica no `git log`.
 
 ### Corrigido
 
+- **Reconexão com a tela segura ativa**: com um UAC aberto, tentar reconectar
+  podia morrer em `timeout esperando o HELLO`. A lista de monitores dividia o
+  worker único das capturas e estourava o tempo na troca de desktop; agora o
+  servidor usa a última lista boa e registra à parte o timeout de abertura da
+  sessão. Encontrado na validação manual da Fase 3.
+- **Banner e confirmação de UAC presos**: quando o servidor limpava o aviso com
+  `warn:""`, o app só resetava o estado se o tipo fosse `secure_desktop`, e o
+  diálogo “Permitir controle deste UAC?” ficava aberto depois de o UAC virar
+  somente leitura ou o serviço parar. Agora qualquer `on:false` fecha banner e
+  confirmação, cada stream novo reenvia o estado atual do aviso e o app fecha o
+  diálogo quando a entrada privilegiada deixa de existir.
 - **ACL da instalação do serviço**: `%ProgramFiles%\Poltergeist`, os binários e
   o `manifest.json` passam a permitir leitura/execução para Usuários (escrita
   continua só para SYSTEM/Administradores). Sem isso o app não elevado não
