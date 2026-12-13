@@ -114,6 +114,11 @@ antiga. Só o link novo, `poltergeist://`, é gerado daqui em diante.
 - Mouse (absoluto e touchpad), teclado, rolagem, clique direito, arrastar e zoom.
 - Suporte a **múltiplos monitores**.
 - **Descoberta automática** do PC na rede local (UDP broadcast).
+- **Último PC em um toque**: a tela inicial lembra o nome, o modo e a última
+  sessão de cada perfil e reconecta com um toque; **Rede**/**USB** alternam o
+  endereço sem redigitar o IP.
+- **Teclas especiais** (Esc, Tab, Win, setas, PrtSc e **F1–F12**) em um painel
+  que rola na horizontal.
 - **Pareamento por QR Code** com token de uso único (2–5 min): o app lê o QR,
   fixa a chave do PC e recebe uma credencial exclusiva do aparelho — sem digitar
   PIN e sem comparar impressão digital à mão.
@@ -444,7 +449,7 @@ nesse caso use o PIN manualmente.
 1. No celular: **Opções do desenvolvedor → Depuração USB** ligada.
 2. Conecte o cabo e aceite a autorização que aparece na tela do celular.
 3. No PC, rode **`conectar-usb.bat`** (executa `adb reverse tcp:8765 tcp:8765`).
-4. No app, conecte em **`127.0.0.1`** porta `8765`.
+4. No app, toque em **USB** (o campo passa a `127.0.0.1:8765`) e em **Conectar**.
 
 O `adb reverse` precisa ser refeito sempre que reconectar o cabo. Ele é um
 comando do PC e é o único passo manual do modo USB.
@@ -464,6 +469,17 @@ O app guarda **dois endereços** separados (IP + porta):
 
 Toque no perfil antes de conectar. O que estiver nos campos é salvo
 automaticamente naquele perfil, inclusive a porta.
+
+### Último PC em um toque
+
+Depois da primeira conexão, a tela inicial passa a mostrar um cartão com o nome
+do PC, o modo usado (**Rede** ou **USB**), o endereço e há quanto tempo foi a
+última sessão. O botão **Conectar** reconecta sem digitar nada; se a credencial
+foi apagada em **Esquecer este PC**, ele vira **Parear com QR Code**.
+
+Acima do campo de endereço, os botões **Rede** e **USB** alternam o modo sem
+perder o IP: **USB** preenche `127.0.0.1:8765` e lembra o `adb reverse`; **Rede**
+devolve o último endereço de rede guardado para aquele perfil.
 
 ### Acessar de fora de casa (outro Wi-Fi ou 4G)
 
@@ -919,11 +935,13 @@ desktop do UAC é um agente na sessão ativa. O clique no UAC fica atrás de um
 interruptor separado, desligado por padrão e só habilitável no PC — com aviso de
 que o celular passa a poder elevar programas.
 
-**Fase 2 implementada (opt-in, desligada por padrão):** com o modo privilegiado
-ligado, o UAC aparece no app para leitura e `cmd`/janelas elevadas ficam
-controláveis com o interruptor de janelas elevadas ligado. O agente é criado sob
-demanda e não fica vivo sem cliente; o clique em “Sim” no UAC continua
-**desligado** até a Fase 3.
+**Fases 2 e 3 implementadas (opt-in, desligadas por padrão):** com o modo
+privilegiado ligado, o UAC aparece no app para leitura e `cmd`/janelas elevadas
+ficam controláveis com o interruptor de janelas elevadas. O clique no UAC exige
+o interruptor `uac` ligado no PC, é confirmado a cada pedido no celular (o aviso
+vibra e mostra uma notificação de alta prioridade) e fica registrado na
+auditoria. O agente é criado sob demanda e não fica vivo sem cliente. Sem o
+serviço instalado, o app continua apenas avisando que a tela é protegida.
 
 **Tela de login e de bloqueio ficam de fora**, por decisão de escopo: o PC é
 assumido ligado e com a sessão aberta. O agente só se conecta ao desktop seguro
@@ -946,8 +964,10 @@ aviso atual e **nunca** transmite a tela de bloqueio.
 - [x] Transferência de arquivos (PC ↔ celular, sem nuvem, com retomada e limite
       de banda que não atrapalha o vídeo)
 - [x] Sincronização da área de transferência (copiar e colar entre PC e celular)
-- [ ] Barra de teclas especiais (Esc, Tab, Win, F1–F12)
+- [x] Barra de teclas especiais (Esc, Tab, Win, F1–F12)
 - [ ] Atalhos personalizados e macros
+- [ ] Acessibilidade completa: textos em recursos, teste com TalkBack e fonte
+      grande (alvos de toque e descrições principais já ajustados)
 - [x] Reconexão automática no app quando a rede cai
 - [ ] Qualidade de vídeo adaptativa pela latência medida
 - [x] Derrubar a sessão na hora ao revogar um aparelho
@@ -955,16 +975,17 @@ aviso atual e **nunca** transmite a tela de bloqueio.
 - [x] PIN por desafio-resposta + rate limit persistente
 - [x] Pareamento por QR Code com token de uso único e credencial por aparelho
 - [x] Servidor empacotado como `.exe` (PyInstaller), sem precisar de Python
-- [ ] Conexão sem digitar IP (fallback entre últimos endereços, MagicDNS e LAN)
+- [x] Conexão sem digitar IP (último PC em um toque, alternância LAN/USB,
+      descoberta UDP e QR)
 - [x] Serviço do Windows (`SYSTEM`): RFC + modelo de ameaça STRIDE + checklist
       de validação ([`docs/servico-windows.md`](docs/servico-windows.md),
       [`docs/servico-windows-ameacas.md`](docs/servico-windows-ameacas.md),
       [`docs/servico-windows-validacao.md`](docs/servico-windows-validacao.md))
 - [x] Serviço do Windows — Fase 1: esqueleto (instalar/desinstalar, pipe com ACL,
       flag off)
-- [ ] Serviço do Windows — Fase 2: UAC somente leitura e entrada em janelas
-      elevadas (código pronto; falta o checklist em VM com admin)
-- [ ] Serviço do Windows — Fase 3: clique no UAC opt-in e hardening
+- [x] Serviço do Windows — Fase 2: UAC somente leitura e entrada em janelas
+      elevadas (validado com admin no PC real)
+- [x] Serviço do Windows — Fase 3: clique no UAC opt-in e hardening
 
 ### TLS, PIN e pareamento (implementado)
 

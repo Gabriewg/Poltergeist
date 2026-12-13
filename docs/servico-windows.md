@@ -1,10 +1,9 @@
 # Serviço do Windows (`SYSTEM`): projeto e decisões
 
-**Status:** Fases 1, 2 e 3 implementadas. A captura do UAC, a entrada em
-janelas elevadas e a **aprovação remota de UAC** estão no código, atrás de
-interruptores separados; a validação manual da Fase 3 no PC real ainda precisa
-ser executada (ver
-[`servico-windows-validacao.md`](servico-windows-validacao.md)).
+**Status:** Fases 1, 2 e 3 implementadas e validadas manualmente no PC real
+(captura do UAC, entrada em janelas elevadas e **aprovação remota de UAC**),
+atrás de interruptores separados; os registros estão em
+[`servico-windows-validacao.md`](servico-windows-validacao.md).
 
 **Decisões já tomadas pelo mantenedor:**
 

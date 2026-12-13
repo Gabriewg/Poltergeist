@@ -3,6 +3,26 @@
 Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 O histórico detalhado de cada mudança fica no `git log`.
 
+## [2.4.2] - 2026-12-13
+
+### Adicionado
+
+- **Último PC em um toque**: depois da primeira conexão, a tela inicial mostra um
+  cartão com o nome do PC, o modo usado (Rede/USB), o endereço e há quanto tempo
+  foi a última sessão. **Conectar** reconecta na hora; sem credencial salva, o
+  botão vira **Parear com QR Code**.
+- **Alternância Rede/USB** sem redigitar o IP: o botão **USB** preenche
+  `127.0.0.1:8765` (com o lembrete do `adb reverse`) e o botão **Rede** devolve o
+  último endereço de rede do perfil.
+- **F1–F12 completos** no painel de teclas especiais.
+
+### Mudado
+
+- Alvos de toque maiores: barra inferior e painel de teclas em 40 dp, linhas de
+  menu em 48 dp, com descrições de acessibilidade nos botões principais.
+- README sincronizado com as fases 2 e 3 do serviço, as limitações atuais do UAC
+  e o novo fluxo de conexão.
+
 ## [2.4.1] - 2026-12-13
 
 ### Adicionado
