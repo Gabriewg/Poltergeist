@@ -69,4 +69,9 @@
     <string name="monitor_one">Monitor 1</string>
     <string name="keys_shortcuts">Teclas de atalho</string>
     <string name="clipboard">Área de transferência</string>
+    <string name="audio_off">Som do PC: desligado</string>
+    <string name="audio_on">Som do PC: ligado</string>
+    <string name="audio_starting">Som do PC: ligando…</string>
+    <string name="cd_audio">Ligar ou desligar o som do PC</string>
+    <string name="audio_unavailable">Este PC não conseguiu capturar o som</string>
 </resources>

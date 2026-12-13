@@ -133,6 +133,12 @@ antiga. Só o link novo, `poltergeist://`, é gerado daqui em diante.
   dois sentidos. O caminho automático
   ignora o texto que acabou de chegar (anti-eco) e não despeja no outro lado o
   que já estava copiado antes de conectar.
+- **Som do PC no celular** (opt-in por sessão): o item **Som do PC** (menu
+  **⋯**) captura o que está tocando no PC por **WASAPI loopback**, codifica em
+  **Opus 48 kHz/estéreo** (64 kbps, quadros de 20 ms) e toca no aparelho com
+  `MediaCodec`/`AudioTrack`. Vem desligado; pacotes atrasados são descartados em
+  vez de acumular latência, e sem dispositivo de saída a sessão segue só com
+  vídeo.
 - **Credencial por aparelho** (`devices.json`): as conexões seguintes não pedem
   PIN; cada aparelho pode ser revogado no PC, encerrando na hora a sessão
   aberta (controle e arquivos).
@@ -164,6 +170,7 @@ antiga. Só o link novo, `poltergeist://`, é gerado daqui em diante.
 │   ├── server.py               # TCP/TLS, captura, protocolo, descoberta e pareamento
 │   ├── files.py                # canal de arquivos (protocolo, .part, SHA-256, banda)
 │   ├── clipboard.py            # área de transferência do Windows (ctypes, só texto)
+│   ├── audio.py                # som do PC (WASAPI loopback + Opus via PyAV)
 │   ├── security.py             # PIN (PBKDF2), desafio HMAC, tokens, aparelhos e TLS
 │   ├── tray.py                 # ícone de bandeja do modo console
 │   ├── wininput.py             # injeção de mouse/teclado via SendInput
@@ -179,6 +186,7 @@ antiga. Só o link novo, `poltergeist://`, é gerado daqui em diante.
 │   ├── test_client.py          # cliente de teste (sem celular)
 │   ├── test_files.py           # testes do canal de arquivos (sem celular)
 │   ├── test_clip.py            # testes da área de transferência (sem celular)
+│   ├── test_audio.py           # testes do áudio (formato WASAPI e Opus)
 │   ├── test_pair.py            # testes do pareamento por QR e da credencial
 │   ├── bench*.py               # benchmarks de captura/codificação
 │   └── requirements.txt
@@ -186,6 +194,7 @@ antiga. Só o link novo, `poltergeist://`, é gerado daqui em diante.
 │   ├── app/src/main/java/io/github/gabriewg/poltergeist/
 │   │   ├── MainActivity.kt     # interface, perfis e pareamento/MITM
 │   │   ├── RemoteClient.kt     # TLS, handshake e recebimento do vídeo
+│   │   ├── AudioPlayer.kt      # decodifica Opus (MediaCodec) e toca no AudioTrack
 │   │   ├── FileClient.kt       # canal de arquivos (envio/recebimento e retomada)
 │   │   ├── FileTransferService.kt # foreground service + notificação de progresso
 │   │   ├── Pairing.kt          # parser do link poltergeist:// e token
@@ -520,6 +529,8 @@ Dicas:
 | **Teclado** | Abre o teclado do celular; o texto vai para o PC |
 | **Q: Média** | Alterna qualidade/tamanho/FPS do vídeo |
 | **MON n** | Alterna entre monitores (se houver mais de um) |
+| **Área de transferência** | Envia/pega texto e liga a sincronização automática |
+| **Som do PC** | Liga/desliga o áudio do PC no celular (vem desligado) |
 
 O modo de controle é alternado pelo botão **Toque / Touchpad** e fica salvo.
 
@@ -534,7 +545,7 @@ Toda mensagem nos dois sentidos:
 | Tipo | Direção | Payload |
 |---|---|---|
 | `0x01` VIDEO | servidor → app | `[2 bytes cursorX][2 bytes cursorY][JPEG]` |
-| `0x02` SCREEN | servidor → app | JSON `{name, version, w, h, monitor, monitors, tls, codec, encoder, fps, bitrate, vw, vh, auto?, files_ok?, files?, clip_ok?}` |
+| `0x02` SCREEN | servidor → app | JSON `{name, version, w, h, monitor, monitors, tls, codec, encoder, fps, bitrate, vw, vh, auto?, files_ok?, files?, clip_ok?, audio_ok?, secure_uac_input_ok?, secure_idle_minutes?}` |
 | `0x03` CURSOR | servidor → app | `[2 bytes cursorX][2 bytes cursorY]` (só o cursor) |
 | `0x10` HELLO | app → servidor | JSON `{v:4, name, width, quality, fps, bitrate, video, clip?, clip_auto?, mac}` + `pid` (QR) ou `device` (aparelho) |
 | `0x11` INPUT | app → servidor | JSON do evento |
@@ -546,6 +557,9 @@ Toda mensagem nos dois sentidos:
 | `0x18` VIDEO_CONFIG | servidor → app | `[2 bytes largura][2 bytes altura][SPS/PPS Annex-B]` |
 | `0x19` FILE_READY | servidor → app | JSON `{ok, max, chunk, rate, dir, resume}` |
 | `0x1A` CLIP | ambos | JSON `{"text":...}` (texto nos dois sentidos), `{"pull":true}` (pede o texto do PC), `{"auto":bool}` (sincronização automática); respostas `{"ok":true}`, `{"text":...}`, `{"empty":true}` ou `{"error":...}` |
+| `0x1B` UAC | ambos | JSON do PC com `programa`, `editor`, `caminho`, `botoes` e `expires_in`; do app `{"t":"refresh"}` ou `{"t":"decide","approve":bool,"token":...}` |
+| `0x1C` AUDIO | servidor → app | pacote **Opus** (48 kHz, 20 ms) do som do PC |
+| `0x1D` AUDIO_CFG | servidor → app | JSON `{"ok":true,"codec":"opus","rate":48000,"ch":2,"frame_ms":20}` ou `{"ok":false,"error":...}` |
 | `0x20` FILE_OFFER | ambos | JSON `{id, name, size, mtime, batch, index, total[, rel]}` |
 | `0x21` FILE_ACCEPT | ambos | JSON `{id, offset}` (`offset < 0` = recusado) |
 | `0x22` FILE_DATA | ambos | `[4 bytes id][4 bytes seq][dados]` (blocos de 64 KiB) |
@@ -566,6 +580,11 @@ O `0x1A` também viaja na conexão de controle, mas **só depois que o app anunc
 `"clip": true` no HELLO**; o servidor confirma com `clip_ok` no `SCREEN`. Apps
 antigos não mandam a capacidade e continuam recebendo só vídeo/entrada;
 servidores antigos não mandam `clip_ok`, e o botão **Clip** fica desabilitado.
+
+O `0x1C`/`0x1D` só aparecem depois que o app pede `{"t":"audio","on":true}` em
+`INPUT`; o servidor responde `AUDIO_CFG` e começa a capturar. O `SCREEN` anuncia
+`audio_ok` para o app mostrar o item **Som do PC**; servidores antigos não
+mandam a chave, e o app não envia pedido nenhum (o áudio nunca liga sozinho).
 
 O `INFO` com `{"warn":"secure_desktop","on":true}` (UAC/bloqueio/login) ou
 `{"warn":"admin_window","on":true}` (janela elevada) é **não fatal**: o app
@@ -673,6 +692,25 @@ interfere no vídeo nem no canal de arquivos.
   são ignorados (o pull responde `{"error":"texto grande"}`). Imagens ficam
   para uma versão futura.
 
+### Som do PC (Opus, opt-in por sessão)
+
+O item **Som do PC** (menu **⋯**) usa a conexão de controle e vem **desligado**;
+nada é capturado até o usuário tocar no item.
+
+- **Captura**: WASAPI em modo *loopback* no dispositivo de saída padrão, na
+  sessão do usuário — sem driver de áudio nem administrador. O buffer é
+  convertido para PCM 16-bit (float, 24/32-bit ou 6 canais viram os dois
+  primeiros).
+- **Codec**: Opus 48 kHz, estéreo, 64 kbps, quadros de 20 ms, codificado pelo
+  PyAV (`libopus`) que já vem para o H.264. O app decodifica com `MediaCodec` e
+  toca em `AudioTrack` em streaming.
+- **Latência**: a fila é curta (50 pacotes no app, 40 no PC). Com a rede
+  congestionada os pacotes de áudio são descartados, nunca enfileirados: som
+  atrasado não tem valor.
+- **Falhas**: sem dispositivo de saída (ou se ele sumir), o PC responde
+  `AUDIO_CFG {"ok":false}` e o app avisa; o vídeo continua normal. Desligar o
+  item fecha a captura na hora (`{"t":"audio","on":false}`).
+
 ### Handshake (PIN por desafio-resposta e credencial)
 
 1. O app abre **TLS 1.3** e confere a chave pública (SPKI) do servidor com a que
@@ -735,6 +773,13 @@ restaurado no fim e o teste é pulado fora do Windows):
 .venv\Scripts\python.exe test_clip.py
 ```
 
+Testes do áudio (formato do WASAPI, conversão para PCM 16-bit e encoder Opus de
+20 ms; não precisam de placa de som nem de celular):
+
+```powershell
+.venv\Scripts\python.exe test_audio.py
+```
+
 Testes do serviço (Fases 1 e 2: enquadramento, protocolo, SDDL, identidade,
 configuração, máquina de estados, gate do `consent.exe` com backend falso,
 interruptor em tempo real, conversão do quadro e um round-trip real no named
@@ -751,9 +796,10 @@ Lint (as mesmas regras que rodam no CI):
 .venv\Scripts\python.exe -m ruff check .
 ```
 
-O CI (`.github/workflows/ci.yml`) roda o lint e os quatro conjuntos de testes:
-os **47** sem celular (20 do pareamento, 22 do canal de arquivos e 5 da área de
-transferência) e os testes do serviço (Fases 1–2), em cada PR e push na `main`.
+O CI (`.github/workflows/ci.yml`) roda o lint e os cinco conjuntos de testes:
+os **57** sem celular (20 do pareamento, 22 do canal de arquivos, 5 da área de
+transferência e 10 do áudio) e os testes do serviço (Fases 1–2), em cada PR e
+push na `main`.
 
 Validação em aparelho real (Moto G86 5G, Android 16) por USB com `adb reverse`:
 envio e recebimento de pastas com subpastas nos dois sentidos, SHA-256 dos
@@ -966,7 +1012,7 @@ aviso atual e **nunca** transmite a tela de bloqueio.
 - [ ] Pipeline de vídeo em thread própria (captura e encode sobrepostos) para
       chegar a 60 fps estáveis em PCs sem encoder forte. Hoje o caminho é serial
       e um PC modesto entrega ~45–50 fps em 720p60; 30 fps segue garantido.
-- [ ] Áudio do PC → celular
+- [x] Som do PC → celular (WASAPI loopback + Opus, opt-in por sessão)
 - [x] Transferência de arquivos (PC ↔ celular, sem nuvem, com retomada e limite
       de banda que não atrapalha o vídeo)
 - [x] Sincronização da área de transferência (copiar e colar entre PC e celular)

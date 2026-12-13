@@ -30,6 +30,8 @@ Protocolo (os dois sentidos): [4 bytes tamanho][1 byte tipo][payload]
                   {"auto":bool} liga/desliga a sincronizacao automatica
   0x1B UAC      : JSON do PC com os dados do consent.exe (programa, editor e
                   botoes) e do app com {"t":"decide","approve":bool,"token":...}
+  0x1C AUDIO    : pacote Opus mono/estéreo (48 kHz, 20 ms) do som do PC
+  0x1D AUDIO_CFG: JSON {"ok":bool,"rate":48000,"ch":2,"codec":"opus"} e erros
   0x20..0x28    : arquivos (OFFER/ACCEPT/DATA/ACK/END/RESULT/CANCEL/AVAILABLE)
   0x30..0x32    : reservados para navegar pastas do PC (v2, opt-in)
 
@@ -93,6 +95,11 @@ import wininput
 import clipboard
 from files import FileService, MSG_FILES_AVAILABLE
 
+try:
+    import audio
+except Exception:  # pragma: no cover - fora do Windows o servidor nem sobe
+    audio = None  # type: ignore[assignment]
+
 # Caminho privilegiado (Fase 2): usado so' quando o UAC ou uma janela elevada
 # aparecem. Sem o servico instalado, o modulo carrega mas nunca conecta.
 try:
@@ -124,6 +131,8 @@ MSG_VIDEO_H264 = 0x17
 MSG_VIDEO_CONFIG = 0x18
 MSG_CLIP = 0x1A
 MSG_UAC = 0x1B
+MSG_AUDIO = 0x1C
+MSG_AUDIO_CFG = 0x1D
 
 DISCOVERY_PORT = 8766
 DISCOVERY_MAGIC = b"POLTERGEIST_DISCOVER"
@@ -977,6 +986,8 @@ class Session:
     clip: bool = False           # app anunciou suporte a area de transferencia
     clip_auto: bool = True       # envia mudancas do PC automaticamente
     clip_hash: str = ""          # ultimo texto enviado/aplicado (anti-eco)
+    audio: bool = False          # app pediu o som do PC nesta sessao
+    audio_task: asyncio.Task | None = None
 
 
 def _clamp_int(value: object, default: int, low: int, high: int) -> int:
@@ -1434,6 +1445,9 @@ class Server:
             # Area de transferencia (texto). O app novo mostra o botao; app
             # antigo ignora a chave.
             "clip_ok": clipboard.available(),
+            # Audio do PC (Opus). O app novo mostra o botao de som; app antigo
+            # ignora a chave e o servidor nao captura nada ate' ser pedido.
+            "audio_ok": bool(audio is not None and audio.available()),
             # Fase 2: o servico de tela segura esta' rodando? `secure_uac_ok`
             # diz que o app pode pedir o video do UAC; `secure_uac_input_ok`
             # (Fase 3) diz que o celular pode APROVAR o UAC. Servidor antigo
@@ -1980,6 +1994,20 @@ class Server:
             self.keyboard.type_text(str(msg.get("text", "")))
         elif kind == "ping":  # latencia (o app manda junto dos eventos)
             await conn.send(MSG_PONG, json.dumps({"ts": msg.get("ts", 0)}).encode())
+        elif kind == "audio":  # som do PC: liga/desliga a captura nesta sessao
+            ligado = bool(msg.get("on"))
+            if ligado and not session.audio:
+                session.audio = True
+                session.audio_task = asyncio.create_task(
+                    self.audio_loop(conn, session)
+                )
+                log(f"audio pedido por {session.ip}")
+            elif not ligado and session.audio:
+                session.audio = False
+                tarefa = session.audio_task
+                session.audio_task = None
+                if tarefa is not None:
+                    tarefa.cancel()
         elif kind == "r":  # reconfigurar qualidade/tamanho/fps/bitrate/codec
             if "width" in msg:
                 session.width = max(320, min(2560, int(msg["width"])))
@@ -2121,6 +2149,102 @@ class Server:
             except (ConnectionError, OSError):
                 return
 
+    async def audio_loop(self, conn: Conn, session: Session) -> None:
+        """Captura o som do PC e envia em Opus ate' o app desligar/cair.
+
+        A captura roda numa thread propria (WASAPI); aqui so' escoamos os
+        pacotes. Áudio atrasado nao tem valor, entao com a rede congestionada
+        os pacotes sao descartados em vez de enfileirados.
+        """
+        if audio is None:
+            session.audio = False
+            await conn.send_json(
+                MSG_AUDIO_CFG, {"ok": False, "error": "audio indisponivel"}, drain=False
+            )
+            return
+        loop = asyncio.get_running_loop()
+        fila: asyncio.Queue[bytes] = asyncio.Queue(maxsize=40)
+
+        def _put(pacote: bytes) -> None:
+            if fila.full():
+                try:
+                    fila.get_nowait()
+                except asyncio.QueueEmpty:
+                    pass
+            try:
+                fila.put_nowait(pacote)
+            except asyncio.QueueFull:
+                pass
+
+        def push(pacote: bytes) -> None:
+            try:
+                loop.call_soon_threadsafe(_put, pacote)
+            except RuntimeError:
+                # Loop fechado: a conexao ja' caiu.
+                pass
+
+        def erro(exc: Exception) -> None:
+            log(f"audio: {exc}")
+
+        captura = audio.LoopbackAudio(push, on_error=erro)
+        try:
+            await asyncio.to_thread(captura.start)
+        except Exception as exc:  # noqa: BLE001 - sem audio a sessao continua
+            log(f"audio indisponivel: {exc}")
+            session.audio = False
+            await conn.send_json(
+                MSG_AUDIO_CFG, {"ok": False, "error": str(exc)}, drain=False
+            )
+            return
+        await conn.send_json(
+            MSG_AUDIO_CFG,
+            {
+                "ok": True,
+                "codec": "opus",
+                "rate": audio.OUT_RATE,
+                "ch": audio.OUT_CHANNELS,
+                "frame_ms": audio.OUT_FRAME_MS,
+            },
+            drain=False,
+        )
+        log("audio do PC ligado (Opus 48 kHz estéreo)")
+        enviados = 0
+        perdidos = 0
+        mark = time.perf_counter()
+        try:
+            while session.audio:
+                try:
+                    pacote = await asyncio.wait_for(fila.get(), timeout=1.0)
+                except TimeoutError:
+                    if captura.finished:
+                        break
+                    continue
+                if conn.backlog() > FLOW_HIGH_BYTES:
+                    perdidos += 1
+                    continue
+                try:
+                    await conn.send(MSG_AUDIO, pacote, drain=False)
+                except (ConnectionError, OSError):
+                    break
+                enviados += 1
+                agora = time.perf_counter()
+                if agora - mark >= 5.0:
+                    kbps = captura.bytes * 8 / max(0.001, agora - mark) / 1000
+                    log(
+                        f"audio: {enviados} pacotes ({kbps:.0f} kbps), "
+                        f"{perdidos} descartados por congestionamento"
+                    )
+                    enviados = 0
+                    perdidos = 0
+                    captura.bytes = 0
+                    mark = agora
+        except asyncio.CancelledError:
+            raise
+        finally:
+            session.audio = False
+            await asyncio.to_thread(captura.close)
+            log("audio do PC desligado")
+
     # -------------------------------------------------------------- conexao
 
     @staticmethod
@@ -2236,6 +2360,7 @@ class Server:
 
         stream_task: asyncio.Task | None = None
         clip_task: asyncio.Task | None = None
+        session: Session | None = None
         session_key: int | None = None
         try:
             bloqueio = self.limiter.blocked_for(ip)
@@ -2381,6 +2506,15 @@ class Server:
                     await clip_task
                 except BaseException:
                     pass
+            if session is not None:
+                session.audio = False
+                if session.audio_task is not None:
+                    session.audio_task.cancel()
+                    try:
+                        await session.audio_task
+                    except BaseException:
+                        pass
+                    session.audio_task = None
             if session_key is not None:
                 self._session_ended(session_key)
             if self._controls.get(ip) is conn:

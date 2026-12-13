@@ -792,6 +792,12 @@
                 style="@style/MenuRow"
                 android:alpha="0.45"
                 android:text="@string/clipboard" />
+
+            <TextView
+                android:id="@+id/audioBtn"
+                style="@style/MenuRow"
+                android:alpha="0.45"
+                android:text="@string/audio_off" />
         </LinearLayout>
 
         <EditText

@@ -19,6 +19,12 @@ O histórico detalhado de cada mudança fica no `git log`.
   `0x1B UAC` no protocolo externo, com `uac_req` no `INFO` do aviso.
 - Contagem regressiva no cartão (`expires_in`, 60 s), botão **Atualizar** quando
   a leitura falha e limite de 3 decisões por prompt com 1 s de intervalo.
+- **Som do PC no celular**: item **Som do PC** no menu **⋯** (desligado por
+  padrão) captura o áudio de saída por **WASAPI loopback** no processo do
+  servidor e envia **Opus 48 kHz/estéreo** a 64 kbps em quadros de 20 ms
+  (`0x1C AUDIO`/`0x1D AUDIO_CFG`). O app decodifica com **MediaCodec** e toca em
+  **AudioTrack**; pacotes atrasados são descartados em vez de acumular latência.
+  Sem dispositivo de saída o PC responde `ok:false` e o vídeo continua normal.
 
 ### Hardening
 
