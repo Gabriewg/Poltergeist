@@ -15,6 +15,7 @@ import logging
 import os
 import sys
 import threading
+import time
 from pathlib import Path
 from typing import Protocol
 
@@ -32,6 +33,43 @@ IDLE_TIMEOUT_MS = 120000
 AGENT_START_TIMEOUT_MS = 30000
 SYSTEM_SID = "S-1-5-18"
 SERVICE_CLIENT = "PoltergeistService.exe"
+# Eventos que podem aprovar/decidir algo no UAC. Movimento do mouse fica de
+# fora (o app manda dezenas por segundo e ele nao aprova nada sozinho).
+UAC_ACTION_KINDS = frozenset({"b", "c", "k", "kt", "s"})
+UAC_ACTIONS_PER_SECOND = 8.0
+UAC_ACTION_BURST = 8.0
+
+
+class InputLimiter:
+    """Token bucket simples para limitar cliques/teclas no UAC.
+
+    O objetivo nao e' impedir um clique malicioso (isso o interruptor e a
+    confirmacao no app cobrem), e sim evitar rajadas/loop de injecao.
+    """
+
+    def __init__(
+        self,
+        rate: float = UAC_ACTIONS_PER_SECOND,
+        burst: float = UAC_ACTION_BURST,
+        clock=time.monotonic,
+    ) -> None:
+        self.rate = float(rate)
+        self.burst = float(burst)
+        self._clock = clock
+        self._tokens = float(burst)
+        self._last = float(clock())
+
+    def allow(self) -> bool:
+        agora = float(self._clock())
+        self._tokens = min(
+            self.burst, self._tokens + max(0.0, agora - self._last) * self.rate
+        )
+        self._last = agora
+        if self._tokens < 1.0:
+            return False
+        self._tokens -= 1.0
+        return True
+
 
 
 class AgentBackend(Protocol):
@@ -52,16 +90,20 @@ class AgentSession:
         cfg: service_config.ServiceConfig | None = None,
         *,
         cfg_provider=None,
+        log: logging.Logger | None = None,
     ) -> None:
         self.session = session
         self.backend = backend
         self.cfg = cfg or service_config.ServiceConfig()
         self._cfg_provider = cfg_provider
+        self.log = log
         self.hello = False
         self.closed = False
         self.pid = 0
         self.last_state: dict[str, object] | None = None
         self.seq = 0
+        self._uac_limiter = InputLimiter()
+        self._uac_first_input = False
 
     def _current_cfg(self) -> service_config.ServiceConfig:
         if self._cfg_provider is not None:
@@ -157,16 +199,76 @@ class AgentSession:
             estado = self._state()
         except protocol.ProtocolError as exc:
             return framing.ERROR, protocol.error(exc.code, exc.message)
-        permitido = bool(estado.get("elevated") and cfg.elevated)
+        uac = bool(estado.get("uac"))
+        elevado = bool(estado.get("elevated"))
+        if uac:
+            # Aprovacao remota de UAC: exige o interruptor proprio e o de
+            # janelas elevadas (o CLI mantem essa dependencia). O agente e' a
+            # autoridade final, mesmo com config editada a mao ou capacidades
+            # velhas no servidor.
+            permitido = bool(cfg.enabled and cfg.elevated and cfg.uac)
+        elif elevado:
+            permitido = bool(cfg.elevated)
+        else:
+            permitido = False
         if not permitido:
             return framing.ERROR, protocol.error(
                 "denied", "entrada nao permitida neste desktop/interruptor"
+            )
+        tipo = str(evento.get("t", ""))
+        if uac and tipo in UAC_ACTION_KINDS and not self._uac_limiter.allow():
+            self._audit(
+                "UAC: limite de entrada atingido (t=%s pid=%s imagem=%s)",
+                tipo,
+                estado.get("pid"),
+                estado.get("image"),
+            )
+            return framing.ERROR, protocol.error(
+                "rate_limited", "muitos eventos de entrada no UAC"
             )
         try:
             self.backend.inject(evento)
         except desktop.DesktopError as exc:
             return framing.ERROR, protocol.error(exc.code, exc.message)
+        if uac:
+            self._audit_uac(evento, estado)
         return framing.INPUT_ACK, protocol.input_ack(True)
+
+    def _audit(self, msg: str, *args) -> None:
+        if self.log is not None:
+            self.log.info(msg, *args)
+
+    def _audit_uac(self, evento: dict, estado: dict[str, object]) -> None:
+        """Registra cada bloco de entrada no UAC (sem conteudo de texto)."""
+        if self.log is None:
+            return
+        if not self._uac_first_input:
+            self._uac_first_input = True
+            self.log.warning(
+                "UAC: aprovacao remota EM USO (pid=%s imagem=%s desktop=%s)",
+                estado.get("pid"),
+                estado.get("image"),
+                estado.get("name"),
+            )
+        tipo = str(evento.get("t", ""))
+        if tipo == "kt":
+            self.log.info(
+                "UAC: entrada aceita t=kt texto_len=%s", len(evento.get("text", ""))
+            )
+        elif tipo == "k":
+            self.log.info(
+                "UAC: entrada aceita t=k tecla=%s mods=%s",
+                evento.get("key"),
+                evento.get("mods"),
+            )
+        elif tipo in ("b", "c"):
+            self.log.info(
+                "UAC: entrada aceita t=%s botao=%s",
+                tipo,
+                evento.get("btn", "left"),
+            )
+        elif tipo == "s":
+            self.log.info("UAC: entrada aceita t=s")
 
 
 def serve(stop: threading.Event, log: logging.Logger | None = None) -> int:
@@ -253,7 +355,11 @@ def _serve_client(conn, session, backend, install, log, stop) -> bool:
         log.warning("agente: broker recusado (%s): pid=%s sid=%s imagem=%s", exc.code, quem.pid, quem.sid, quem.image)
         return False
     sessao = AgentSession(
-        session, backend, cfg=service_config.load(), cfg_provider=service_config.load
+        session,
+        backend,
+        cfg=service_config.load(),
+        cfg_provider=service_config.load,
+        log=log,
     )
     mtype, payload = conn.recv_message(timeout_ms=HANDSHAKE_TIMEOUT_MS)
     resposta = sessao.handle(mtype, payload)

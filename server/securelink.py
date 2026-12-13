@@ -178,6 +178,11 @@ class SecureManager:
         self._on_update = on_update
         self._installed_at = 0.0
         self._installed = False
+        # Capacidades do servico (interruptores) fora de uma tela protegida.
+        # O CAPS nao cria agente; e' so' uma consulta ao broker.
+        self._caps_live: dict[str, Any] = {}
+        self._caps_at = 0.0
+        self._caps_ttl = 10.0
 
     # ---------------------------------------------------------- estado
 
@@ -252,6 +257,8 @@ class SecureManager:
                 raise SecureError("aviso cancelado")
             self._link = link
             self._caps = dict(link.caps)
+            self._caps_live = dict(link.caps)
+            self._caps_at = time.monotonic()
         return link
 
     def _take_link_locked(self) -> SecureLink | None:
@@ -301,6 +308,46 @@ class SecureManager:
     def caps(self) -> dict[str, Any]:
         with self._lock:
             return dict(self._caps)
+
+    def refresh_caps(
+        self, *, timeout_ms: int = 200, force: bool = False
+    ) -> dict[str, Any]:
+        """Le os interruptores do broker sem criar agente.
+
+        Com um link ativo, o pipe do broker esta' ocupado: usa as capacidades
+        do proprio HELLO. Fora dele, consulta o CAPS (cache de 10 s) para o app
+        saber, na tela inicial, se a aprovacao de UAC esta' ligada.
+        """
+        with self._lock:
+            if self._link is not None and self._caps:
+                return dict(self._caps)
+            if not force and time.monotonic() - self._caps_at < self._caps_ttl:
+                return dict(self._caps_live)
+        caps: dict[str, Any] = {}
+        pasta = install_dir()
+        try:
+            sessao = identity.process_session(os.getpid())
+            cliente = service_client.BrokerClient.connect(
+                pipe_name=PIPE_NAME,
+                allowed_dir=pasta,
+                allowed_name=SERVICE_EXE,
+                expected_sha256=_manifest_hash(pasta),
+                timeout_ms=max(1, timeout_ms),
+            )
+            try:
+                cliente.hello(os.getpid(), sessao, os.urandom(16).hex())
+                cliente.conn.send_message(framing.CAPS, b"{}")
+                mtype, payload = cliente.conn.recv_message(timeout_ms=1500)
+                if mtype == framing.CAPS:
+                    caps = protocol.parse_caps(payload)
+            finally:
+                cliente.close()
+        except Exception as exc:  # noqa: BLE001 - modo desligado e' o normal
+            self.log.debug("capacidades do servico indisponiveis: %s", exc)
+        with self._lock:
+            self._caps_live = caps
+            self._caps_at = time.monotonic()
+        return dict(caps)
 
     # ---------------------------------------------------------- uso
 

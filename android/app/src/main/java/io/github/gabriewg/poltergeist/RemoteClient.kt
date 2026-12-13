@@ -81,8 +81,16 @@ class RemoteClient(
         /**
          * Aviso nao fatal do servidor: "secure_desktop" (UAC/bloqueio/login) ou
          * "admin_window" (janela elevada). Servidores antigos nao mandam isso.
+         *
+         * `control` diz o que o PC permite agora: "none", "view" ou "input".
+         * `uac` e' true quando o primeiro plano e' o consent.exe de verdade.
          */
-        fun onWarning(kind: String, on: Boolean) {}
+        fun onWarning(
+            kind: String,
+            on: Boolean,
+            control: String = "",
+            uac: Boolean = false
+        ) {}
 
         /**
          * O PC enfileirou arquivos para este aparelho. O app abre o canal de
@@ -289,7 +297,9 @@ class RemoteClient(
                         if (info.has("warn")) {
                             val warn = info.optString("warn", "")
                             val on = info.optBoolean("on", false)
-                            post { listener?.onWarning(warn, on) }
+                            val control = info.optString("control", "")
+                            val uac = info.optBoolean("uac", false)
+                            post { listener?.onWarning(warn, on, control, uac) }
                         }
                         val err = info.optString("error", "")
                         if (err.isNotEmpty()) {

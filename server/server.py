@@ -483,7 +483,23 @@ class Grabber:
         return self._mons
 
     def monitors(self) -> list[dict]:
-        return self._pool.submit(self._monitor_list).result(5)
+        """Lista de monitores, sem derrubar a conexao na troca de desktop.
+
+        A enumeracao roda no mesmo worker unico das capturas. Na tela segura
+        (UAC/bloqueio) uma captura em voo pode ficar presa, e o `result(5)`
+        estoura TimeoutError no meio da conexao do app. A ultima lista boa
+        continua valendo: o video do UAC vem pelo agente, nao pelo grabber.
+        """
+        try:
+            mons = self._pool.submit(self._monitor_list).result(5)
+        except TimeoutError:
+            if self._mons:
+                log("monitores: enumeracao demorou (tela segura?); usando a ultima lista")
+                return self._mons
+            raise
+        self._mons = mons
+        self._mons_at = time.monotonic()
+        return mons
 
     def reset_cache(self) -> None:
         self._cache = None
@@ -1388,6 +1404,12 @@ class Server:
             secure_ok = bool(self.secure is not None and self.secure.installed())
         except Exception:  # noqa: BLE001 - SCM indisponivel nao derruba o video
             secure_ok = False
+        secure_caps: dict = {}
+        if secure_ok and self.secure is not None:
+            try:
+                secure_caps = self.secure.refresh_caps()
+            except Exception:  # noqa: BLE001 - consulta e' opcional
+                secure_caps = {}
         payload = {
             "name": socket.gethostname(),
             "version": VERSION,
@@ -1410,10 +1432,13 @@ class Server:
             # antigo ignora a chave.
             "clip_ok": clipboard.available(),
             # Fase 2: o servico de tela segura esta' rodando? `secure_uac_ok`
-            # diz que o app pode pedir o video do UAC (somente leitura nesta
-            # fase). Servidor antigo nao manda estas chaves.
+            # diz que o app pode pedir o video do UAC; `secure_uac_input_ok`
+            # (Fase 3) diz que o celular pode APROVAR o UAC. Servidor antigo
+            # nao manda as chaves novas; o app trata ausencia como desligado.
             "secure_ok": secure_ok,
             "secure_uac_ok": secure_ok,
+            "secure_uac_input_ok": bool(secure_caps.get("uac")),
+            "secure_elevated_input_ok": bool(secure_caps.get("elevated")),
         }
         if auto:
             payload["auto"] = True
@@ -1505,7 +1530,10 @@ class Server:
         mark = time.perf_counter()
         congested = False
         warning_seq = -1
-        warning_sent = False
+        # `True` forca o envio do estado atual no primeiro quadro (mesmo que
+        # seja "sem aviso"): numa reconexao/volta do UAC o app precisa saber
+        # que a tela normalizou para fechar banner e confirmacao pendentes.
+        warning_sent = True
         # Quadro anterior do UAC (para nao reenviar imagem parada) e controle
         # de log de falha do caminho privilegiado.
         last_secure: bytes | None = None
@@ -1617,7 +1645,9 @@ class Server:
         mark = time.perf_counter()
         congested = False
         warning_seq = -1
-        warning_sent = False
+        # Ver `_stream_jpeg`: o primeiro quadro sempre leva o estado do aviso,
+        # para o app limpar banner/confirmacao de uma sessao anterior.
+        warning_sent = True
         force_key = True
         # O app pode conectar/reconectar com o encoder ja' configurado: o CSD
         # antigo ja' foi consumido, entao precisa ser reenviado ou o decoder
@@ -2157,9 +2187,13 @@ class Server:
             )
 
             # 2) HELLO com HMAC (PIN, chave do aparelho ou token de pareamento).
-            mtype, payload = await asyncio.wait_for(
-                read_msg(reader), timeout=HELLO_TIMEOUT
-            )
+            try:
+                mtype, payload = await asyncio.wait_for(
+                    read_msg(reader), timeout=HELLO_TIMEOUT
+                )
+            except asyncio.TimeoutError:
+                log(f"timeout esperando o HELLO de {ip} ({HELLO_TIMEOUT:.0f}s)")
+                return
             if mtype != MSG_HELLO:
                 await conn.send_json(MSG_INFO, {"error": "esperado HELLO"})
                 log(f"conexao de {ip} recusada: primeira mensagem nao foi HELLO")
@@ -2253,7 +2287,9 @@ class Server:
         except asyncio.IncompleteReadError:
             pass
         except asyncio.TimeoutError:
-            log(f"timeout esperando o HELLO de {ip} ({HELLO_TIMEOUT:.0f}s)")
+            # Nao e' o HELLO (esse tem tratamento proprio acima): algum passo
+            # da abertura da sessao demorou demais (tela segura).
+            log(f"conexao de {ip} abortada: tempo esgotado abrindo a sessao")
         except ValueError as exc:
             # cabecalho de tamanho invalido (tentativa de alocar memoria demais)
             log(f"conexao de {ip} encerrada: {exc}")

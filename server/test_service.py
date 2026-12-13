@@ -167,6 +167,25 @@ def testes_protocolo() -> None:
     )
     ack = protocol.parse_input_ack(protocol.input_ack(False, "denied"))
     check("INPUT_ACK", ack == {"ok": False, "code": "denied"})
+    caps = protocol.parse_caps(
+        protocol.caps(
+            {
+                "capture": True,
+                "input": True,
+                "elevated": True,
+                "uac": True,
+                "phase": 3,
+            }
+        )
+    )
+    check(
+        "CAPS ida e volta",
+        caps["uac"] and caps["elevated"] and caps["phase"] == 3,
+    )
+    check(
+        "CAPS booleano invalido",
+        espera_erro(protocol.parse_caps, b'{"capture":1}'),
+    )
 
 
 # ----------------------------------------------------------------------- ACL
@@ -314,7 +333,7 @@ def testes_config() -> None:
         and so_captura["input"] is False
         and so_captura["elevated"] is False
         and so_captura["uac"] is False
-        and so_captura["phase"] == 2,
+        and so_captura["phase"] == 3,
     )
     elevado = config.ServiceConfig(enabled=True, elevated=True).capabilities()
     check(
@@ -331,8 +350,17 @@ def testes_config() -> None:
     )
     uac_travado = config.ServiceConfig(enabled=True, uac=True).capabilities()
     check(
-        "UAC travado na fase 2",
+        "UAC exige o interruptor elevado",
         uac_travado["uac"] is False and uac_travado["input"] is False,
+    )
+    uac_ligado = config.ServiceConfig(
+        enabled=True, elevated=True, uac=True
+    ).capabilities()
+    check(
+        "UAC liberado na fase 3",
+        uac_ligado["uac"] is True
+        and uac_ligado["input"] is True
+        and uac_ligado["phase"] == 3,
     )
     with tempfile.TemporaryDirectory() as tmp:
         destino = Path(tmp) / "service.json"
@@ -377,10 +405,16 @@ def testes_broker() -> None:
     check("HELLO -> HELLO_OK", mtype == framing.HELLO_OK)
     caps = protocol.parse_hello_ok(payload)["caps"]
     check(
-        "caps da fase 2",
+        "caps do modo so' captura",
         caps["capture"] is True
         and caps["uac"] is False
         and caps["elevated"] is False,
+    )
+    mtype, payload = sessao.handle(framing.CAPS, b"{}")
+    caps = protocol.parse_caps(payload)
+    check(
+        "CAPS sem criar agente",
+        mtype == framing.CAPS and caps["phase"] == 3 and caps["uac"] is False,
     )
     mtype, payload = sessao.handle(framing.PING, protocol.ping(9))
     check("PING -> PONG", mtype == framing.PONG and protocol.parse_ping(payload)["ts"] == 9)
@@ -497,12 +531,12 @@ def testes_agente() -> None:
         framing.INPUT, protocol.input_event({"t": "m", "x": 0.5, "y": 0.5})
     )
     check(
-        "UAC sem clique (fase 2)",
+        "UAC sem o interruptor de aprovacao",
         mtype == framing.ERROR and protocol.parse_error(payload)["code"] == "denied",
     )
     check("nada injetado no UAC", backend.eventos == [])
 
-    # Mesmo com `uac:true` no JSON, a Fase 2 nao clica no UAC.
+    # Mesmo com `uac:true` no JSON, sem o interruptor elevado nao clica no UAC.
     travado = agent.AgentSession(  # type: ignore[arg-type]
         7, FakeDesktop(ESTADO_UAC), config.ServiceConfig(enabled=True, uac=True)
     )
@@ -511,9 +545,62 @@ def testes_agente() -> None:
         framing.INPUT, protocol.input_event({"t": "m", "x": 0.5, "y": 0.5})
     )
     check(
-        "UAC travado mesmo com uac:true",
+        "UAC travado sem elevado",
         mtype == framing.ERROR and protocol.parse_error(payload)["code"] == "denied",
     )
+
+    # Fase 3: com os tres interruptores, o clique no UAC e' aceito e auditado.
+    liberado_backend = FakeDesktop(ESTADO_UAC)
+    liberado = agent.AgentSession(  # type: ignore[arg-type]
+        7,
+        liberado_backend,
+        config.ServiceConfig(enabled=True, elevated=True, uac=True),
+    )
+    liberado.handle(framing.HELLO, protocol.hello(os.getpid(), 7, "i" * 32))
+    mtype, payload = liberado.handle(
+        framing.INPUT,
+        protocol.input_event(
+            {"t": "c", "btn": "left", "count": 1, "bbox": [0, 0, 1920, 1080]}
+        ),
+    )
+    check(
+        "UAC com interruptor injeta",
+        mtype == framing.INPUT_ACK
+        and protocol.parse_input_ack(payload)["ok"]
+        and liberado_backend.eventos
+        and liberado_backend.eventos[-1]["t"] == "c",
+    )
+
+    # Rajada de cliques e' limitada; movimento continua livre.
+    rajada_backend = FakeDesktop(ESTADO_UAC)
+    rajada = agent.AgentSession(  # type: ignore[arg-type]
+        7,
+        rajada_backend,
+        config.ServiceConfig(enabled=True, elevated=True, uac=True),
+    )
+    rajada.handle(framing.HELLO, protocol.hello(os.getpid(), 7, "j" * 32))
+    respostas = [
+        rajada.handle(
+            framing.INPUT, protocol.input_event({"t": "c", "btn": "left", "count": 1})
+        )[0]
+        for _ in range(10)
+    ]
+    check(
+        "limite de rajada no UAC",
+        respostas[:8] == [framing.INPUT_ACK] * 8
+        and respostas[8] == framing.ERROR
+        and protocol.parse_error(
+            rajada.handle(
+                framing.INPUT,
+                protocol.input_event({"t": "c", "btn": "left", "count": 1}),
+            )[1]
+        )["code"]
+        == "rate_limited",
+    )
+    mtype, _ = rajada.handle(
+        framing.INPUT, protocol.input_event({"t": "m", "x": 0.2, "y": 0.2})
+    )
+    check("movimento nao entra no limite", mtype == framing.INPUT_ACK)
 
     # LogonUI: nem captura nem entrada; o backend nem e' chamado.
     login_backend = FakeDesktop(ESTADO_LOGIN)
@@ -595,6 +682,18 @@ def testes_agente() -> None:
         mtype == framing.ERROR and protocol.parse_error(payload)["code"] == "bad_session",
     )
     check("STOP no agente", sessao.handle(framing.STOP, b"{}") is None and sessao.closed)
+
+    # Token bucket: rajada curta passa, excesso espera repor.
+    relogio = [0.0]
+    limiter = agent.InputLimiter(rate=2.0, burst=2.0, clock=lambda: relogio[0])
+    check(
+        "limiter rajada",
+        limiter.allow() and limiter.allow() and not limiter.allow(),
+    )
+    relogio[0] = 0.25
+    check("limiter repoe devagar", not limiter.allow())
+    relogio[0] = 0.5
+    check("limiter repoe", limiter.allow())
 
 
 # --------------------------------------------------------------- pipe de verdade

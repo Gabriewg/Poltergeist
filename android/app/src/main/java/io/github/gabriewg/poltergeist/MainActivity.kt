@@ -101,6 +101,7 @@ class MainActivity : Activity(), RemoteView.Listener {
     private lateinit var showBtn: TextView
     private lateinit var statusText: TextView
     private lateinit var warningBanner: TextView
+    private lateinit var uacModeBanner: TextView
     private lateinit var monitorBtn: TextView
     private lateinit var closeBtn: TextView
     private lateinit var modeBtn: TextView
@@ -133,6 +134,14 @@ class MainActivity : Activity(), RemoteView.Listener {
     private var fpsNow = 0
     private var requestedFps = 0
     private var deviceName = ""
+    // UAC: o PC so' manda `secure_uac_input_ok` na Fase 3. O app pede uma
+    // confirmacao por prompt antes de liberar qualquer toque/tecla.
+    private var uacSwitchOn = false
+    private var uacPromptActive = false
+    private var uacControl = ""
+    private var uacGranted = false
+    private var uacAsked = false
+    private var uacDialog: AlertDialog? = null
 
     // canal de arquivos (segunda conexao TLS, mesma porta)
     private var fileClient: FileClient? = null
@@ -355,6 +364,12 @@ class MainActivity : Activity(), RemoteView.Listener {
         showBtn = findViewById(R.id.showBtn)
         statusText = findViewById(R.id.statusText)
         warningBanner = findViewById(R.id.warningBanner)
+        uacModeBanner = findViewById(R.id.uacModeBanner)
+        warningBanner.setOnClickListener {
+            if (uacPromptActive && uacControl == "input" && !uacGranted) {
+                askUacPermission()
+            }
+        }
         monitorBtn = findViewById(R.id.monitorBtn)
         closeBtn = findViewById(R.id.closeBtn)
         modeBtn = findViewById(R.id.modeBtn)
@@ -942,6 +957,11 @@ class MainActivity : Activity(), RemoteView.Listener {
                 clipSupported = info.optBoolean("clip_ok", false)
                 clipBtn.alpha = if (clipSupported) 1f else 0.45f
 
+                // Fase 3: aprovacao remota de UAC ligada no PC? Servidor
+                // antigo nao manda a chave; trata como desligada.
+                uacSwitchOn = info.optBoolean("secure_uac_input_ok", false)
+                updateUacModeBanner()
+
                 val codec = info.optString("codec", "jpeg")
                 if (codec == "h264") {
                     enterH264(
@@ -978,9 +998,54 @@ class MainActivity : Activity(), RemoteView.Listener {
                 updateStatus()
             }
 
-            override fun onWarning(kind: String, on: Boolean) {
+            override fun onWarning(
+                kind: String,
+                on: Boolean,
+                control: String,
+                uac: Boolean
+            ) {
                 if (client !== c) return
-                showWarning(kind, on)
+                if (!on) {
+                    // Tela normalizada. O servidor manda `warn` vazio ao limpar
+                    // o aviso, entao qualquer confirmacao pendente perde a
+                    // validade mesmo sem o tipo "secure_desktop".
+                    resetUacPrompt()
+                } else if (kind == "secure_desktop") {
+                    if (uac) {
+                        val novoPrompt = !uacPromptActive
+                        uacPromptActive = true
+                        uacControl = control
+                        if (novoPrompt) {
+                            // Cada prompt exige nova confirmacao; ao trocar de
+                            // UAC, o consentimento anterior nao vale.
+                            uacGranted = false
+                            uacAsked = false
+                        }
+                        if (control != "input") {
+                            // Somente leitura: se voltar a liberar, pergunta de novo.
+                            // Fecha a confirmacao que ficou aberta: sem entrada,
+                            // permitir nao teria efeito.
+                            uacGranted = false
+                            uacAsked = false
+                            uacDialog?.dismiss()
+                            uacDialog = null
+                        } else if (!uacGranted && !uacAsked) {
+                            // Pode chegar depois do aviso (CAPS/link demora um
+                            // pouco): pede a confirmacao assim que liberar.
+                            askUacPermission()
+                        }
+                    } else {
+                        // Bloqueio/login ou agente indisponivel: somente leitura.
+                        // Sem confirmacao de que e' o UAC, nada de pedido aberto.
+                        uacPromptActive = false
+                        uacGranted = false
+                        uacControl = ""
+                        uacDialog?.dismiss()
+                        uacDialog = null
+                    }
+                }
+                showWarning(kind, on, control, uac)
+                updateUacModeBanner()
             }
 
             override fun onFilesAvailable(count: Int, from: String) {
@@ -1144,6 +1209,9 @@ class MainActivity : Activity(), RemoteView.Listener {
         keysPanel.visibility = View.GONE
         keysBtn.setBackgroundResource(R.drawable.bg_btn)
         warningBanner.visibility = View.GONE
+        uacSwitchOn = false
+        resetUacPrompt()
+        uacModeBanner.visibility = View.GONE
         hideFilesPanel()
     }
 
@@ -1283,22 +1351,91 @@ class MainActivity : Activity(), RemoteView.Listener {
     }
 
     /** Banner sobre o video: avisa sem bloquear gestos nem derrubar a sessao. */
-    private fun showWarning(kind: String, on: Boolean) {
+    private fun showWarning(kind: String, on: Boolean, control: String, uac: Boolean) {
         if (!on) {
             warningBanner.visibility = View.GONE
             return
         }
         val texto = when (kind) {
-            "secure_desktop" ->
-                "Tela protegida pelo Windows (UAC, bloqueio ou login). " +
-                    "O controle remoto não funciona aqui. Volte ao PC ou aguarde."
+            "secure_desktop" -> when {
+                uac && control == "input" && uacGranted ->
+                    "UAC: aprovação remota ATIVA. Toque em Sim/Não no vídeo. " +
+                        "Cada comando fica registrado no PC."
+                uac && control == "input" ->
+                    "UAC: toque aqui para permitir o controle desta solicitação."
+                uac ->
+                    "UAC: somente visualização. A aprovação remota está desligada no PC."
+                else ->
+                    "Tela protegida pelo Windows (bloqueio ou login). " +
+                        "O controle remoto não funciona aqui."
+            }
             "admin_window" ->
-                "Janela de administrador: o Windows está ignorando seus cliques e teclas."
+                if (control == "input")
+                    "Janela de administrador: controle remoto ativo."
+                else
+                    "Janela de administrador: o Windows está ignorando seus cliques e teclas."
             else -> return
         }
         warningBanner.text = texto
+        warningBanner.setBackgroundResource(
+            if (kind == "secure_desktop" && uac && control == "input" && uacGranted)
+                R.drawable.bg_danger
+            else
+                R.drawable.bg_warning
+        )
         warningBanner.visibility = View.VISIBLE
     }
+
+    /** Fase 3: o UAC so' aceita toque/tecla depois desta confirmacao explicita. */
+    private fun askUacPermission() {
+        if (!connected || isFinishing) return
+        if (uacDialog?.isShowing == true) return
+        uacAsked = true
+        uacDialog = AlertDialog.Builder(this)
+            .setTitle("Permitir controle deste UAC?")
+            .setMessage(
+                "Este pedido de administrador está aberto no PC. Quem controlar " +
+                    "este celular poderá aprovar a elevação e abrir programas como " +
+                    "administrador.\n\nPermita apenas se foi você quem abriu o pedido."
+            )
+            .setPositiveButton("Permitir") { _, _ ->
+                uacGranted = true
+                showWarning("secure_desktop", true, uacControl, true)
+            }
+            .setNegativeButton("Só visualizar") { _, _ ->
+                uacGranted = false
+                showWarning("secure_desktop", true, uacControl, true)
+            }
+            .setOnCancelListener {
+                uacGranted = false
+                showWarning("secure_desktop", true, uacControl, true)
+            }
+            .create()
+        uacDialog?.show()
+    }
+
+    private fun resetUacPrompt() {
+        uacPromptActive = false
+        uacGranted = false
+        uacAsked = false
+        uacControl = ""
+        uacDialog?.dismiss()
+        uacDialog = null
+        updateUacModeBanner()
+    }
+
+    /** Banner permanente enquanto a aprovacao remota de UAC esta' ligada no PC. */
+    private fun updateUacModeBanner() {
+        // Fica no mesmo lugar do aviso de tela protegida: quando ha' um aviso
+        // mais especifico na tela, o aviso tem prioridade (sem sobreposicao).
+        val mostrar = connected && uacSwitchOn && !uacPromptActive &&
+            warningBanner.visibility != View.VISIBLE
+        uacModeBanner.visibility = if (mostrar) View.VISIBLE else View.GONE
+    }
+
+    /** Sem confirmacao (ou em somente-leitura), nada de toque/tecla vai ao UAC. */
+    private fun uacInputBlocked(): Boolean =
+        uacPromptActive && (!uacGranted || uacControl != "input")
 
     // ------------------------------------------------------------ arquivos
 
@@ -1944,6 +2081,11 @@ class MainActivity : Activity(), RemoteView.Listener {
             override fun afterTextChanged(s: Editable?) {
                 if (syncingText) return
                 val text = s?.toString() ?: ""
+                if (uacInputBlocked()) {
+                    // Sem confirmacao do UAC, o texto fica so' no celular.
+                    lastTyped = text
+                    return
+                }
                 if (text.length > lastTyped.length && text.startsWith(lastTyped)) {
                     val added = text.substring(lastTyped.length)
                     if (added.isNotEmpty()) client?.text(added)
@@ -2043,6 +2185,11 @@ class MainActivity : Activity(), RemoteView.Listener {
             refreshModifiers()
             return
         }
+        if (uacInputBlocked()) {
+            sticky.clear()
+            refreshModifiers()
+            return
+        }
         client?.key(key, sticky.toList())
         sticky.clear()
         refreshModifiers()
@@ -2059,22 +2206,27 @@ class MainActivity : Activity(), RemoteView.Listener {
     // ------------------------------------------------------------ RemoteView.Listener
 
     override fun onMoveAbs(nx: Float, ny: Float) {
+        if (uacInputBlocked()) return
         client?.moveAbs(nx, ny)
     }
 
     override fun onMoveRel(dx: Float, dy: Float) {
+        if (uacInputBlocked()) return
         client?.moveRel(dx, dy)
     }
 
     override fun onButton(btn: String, down: Boolean) {
+        if (uacInputBlocked()) return
         client?.button(btn, down)
     }
 
     override fun onClick(btn: String, count: Int) {
+        if (uacInputBlocked()) return
         client?.click(btn, count)
     }
 
     override fun onScroll(dy: Float, dx: Float) {
+        if (uacInputBlocked()) return
         client?.scroll(dy, dx)
     }
 

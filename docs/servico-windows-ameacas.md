@@ -89,6 +89,12 @@ exige:
 
 Se qualquer item faltar, a Fase 3 **não** deve ser liberada.
 
+**Estado:** os seis controles estão implementados (interruptor separado,
+`--set-uac` só no PC, banner vermelho, auditoria no agente, recusa imediata ao
+desligar e aviso no `SECURITY.md`). A liberação continua condicionada à
+validação manual dos itens 3.1–3.14 do
+[`servico-windows-validacao.md`](servico-windows-validacao.md).
+
 ### 6.2 Gate do `consent.exe` (I4/I6)
 
 O desktop seguro é compartilhado por UAC (`consent.exe`) e bloqueio/login
