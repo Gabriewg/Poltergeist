@@ -1442,6 +1442,8 @@ class Server:
             "secure_uac_ok": secure_ok,
             "secure_uac_input_ok": bool(secure_caps.get("uac")),
             "secure_elevated_input_ok": bool(secure_caps.get("elevated")),
+            # Hardening: o modo desliga sozinho depois deste tempo sem uso.
+            "secure_idle_minutes": int(secure_caps.get("idle_minutes") or 0),
         }
         if auto:
             payload["auto"] = True

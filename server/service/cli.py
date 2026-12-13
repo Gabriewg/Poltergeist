@@ -118,11 +118,29 @@ def _config_command(args: argparse.Namespace) -> int:
             )
         else:
             cfg.uac = False
+    if args.set_idle is not None:
+        try:
+            minutos = 0 if args.set_idle == "off" else int(args.set_idle)
+        except ValueError:
+            print("--set-idle aceita 'off' ou minutos (0-1440)")
+            return 2
+        if not 0 <= minutos <= service_config.IDLE_MAX_MINUTES:
+            print(f"--set-idle aceita 0-{service_config.IDLE_MAX_MINUTES} minutos")
+            return 2
+        cfg.idle_minutes = minutos
+        if minutos:
+            print(
+                f"AVISO: o modo privilegiado vai desligar sozinho depois de "
+                f"{minutos} min sem uso (precisa ligar de novo no PC)."
+            )
+        else:
+            print("desligamento automatico por ociosidade desativado.")
     service_config.ensure_secure_dir()
     caminho = service_config.save(cfg, args.config)
     print(
         f"configuracao gravada em {caminho}: "
-        f"enabled={cfg.enabled} elevated={cfg.elevated} uac={cfg.uac}"
+        f"enabled={cfg.enabled} elevated={cfg.elevated} uac={cfg.uac} "
+        f"idle_minutes={cfg.idle_minutes}"
     )
     return 0
 
@@ -166,6 +184,12 @@ def build_parser() -> argparse.ArgumentParser:
         choices=("on", "off"),
         help="liga/desliga a aprovacao remota de UAC (requer enabled+elevated)",
     )
+    parser.add_argument(
+        "--set-idle",
+        metavar="MIN",
+        help="desliga o modo privilegiado depois de MIN minutos sem uso "
+        "(0 ou 'off' desativa)",
+    )
     return parser
 
 
@@ -202,7 +226,7 @@ def main(argv: list[str] | None = None) -> int:
             return agent.serve(threading.Event())
         if args.service:
             return winsvc.run_service()
-        if args.set_enabled or args.set_elevated or args.set_uac:
+        if args.set_enabled or args.set_elevated or args.set_uac or args.set_idle is not None:
             return _config_command(args)
         build_parser().print_help()
         return 0

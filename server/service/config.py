@@ -19,6 +19,8 @@ SCHEMA = 1
 CONFIG_NAME = "service.json"
 LOG_NAME = "service.log"
 SERVICE_DIR_NAME = "Poltergeist"
+# Teto do desligamento automatico por ociosidade (24 h).
+IDLE_MAX_MINUTES = 24 * 60
 
 _DIR_SDDL = "O:SYG:SYD:P(A;OICI;GA;;;SY)(A;OICI;GA;;;BA)"
 
@@ -28,6 +30,7 @@ class ServiceConfig:
     enabled: bool = False       # modo privilegiado ligado no PC
     elevated: bool = False      # controlar janelas elevadas
     uac: bool = False           # permitir clicar no UAC
+    idle_minutes: int = 0       # 0 = nunca desliga sozinho
     schema: int = SCHEMA
 
     def capabilities(self) -> dict[str, bool | int]:
@@ -45,6 +48,7 @@ class ServiceConfig:
             "input": bool(self.enabled and (self.elevated or uac)),
             "elevated": elevado,
             "uac": uac,
+            "idle_minutes": max(0, int(self.idle_minutes)),
             "phase": 3,
         }
 
@@ -77,10 +81,14 @@ def load(path: str | Path | None = None) -> ServiceConfig:
         return ServiceConfig()
     if not isinstance(raw, dict) or raw.get("schema") != SCHEMA:
         return ServiceConfig()
+    idle = raw.get("idle_minutes")
+    if isinstance(idle, bool) or not isinstance(idle, int):
+        idle = 0
     return ServiceConfig(
         enabled=raw.get("enabled") is True,
         elevated=raw.get("elevated") is True,
         uac=raw.get("uac") is True,
+        idle_minutes=max(0, min(IDLE_MAX_MINUTES, idle)),
         schema=SCHEMA,
     )
 

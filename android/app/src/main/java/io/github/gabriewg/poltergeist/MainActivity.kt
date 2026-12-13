@@ -184,6 +184,7 @@ class MainActivity : Activity(), RemoteView.Listener {
     // UAC: o PC so' manda `secure_uac_input_ok` na Fase 3. O app pede uma
     // confirmacao por prompt antes de liberar qualquer toque/tecla.
     private var uacSwitchOn = false
+    private var uacIdleMinutes = 0
     private var uacPromptActive = false
     private var uacControl = ""
     private var uacGranted = false
@@ -1222,6 +1223,7 @@ class MainActivity : Activity(), RemoteView.Listener {
                 // Fase 3: aprovacao remota de UAC ligada no PC? Servidor
                 // antigo nao manda a chave; trata como desligada.
                 uacSwitchOn = info.optBoolean("secure_uac_input_ok", false)
+                uacIdleMinutes = info.optInt("secure_idle_minutes", 0)
                 updateUacModeBanner()
 
                 val codec = info.optString("codec", "jpeg")
@@ -1923,6 +1925,10 @@ class MainActivity : Activity(), RemoteView.Listener {
         // mais especifico na tela, o aviso tem prioridade (sem sobreposicao).
         val mostrar = connected && uacSwitchOn && !uacPromptActive &&
             warningBanner.visibility != View.VISIBLE
+        uacModeBanner.text = if (uacIdleMinutes > 0)
+            "⚠ Aprovação de UAC ativa. Desliga sozinha após $uacIdleMinutes min sem uso."
+        else
+            "⚠ Aprovação remota de UAC ativa neste PC"
         uacModeBanner.visibility = if (mostrar) View.VISIBLE else View.GONE
     }
 
