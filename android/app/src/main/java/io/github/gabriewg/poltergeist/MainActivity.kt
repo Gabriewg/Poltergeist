@@ -104,6 +104,13 @@ class MainActivity : Activity(), RemoteView.Listener {
     private lateinit var pairBtn: TextView
     private lateinit var forgetBtn: TextView
     private lateinit var connectStatus: TextView
+    private lateinit var lastPcCard: View
+    private lateinit var lastPcName: TextView
+    private lateinit var lastPcChip: TextView
+    private lateinit var lastPcInfo: TextView
+    private lateinit var lastPcBtn: TextView
+    private lateinit var netBtn: TextView
+    private lateinit var usbBtn: TextView
     private lateinit var updateBanner: TextView
     private lateinit var profileHomeBtn: TextView
     private lateinit var profileAwayBtn: TextView
@@ -295,6 +302,8 @@ class MainActivity : Activity(), RemoteView.Listener {
         portInput.setText(prefs.getString("port_" + profileKeys[profile], "8765"))
         pinInput.setText(prefs.getString("pin", ""))
         updateProfileButtons()
+        syncLinkChips()
+        updateLastPcCard()
         presetIndex = prefs.getInt("preset", 1).coerceIn(0, presets.size - 1)
         qualityBtn.text = "Qualidade: ${presets[presetIndex].label}"
 
@@ -337,6 +346,9 @@ class MainActivity : Activity(), RemoteView.Listener {
         forgetBtn.setOnClickListener { forgetPc() }
         profileHomeBtn.setOnClickListener { switchProfile(0) }
         profileAwayBtn.setOnClickListener { switchProfile(1) }
+        netBtn.setOnClickListener { setLinkMode(usb = false) }
+        usbBtn.setOnClickListener { setLinkMode(usb = true) }
+        lastPcBtn.setOnClickListener { connectLastPc() }
         closeBtn.setOnClickListener { disconnect() }
         modeBtn.setOnClickListener { toggleMode() }
         kbBtn.setOnClickListener { toggleKeyboard() }
@@ -389,6 +401,13 @@ class MainActivity : Activity(), RemoteView.Listener {
         pairBtn = findViewById(R.id.pairBtn)
         forgetBtn = findViewById(R.id.forgetBtn)
         connectStatus = findViewById(R.id.connectStatus)
+        lastPcCard = findViewById(R.id.lastPcCard)
+        lastPcName = findViewById(R.id.lastPcName)
+        lastPcChip = findViewById(R.id.lastPcChip)
+        lastPcInfo = findViewById(R.id.lastPcInfo)
+        lastPcBtn = findViewById(R.id.lastPcBtn)
+        netBtn = findViewById(R.id.netBtn)
+        usbBtn = findViewById(R.id.usbBtn)
         updateBanner = findViewById(R.id.updateBanner)
         profileHomeBtn = findViewById(R.id.profileHomeBtn)
         profileAwayBtn = findViewById(R.id.profileAwayBtn)
@@ -678,6 +697,18 @@ class MainActivity : Activity(), RemoteView.Listener {
         hostInput.setText(info.host)
         portInput.setText(info.port.toString())
         pinInput.setText("")
+        // O link do QR manda no endereco: loopback e' USB, o resto e' rede.
+        val usb = info.host.startsWith("127.")
+        prefs.edit()
+            .putBoolean("modo_usb_" + profileKeys[profile], usb)
+            .apply()
+        if (!usb) {
+            prefs.edit()
+                .putString("host_rede_" + profileKeys[profile], info.host)
+                .putString("port_rede_" + profileKeys[profile], info.port.toString())
+                .apply()
+        }
+        syncLinkChips()
         saveProfile()
         pendingPair = info
         connectStatus.text = "QR lido: pareando com ${info.name.ifEmpty { info.host }}…"
@@ -716,6 +747,7 @@ class MainActivity : Activity(), RemoteView.Listener {
                 pinInput.setText("")
                 connectStatus.text = "Pareamento apagado. Leia o QR do PC para parear de novo."
                 toast("Pareamento apagado")
+                updateLastPcCard()
             }
             .setNegativeButton("Cancelar", null)
             .show()
@@ -799,6 +831,8 @@ class MainActivity : Activity(), RemoteView.Listener {
         hostInput.setText(prefs.getString("host_" + profileKeys[novo], ""))
         portInput.setText(prefs.getString("port_" + profileKeys[novo], "8765"))
         updateProfileButtons()
+        syncLinkChips()
+        updateLastPcCard()
         toast(if (novo == 0) "Perfil Casa (mesma rede Wi-Fi)" else "Perfil Fora (Tailscale)")
     }
 
@@ -809,6 +843,109 @@ class MainActivity : Activity(), RemoteView.Listener {
         profileAwayBtn.setBackgroundResource(
             if (profile == 1) R.drawable.bg_btn_on else R.drawable.bg_btn
         )
+    }
+
+    // -------------------------------------------------- ultimo PC e rede/USB
+
+    /** Realce dos botoes Rede/USB conforme o modo gravado para o perfil. */
+    private fun syncLinkChips() {
+        val usb = prefs.getBoolean("modo_usb_" + profileKeys[profile], false)
+        netBtn.setBackgroundResource(if (usb) R.drawable.bg_btn else R.drawable.bg_btn_on)
+        usbBtn.setBackgroundResource(if (usb) R.drawable.bg_btn_on else R.drawable.bg_btn)
+    }
+
+    /**
+     * Alterna entre o endereco da rede (Wi-Fi/Tailscale) e o tunel USB
+     * (`adb reverse`) sem obrigar a redigitar o IP. O endereco da rede fica
+     * guardado por perfil.
+     */
+    private fun setLinkMode(usb: Boolean) {
+        val chave = "modo_usb_" + profileKeys[profile]
+        if (prefs.getBoolean(chave, false) == usb) return
+        val hostAtual = hostInput.text.toString().trim()
+        val portAtual = portInput.text.toString().trim().ifEmpty { "8765" }
+        if (usb) {
+            if (hostAtual.isNotEmpty() && !hostAtual.startsWith("127.")) {
+                prefs.edit()
+                    .putString("host_rede_" + profileKeys[profile], hostAtual)
+                    .putString("port_rede_" + profileKeys[profile], portAtual)
+                    .apply()
+            }
+            hostInput.setText("127.0.0.1")
+            portInput.setText("8765")
+            toast("USB: rode adb reverse tcp:8765 tcp:8765 no PC")
+        } else {
+            val rede = prefs.getString("host_rede_" + profileKeys[profile], "").orEmpty()
+            hostInput.setText(rede)
+            portInput.setText(prefs.getString("port_rede_" + profileKeys[profile], "8765"))
+        }
+        prefs.edit().putBoolean(chave, usb).apply()
+        saveProfile()
+        syncLinkChips()
+        updateLastPcCard()
+    }
+
+    /** Cartao do ultimo PC: reconecta em um toque ou leva ao QR se faltar credencial. */
+    private fun connectLastPc() {
+        val chave = profileKeys[profile]
+        val host = prefs.getString("host_" + chave, "").orEmpty()
+        if (host.isEmpty()) return
+        if (loadDevice() == null && prefs.getString("pin", "").orEmpty().isEmpty()) {
+            startQrScan()
+            return
+        }
+        hostInput.setText(host)
+        portInput.setText(prefs.getString("port_" + chave, "8765"))
+        syncLinkChips()
+        doConnect()
+    }
+
+    /**
+     * Cartao do ultimo PC do perfil ativo. So' aparece depois de uma conexao
+     * de verdade (ou quando ja' existe credencial salva), para nao virar ruido
+     * na primeira vez.
+     */
+    private fun updateLastPcCard() {
+        val chave = profileKeys[profile]
+        val host = prefs.getString("host_" + chave, "").orEmpty()
+        val visto = prefs.getLong("ultimo_" + chave, 0L)
+        val pareado = loadDevice() != null
+        val temCredencial = pareado || prefs.getString("pin", "").orEmpty().isNotEmpty()
+        if (host.isEmpty() || (visto == 0L && !temCredencial)) {
+            lastPcCard.visibility = View.GONE
+            return
+        }
+        val port = prefs.getString("port_" + chave, "8765")
+        val nome = prefs.getString("nome_" + chave, "").orEmpty()
+        val usb = host.startsWith("127.")
+        lastPcName.text = nome.ifEmpty { if (usb) "PC via USB" else host }
+        lastPcChip.text = when {
+            pareado -> "pareado"
+            temCredencial -> "PIN salvo"
+            else -> "sem credencial"
+        }
+        val quando = if (visto > 0) {
+            android.text.format.DateUtils.getRelativeTimeSpanString(
+                visto,
+                System.currentTimeMillis(),
+                android.text.format.DateUtils.MINUTE_IN_MILLIS,
+                android.text.format.DateUtils.FORMAT_ABBREV_RELATIVE
+            ).toString()
+        } else {
+            ""
+        }
+        lastPcInfo.text = buildString {
+            append(if (usb) "USB" else "Rede")
+            append(" · ").append(host).append(':').append(port)
+            if (quando.isNotEmpty()) append(" · ").append(quando)
+        }
+        lastPcBtn.text = if (temCredencial) "Conectar" else "Parear com QR Code"
+        lastPcBtn.contentDescription = if (temCredencial) {
+            "Conectar em $host"
+        } else {
+            "Parear este PC pelo QR Code"
+        }
+        lastPcCard.visibility = View.VISIBLE
     }
 
     // ------------------------------------------------------------ conexao
@@ -980,6 +1117,10 @@ class MainActivity : Activity(), RemoteView.Listener {
                 retryAttempt = 0
                 connectBtn.isEnabled = true
                 connectStatus.text = ""
+                // Lembra a hora da ultima conexao deste perfil (cartao de um toque).
+                prefs.edit()
+                    .putLong("ultimo_" + profileKeys[profile], System.currentTimeMillis())
+                    .apply()
                 showRemote()
                 resetClipBaseline()
                 // O alerta de UAC usa notificacao; pede a permissao ja' na
@@ -1010,6 +1151,11 @@ class MainActivity : Activity(), RemoteView.Listener {
             override fun onScreenInfo(info: JSONObject) {
                 if (client !== c) return
                 deviceName = info.optString("name", "")
+                if (deviceName.isNotEmpty()) {
+                    prefs.edit()
+                        .putString("nome_" + profileKeys[profile], deviceName)
+                        .apply()
+                }
                 monitorCount = info.optInt("monitors", 1)
                 monitorIndex = info.optInt("monitor", 1)
                 monitorBtn.visibility = if (monitorCount > 1) View.VISIBLE else View.GONE
@@ -1402,6 +1548,8 @@ class MainActivity : Activity(), RemoteView.Listener {
         remoteRoot.visibility = View.GONE
         starfield.visibility = View.VISIBLE
         connectStatus.text = "Desconectado"
+        syncLinkChips()
+        updateLastPcCard()
     }
 
     private fun updateStatus() {
@@ -2328,8 +2476,18 @@ class MainActivity : Activity(), RemoteView.Listener {
             "↑" to "up",
             "↓" to "down",
             "→" to "right",
+            "F1" to "f1",
+            "F2" to "f2",
+            "F3" to "f3",
+            "F4" to "f4",
             "F5" to "f5",
-            "F11" to "f11"
+            "F6" to "f6",
+            "F7" to "f7",
+            "F8" to "f8",
+            "F9" to "f9",
+            "F10" to "f10",
+            "F11" to "f11",
+            "F12" to "f12"
         )
         for ((label, key) in keys) {
             keysRow.addView(keyButton(label, key, false))
@@ -2340,7 +2498,7 @@ class MainActivity : Activity(), RemoteView.Listener {
         val view = TextView(this, null, 0, R.style.RemoteButton)
         view.text = label
         view.setPadding(dp(10), 0, dp(10), 0)
-        val params = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(33))
+        val params = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(40))
         params.marginStart = dp(3)
         params.marginEnd = dp(3)
         params.topMargin = dp(3)

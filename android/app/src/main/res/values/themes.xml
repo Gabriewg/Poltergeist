@@ -67,7 +67,7 @@
 
     <style name="RemoteButton">
         <item name="android:layout_width">wrap_content</item>
-        <item name="android:layout_height">33dp</item>
+        <item name="android:layout_height">40dp</item>
         <item name="android:gravity">center</item>
         <item name="android:paddingStart">9dp</item>
         <item name="android:paddingEnd">9dp</item>
@@ -105,7 +105,7 @@
     <!-- Linha dos menus que sobem da barra inferior (Arquivos e Mais). -->
     <style name="MenuRow">
         <item name="android:layout_width">match_parent</item>
-        <item name="android:layout_height">46dp</item>
+        <item name="android:layout_height">48dp</item>
         <item name="android:gravity">center_vertical</item>
         <item name="android:paddingStart">14dp</item>
         <item name="android:paddingEnd">14dp</item>

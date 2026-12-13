@@ -52,6 +52,74 @@
                 android:orientation="vertical"
                 android:padding="18dp">
 
+                <!-- Ultimo PC usado neste perfil: um toque reconecta. -->
+                <LinearLayout
+                    android:id="@+id/lastPcCard"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginBottom="16dp"
+                    android:background="@drawable/bg_btn"
+                    android:orientation="vertical"
+                    android:padding="14dp"
+                    android:visibility="gone">
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <TextView
+                            android:id="@+id/lastPcName"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:ellipsize="end"
+                            android:maxLines="1"
+                            android:textColor="@color/text"
+                            android:textSize="15sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/lastPcChip"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="8dp"
+                            android:background="@drawable/bg_btn_on"
+                            android:paddingStart="8dp"
+                            android:paddingTop="3dp"
+                            android:paddingEnd="8dp"
+                            android:paddingBottom="3dp"
+                            android:textColor="@color/text"
+                            android:textSize="10sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+
+                    <TextView
+                        android:id="@+id/lastPcInfo"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="3dp"
+                        android:textColor="@color/muted"
+                        android:textSize="12sp" />
+
+                    <TextView
+                        android:id="@+id/lastPcBtn"
+                        android:layout_width="match_parent"
+                        android:layout_height="44dp"
+                        android:layout_marginTop="10dp"
+                        android:background="@drawable/bg_btn_primary"
+                        android:clickable="true"
+                        android:contentDescription="Reconectar ao último PC"
+                        android:focusable="true"
+                        android:foreground="?android:attr/selectableItemBackground"
+                        android:gravity="center"
+                        android:text="Conectar"
+                        android:textColor="@color/accent_text"
+                        android:textSize="14sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
+
                 <TextView
                     style="@style/PanelLabel"
                     android:text="ONDE VOCÊ ESTÁ" />
@@ -84,6 +152,33 @@
                 <TextView
                     style="@style/PanelLabel"
                     android:text="ENDEREÇO DO PC" />
+
+                <!-- Rede (Wi-Fi/Tailscale) ou USB: troca sem redigitar o IP. -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginBottom="8dp"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:id="@+id/netBtn"
+                        style="@style/RemoteButton"
+                        android:layout_width="0dp"
+                        android:layout_height="40dp"
+                        android:layout_weight="1"
+                        android:contentDescription="Conectar pela rede (Wi-Fi ou Tailscale)"
+                        android:text="Rede" />
+
+                    <TextView
+                        android:id="@+id/usbBtn"
+                        style="@style/RemoteButton"
+                        android:layout_width="0dp"
+                        android:layout_height="40dp"
+                        android:layout_marginStart="6dp"
+                        android:layout_weight="1"
+                        android:contentDescription="Conectar por USB (adb reverse)"
+                        android:text="USB" />
+                </LinearLayout>
 
                 <EditText
                     android:id="@+id/hostInput"
@@ -443,6 +538,7 @@
             style="@style/RemoteButton"
             android:layout_gravity="bottom|end"
             android:layout_margin="8dp"
+            android:contentDescription="Mostrar os controles"
             android:text="▴"
             android:visibility="gone" />
 
@@ -451,7 +547,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_gravity="bottom"
-            android:layout_marginBottom="64dp"
+            android:layout_marginBottom="72dp"
             android:background="@drawable/bg_keys"
             android:padding="6dp"
             android:visibility="gone">
@@ -480,7 +576,7 @@
             android:layout_height="wrap_content"
             android:layout_gravity="bottom|end"
             android:layout_marginEnd="10dp"
-            android:layout_marginBottom="66dp"
+            android:layout_marginBottom="74dp"
             android:background="@drawable/bg_panel"
             android:clickable="true"
             android:elevation="10dp"
@@ -508,7 +604,7 @@
             android:layout_height="wrap_content"
             android:layout_gravity="bottom|end"
             android:layout_marginEnd="10dp"
-            android:layout_marginBottom="66dp"
+            android:layout_marginBottom="74dp"
             android:background="@drawable/bg_panel"
             android:clickable="true"
             android:elevation="10dp"
