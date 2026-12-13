@@ -126,25 +126,47 @@ Correções necessárias encontradas nesta validação (ACL de leitura para
 Usuários, identidade do servidor pelo dono do pipe, `FRAME` até 8 MiB,
 timeout da captura normal e `STOP` tolerante a 109) estão no PR #30.
 
-## 8. Fase 3: implementação e validação pendente
+## 8. Fase 3: validação manual (PC real, 2026-12-12)
 
-A Fase 3 está implementada no código (`--set-uac`, gate e limite no agente,
-`CAPS`, confirmação por prompt e banner vermelho no app), mas **ainda não foi
-validada fisicamente**. Para fechar a fase, execute os itens 3.1–3.14 acima no
-PC real, com atenção especial a:
+Validada no mesmo PC da Fase 2, com o app pareado por USB (`adb reverse`) e o
+`Poltergeist.exe` **instalado** (o broker confere caminho e hash). Binários da
+versão final, após as correções desta rodada: `Poltergeist.exe` `89a0eaf4…`,
+`PoltergeistService.exe` `3770c2ab…` e APK debug `71272d2f…`. Interruptores
+`enabled`, `elevated` e `uac` ligados.
 
-- **3.1:** o comando `--set-uac on` deve recusar se `enabled` ou `elevated`
-  estiverem desligados.
-- **3.3:** a confirmação no celular deve aparecer **antes** de qualquer toque
-  chegar ao UAC; cancelar (“Só visualizar”) precisa manter o UAC intocado.
-- **3.4:** desligar o interruptor com o UAC aberto deve fazer o próximo clique
-  falhar imediatamente, mesmo com o app já confirmado.
-- **3.12:** conferir no `service.log` a linha
-  `UAC: aprovacao remota EM USO` e os eventos `UAC: entrada aceita ...`, sem
-  conteúdo de texto.
-- **3.14:** o excedente de cliques deve voltar `rate_limited` sem derrubar a
-  sessão.
+| Item | Resultado |
+|---|---|
+| 3.1 ligar aprovação remota | **OK** — `--set-uac on` recusou com `enabled`/`elevated` desligados nos testes unitários; com os três ligados, banner vermelho “Aprovação remota de UAC ativa neste PC” no app |
+| 3.2 UAC com `uac` **off** | **OK** — UAC espelhado, **sem** diálogo de confirmação; toque no “Sim” espelhado não fechou o prompt (consent vivo, marcador ausente) |
+| 3.3 UAC com `uac` **on** | **OK** — diálogo “Permitir controle deste UAC?” antes de qualquer toque; “Permitir” + “Sim” gravou o marcador e elevou; “Permitir” + “Não” fechou o prompt sem elevação |
+| 3.4 desligar no meio | **OK** — `uac-off` aplicado com o prompt aberto; o clique seguinte foi recusado pelo agente (`entrada privilegiada recusada: … interruptor`) e o prompt continuou intocado |
+| 3.5 `Win+L` | coberto na Fase 2 (item 4): `uac:false`, nada transmitido |
+| 3.12 auditoria | **OK** — `UAC: aprovacao remota EM USO (pid=… imagem=consent.exe desktop=Winlogon)`, `UAC: entrada aceita t=c botao=left` e `agente recusou tipo=18: denied`, sem conteúdo de texto |
+| 3.14 rajada | **OK** — rajada de ~9/s por vários segundos estourou o token bucket: `UAC: limite de entrada atingido`, `agente recusou tipo=18: rate_limited` |
 
-Enquanto isso não for executado, o parecer da fase permanece **pendente**.
+| 3.7 parar o serviço | **OK** — com o UAC aberto, o app fechou a confirmação e caiu para “tela protegida”; nenhuma entrada privilegiada. Ao religar o serviço com o mesmo prompt aberto, o link seguro só volta na próxima transição de aviso (fechar/abrir outro UAC) — falha fechada, sem recuperação automática nesse caso |
+
+Pendentes por ambiente (não falhas): 3.6 Ctrl+Alt+Del, 3.8 matar o app durante
+um UAC, 3.9 expiração ociosa (não há limite por tempo na v1), 3.10/3.11
+substituição de binário (cobertos pelos testes unitários do broker) e 3.13
+rollback (feito na limpeza).
+
+### Correções encontradas nesta validação
+
+1. **Reconexão com a tela segura ativa.** Se o app caísse durante um UAC, as
+   tentativas de reconectar morriam em `timeout esperando o HELLO de … (5s)`.
+   A causa era o `monitors()` do grabber: ele usa o mesmo worker único das
+   capturas e, com uma captura presa na troca de desktop, o `result(5)`
+   estourava `TimeoutError` no meio da abertura da sessão. Agora a enumeração
+   cai para a última lista boa de monitores (o vídeo do UAC vem do agente) e o
+   log distingue o timeout do `HELLO` do timeout de abertura da sessão.
+2. **Diálogo de confirmação órfão.** Ao perder a permissão de entrada com o
+   diálogo “Permitir controle deste UAC?” aberto, o app mantinha o diálogo na
+   tela. O servidor anuncia a limpeza do aviso com `warn:""`, e o app só
+   resetava o estado quando o tipo era `secure_desktop`. Agora qualquer
+   `on:false` fecha banner e confirmação, o app fecha o diálogo quando o UAC
+   vira somente leitura (ou deixa de ser reconhecido como UAC), e cada stream
+   novo reenvia o estado atual do aviso — inclusive “sem aviso” — para uma
+   reconexão não herdar banner/confirmacão da sessão anterior.
 
 

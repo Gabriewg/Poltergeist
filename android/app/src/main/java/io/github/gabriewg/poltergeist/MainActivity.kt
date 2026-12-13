@@ -1005,10 +1005,13 @@ class MainActivity : Activity(), RemoteView.Listener {
                 uac: Boolean
             ) {
                 if (client !== c) return
-                if (kind == "secure_desktop") {
-                    if (!on) {
-                        resetUacPrompt()
-                    } else if (uac) {
+                if (!on) {
+                    // Tela normalizada. O servidor manda `warn` vazio ao limpar
+                    // o aviso, entao qualquer confirmacao pendente perde a
+                    // validade mesmo sem o tipo "secure_desktop".
+                    resetUacPrompt()
+                } else if (kind == "secure_desktop") {
+                    if (uac) {
                         val novoPrompt = !uacPromptActive
                         uacPromptActive = true
                         uacControl = control
@@ -1020,18 +1023,25 @@ class MainActivity : Activity(), RemoteView.Listener {
                         }
                         if (control != "input") {
                             // Somente leitura: se voltar a liberar, pergunta de novo.
+                            // Fecha a confirmacao que ficou aberta: sem entrada,
+                            // permitir nao teria efeito.
                             uacGranted = false
                             uacAsked = false
+                            uacDialog?.dismiss()
+                            uacDialog = null
                         } else if (!uacGranted && !uacAsked) {
                             // Pode chegar depois do aviso (CAPS/link demora um
                             // pouco): pede a confirmacao assim que liberar.
                             askUacPermission()
                         }
                     } else {
-                        // Bloqueio/login: continua somente leitura.
+                        // Bloqueio/login ou agente indisponivel: somente leitura.
+                        // Sem confirmacao de que e' o UAC, nada de pedido aberto.
                         uacPromptActive = false
                         uacGranted = false
                         uacControl = ""
+                        uacDialog?.dismiss()
+                        uacDialog = null
                     }
                 }
                 showWarning(kind, on, control, uac)
