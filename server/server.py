@@ -28,6 +28,8 @@ Protocolo (os dois sentidos): [4 bytes tamanho][1 byte tipo][payload]
   0x19 FILE_READY: JSON do canal de arquivos (limite, chunk, pasta de destino)
   0x1A CLIP     : JSON {"text":...} nos dois sentidos; {"pull":true} pede ao PC;
                   {"auto":bool} liga/desliga a sincronizacao automatica
+  0x1B UAC      : JSON do PC com os dados do consent.exe (programa, editor e
+                  botoes) e do app com {"t":"decide","approve":bool,"token":...}
   0x20..0x28    : arquivos (OFFER/ACCEPT/DATA/ACK/END/RESULT/CANCEL/AVAILABLE)
   0x30..0x32    : reservados para navegar pastas do PC (v2, opt-in)
 
@@ -121,6 +123,7 @@ MSG_PAIR_OK = 0x16
 MSG_VIDEO_H264 = 0x17
 MSG_VIDEO_CONFIG = 0x18
 MSG_CLIP = 0x1A
+MSG_UAC = 0x1B
 
 DISCOVERY_PORT = 8766
 DISCOVERY_MAGIC = b"POLTERGEIST_DISCOVER"
@@ -1481,6 +1484,17 @@ class Server:
             payload["control"] = control
             if warn == "secure_desktop":
                 payload["uac"] = uac
+                if uac and self.secure is not None:
+                    # Fase 4: o agente le o consent.exe por UI Automation. Se a
+                    # leitura falhar, `uac_req` vem com can_decide=false e o app
+                    # continua no espelho/toque atual.
+                    try:
+                        pedido = await asyncio.to_thread(self.secure.uac_info)
+                    except Exception as exc:  # noqa: BLE001
+                        log(f"detalhes do UAC indisponiveis: {exc}")
+                    else:
+                        if pedido:
+                            payload["uac_req"] = pedido
         drain = conn.backlog() < FLOW_LOW_BYTES
         await conn.send_json(MSG_INFO, payload, drain=drain)
         return seq, warn is not None
@@ -1849,6 +1863,9 @@ class Server:
             if mtype == MSG_CLIP:
                 await self.handle_clip(conn, session, payload)
                 continue
+            if mtype == MSG_UAC:
+                await self.handle_uac(conn, session, payload)
+                continue
             if mtype != MSG_INPUT:
                 continue
             try:
@@ -1856,6 +1873,58 @@ class Server:
             except json.JSONDecodeError:
                 continue
             await self.handle_input(conn, session, msg)
+
+    async def handle_uac(self, conn: Conn, session: Session, payload: bytes) -> None:
+        """Pedido do app sobre o UAC: atualizar detalhes ou decidir Sim/Nao."""
+        try:
+            msg = json.loads(payload)
+        except json.JSONDecodeError:
+            return
+        if not isinstance(msg, dict):
+            return
+        if self.secure is None:
+            await conn.send_json(
+                MSG_UAC,
+                {"t": "result", "ok": False, "code": "unavailable",
+                 "msg": "servico de tela segura indisponivel"},
+                drain=False,
+            )
+            return
+        tipo = str(msg.get("t") or "")
+        if tipo == "refresh":
+            try:
+                info = await asyncio.to_thread(self.secure.uac_info, force=True)
+            except Exception as exc:  # noqa: BLE001
+                info = {}
+                log(f"atualizacao do UAC falhou: {exc}")
+            await conn.send_json(MSG_UAC, {"t": "info", "info": info or {}}, drain=False)
+            return
+        if tipo != "decide":
+            return
+        token = str(msg.get("token") or "")
+        aprovar = bool(msg.get("approve"))
+        if not token or len(token) > 64:
+            return
+        if not self.secure.input_allowed():
+            await conn.send_json(
+                MSG_UAC,
+                {"t": "result", "ok": False, "code": "denied",
+                 "msg": "aprovacao remota desligada ou UAC sem decisao"},
+                drain=False,
+            )
+            return
+        resultado = await asyncio.to_thread(
+            self.secure.uac_decide, token, aprovar
+        )
+        log(
+            "UAC: app pediu %s (ok=%s code=%s)"
+            % ("APROVAR" if aprovar else "NEGAR", resultado.get("ok"), resultado.get("code"))
+        )
+        await conn.send_json(
+            MSG_UAC, {"t": "result", **resultado}, drain=False
+        )
+        # O prompt deve sumir; o monitor confirma e manda o aviso novo.
+        self._secure_updated()
 
     async def handle_input(self, conn: Conn, session: Session, msg: dict) -> None:
         kind = msg.get("t")

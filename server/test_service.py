@@ -30,6 +30,7 @@ from service import (
     identity,
     pipe,
     protocol,
+    uia,
     winsvc,
 )
 from service import client as service_client
@@ -167,6 +168,43 @@ def testes_protocolo() -> None:
     )
     ack = protocol.parse_input_ack(protocol.input_ack(False, "denied"))
     check("INPUT_ACK", ack == {"ok": False, "code": "denied"})
+
+    # Fase 4: detalhes do UAC (programa/editor/botoes) e decisao semantica.
+    detalhe = protocol.parse_uac_info(
+        protocol.uac_info(
+            token="a" * 16,
+            pid=123,
+            title="Controle de Conta de Usuario",
+            program="Windows Command Processor",
+            publisher="Microsoft Windows",
+            path=r"C:\Windows\System32\cmd.exe",
+            texts=["Você deseja permitir?", "Windows Command Processor"],
+            buttons=[{"name": "Sim", "id": "YesButton"}, {"name": "Não", "id": "NoButton"}],
+            can_decide=True,
+            approve="Sim",
+            deny="Não",
+            expires_in=58,
+        )
+    )
+    check(
+        "UAC_INFO ida e volta",
+        detalhe["program"] == "Windows Command Processor"
+        and detalhe["can_decide"]
+        and detalhe["buttons"][1]["name"] == "Não"
+        and detalhe["expires_in"] == 58,
+    )
+    check("UAC_INFO token curto", espera_erro(protocol.parse_uac_info, b'{"token":"x"}'))
+    check(
+        "UAC_INFO lista invalida",
+        espera_erro(
+            protocol.parse_uac_info,
+            protocol.uac_info(token="b" * 16).replace(b'"texts":[]', b'"texts":[1]'),
+        ),
+    )
+    decisao = protocol.parse_uac_decide(protocol.uac_decide(True, "a" * 16))
+    check("UAC_DECIDE ida e volta", decisao["approve"] and decisao["token"] == "a" * 16)
+    resultado = protocol.parse_uac_result(protocol.uac_result(False, "uac_changed", "outro"))
+    check("UAC_RESULT", resultado == {"ok": False, "code": "uac_changed", "msg": "outro"})
     caps = protocol.parse_caps(
         protocol.caps(
             {
@@ -444,6 +482,39 @@ def testes_broker() -> None:
     ponte.handle(framing.STOP, b"{}")
     check("STOP fecha o agente", falso.fechado)
 
+    # UAC_INFO/UAC_DECIDE tambem passam pelo broker (o agente decide no fim).
+    resposta_uac = (framing.UAC_INFO, protocol.uac_info(token="z" * 16, can_decide=True))
+    falso_uac = FakeAgent(resposta_uac)
+    ponte_uac = broker.BrokerSession(
+        config.ServiceConfig(enabled=True, elevated=True, uac=True),
+        session=4,
+        agent=falso_uac,  # type: ignore[arg-type]
+    )
+    ponte_uac.handle(framing.HELLO, protocol.hello(os.getpid(), 4, "n" * 32))
+    mtype, payload = ponte_uac.handle(framing.UAC_INFO, b"{}")
+    check(
+        "UAC_INFO repassado",
+        mtype == framing.UAC_INFO
+        and protocol.parse_uac_info(payload)["token"] == "z" * 16
+        and falso_uac.pedidos[0][0] == framing.UAC_INFO,
+    )
+    ponte_uac.handle(framing.UAC_DECIDE, protocol.uac_decide(True, "z" * 16))
+    check("UAC_DECIDE repassado", falso_uac.pedidos[-1][0] == framing.UAC_DECIDE)
+    # Sem o interruptor uac o broker recusa a decisao sem incomodar o agente.
+    sem_uac = broker.BrokerSession(
+        config.ServiceConfig(enabled=True, elevated=True),
+        session=4,
+        agent=falso_uac,  # type: ignore[arg-type]
+    )
+    sem_uac.handle(framing.HELLO, protocol.hello(os.getpid(), 4, "n" * 32))
+    mtype, payload = sem_uac.handle(
+        framing.UAC_DECIDE, protocol.uac_decide(True, "z" * 16)
+    )
+    check(
+        "broker recusa decisao sem uac",
+        mtype == framing.ERROR and protocol.parse_error(payload)["code"] == "denied",
+    )
+
     # Desligado: nem com agente o broker aceita captura/entrada.
     desligado = broker.BrokerSession(config.ServiceConfig(), session=4, agent=falso)
     desligado.handle(framing.HELLO, protocol.hello(os.getpid(), 4, "n" * 32))
@@ -467,12 +538,40 @@ def testes_broker() -> None:
 class FakeDesktop:
     """Backend do agente sem Windows: estado fixo, captura e entrada falsas."""
 
-    def __init__(self, estado: dict, quadro: tuple[bytes, int, int] | None = None) -> None:
+    def __init__(
+        self,
+        estado: dict,
+        quadro: tuple[bytes, int, int] | None = None,
+        *,
+        uac: dict | None = None,
+    ) -> None:
         self.estado = dict(estado)
         self.quadro = quadro or (bytes(range(16)), 2, 2)
         self.capturas = 0
         self.eventos: list[dict] = []
         self.fechado = False
+        self.decisoes: list[tuple[str, bool]] = []
+        self.uac = dict(
+            uac
+            or {
+                "token": "t" * 16,
+                "pid": 99,
+                "title": "Controle de Conta de Usuário",
+                "program": "Windows Command Processor",
+                "publisher": "Microsoft Windows",
+                "path": r"C:\Windows\System32\cmd.exe",
+                "texts": ["Você deseja permitir que este aplicativo faça alterações?"],
+                "buttons": [
+                    {"name": "Sim", "id": "YesButton"},
+                    {"name": "Não", "id": "NoButton"},
+                ],
+                "can_decide": True,
+                "approve": "Sim",
+                "deny": "Não",
+                "expires_in": 60,
+                "reason": "",
+            }
+        )
 
     def state(self) -> dict:
         return dict(self.estado)
@@ -483,6 +582,22 @@ class FakeDesktop:
 
     def inject(self, evento: dict) -> None:
         self.eventos.append(evento)
+
+    def uac_info(self) -> dict:
+        return dict(self.uac)
+
+    def uac_decide(self, token: str, approve: bool) -> dict:
+        if token != self.uac.get("token"):
+            raise desktop.DesktopError("uac_changed", "outro pedido de UAC esta' aberto")
+        self.decisoes.append((token, approve))
+        return {
+            "ok": True,
+            "approve": approve,
+            "button": "Sim" if approve else "Não",
+            "program": self.uac.get("program", ""),
+            "publisher": self.uac.get("publisher", ""),
+            "pid": self.uac.get("pid", 0),
+        }
 
     def close(self) -> None:
         self.fechado = True
@@ -601,6 +716,92 @@ def testes_agente() -> None:
         framing.INPUT, protocol.input_event({"t": "m", "x": 0.2, "y": 0.2})
     )
     check("movimento nao entra no limite", mtype == framing.INPUT_ACK)
+
+    # Fase 4: detalhes do UAC e decisao semantica (com backend falso).
+    sem_backend = FakeDesktop(ESTADO_UAC)
+    sem = agent.AgentSession(  # type: ignore[arg-type]
+        7,
+        sem_backend,
+        config.ServiceConfig(enabled=True, elevated=True, uac=True),
+    )
+    sem.handle(framing.HELLO, protocol.hello(os.getpid(), 7, "u" * 32))
+    mtype, payload = sem.handle(framing.UAC_INFO, b"{}")
+    detalhe = protocol.parse_uac_info(payload) if mtype == framing.UAC_INFO else None
+    check(
+        "UAC_INFO pelo agente",
+        detalhe is not None
+        and detalhe["can_decide"]
+        and detalhe["program"] == "Windows Command Processor"
+        and detalhe["token"] == "t" * 16,
+    )
+
+    # Token errado nunca clica; o prompt pode ter mudado.
+    mtype, payload = sem.handle(
+        framing.UAC_DECIDE, protocol.uac_decide(True, "x" * 16)
+    )
+    resultado = protocol.parse_uac_result(payload) if mtype == framing.UAC_RESULT else None
+    check(
+        "decisao com token errado recusada",
+        resultado is not None and not resultado["ok"] and resultado["code"] == "uac_changed"
+        and sem_backend.decisoes == [],
+    )
+    mtype, payload = sem.handle(
+        framing.UAC_DECIDE, protocol.uac_decide(True, "t" * 16)
+    )
+    resultado = protocol.parse_uac_result(payload) if mtype == framing.UAC_RESULT else None
+    check(
+        "aprovacao semantica aceita",
+        resultado is not None and resultado["ok"]
+        and sem_backend.decisoes == [("t" * 16, True)],
+    )
+    mtype, payload = sem.handle(
+        framing.UAC_DECIDE, protocol.uac_decide(False, "t" * 16)
+    )
+    resultado = protocol.parse_uac_result(payload) if mtype == framing.UAC_RESULT else None
+    check(
+        "negacao semantica aceita",
+        resultado is not None and resultado["ok"]
+        and sem_backend.decisoes[-1] == ("t" * 16, False),
+    )
+    # O limitador do agente e' a ultima barreira contra rajadas.
+    mtype, payload = sem.handle(
+        framing.UAC_DECIDE, protocol.uac_decide(True, "t" * 16)
+    )
+    resultado = protocol.parse_uac_result(payload) if mtype == framing.UAC_RESULT else None
+    check(
+        "rajada de decisoes limitada",
+        resultado is not None
+        and not resultado["ok"]
+        and resultado["code"] == "rate_limited"
+        and len(sem_backend.decisoes) == 2,
+    )
+
+    # Sem o interruptor `uac`, nem os detalhes nem a decisao passam.
+    so_leitura = agent.AgentSession(  # type: ignore[arg-type]
+        7,
+        FakeDesktop(ESTADO_UAC),
+        config.ServiceConfig(enabled=True, elevated=True),
+    )
+    so_leitura.handle(framing.HELLO, protocol.hello(os.getpid(), 7, "v" * 32))
+    mtype, payload = so_leitura.handle(
+        framing.UAC_DECIDE, protocol.uac_decide(True, "t" * 16)
+    )
+    resultado = protocol.parse_uac_result(payload) if mtype == framing.UAC_RESULT else None
+    check(
+        "UAC sem interruptor nao decide",
+        resultado is not None and not resultado["ok"] and resultado["code"] == "denied",
+    )
+
+    # Leitura de uma janela sem UAC (logon) tambem e' recusada.
+    sem_login = agent.AgentSession(  # type: ignore[arg-type]
+        7, FakeDesktop(ESTADO_LOGIN), cfg
+    )
+    sem_login.handle(framing.HELLO, protocol.hello(os.getpid(), 7, "w" * 32))
+    mtype, payload = sem_login.handle(framing.UAC_INFO, b"{}")
+    check(
+        "UAC_INFO recusado no login",
+        mtype == framing.ERROR and protocol.parse_error(payload)["code"] == "not_uac",
+    )
 
     # LogonUI: nem captura nem entrada; o backend nem e' chamado.
     login_backend = FakeDesktop(ESTADO_LOGIN)
@@ -797,6 +998,60 @@ def testes_pipe() -> None:
         servidor.close()
 
 
+def testes_uia() -> None:
+    print("9) UAC semantico (UI Automation, funcoes puras)")
+    from service.uia import Button
+
+    ingles = uia.summarize(
+        "User Account Control",
+        [
+            "Do you want to allow this app to make changes to your device?",
+            "Windows Command Processor",
+            "Verified publisher: Microsoft Windows",
+        ],
+        [Button("Yes", "YesButton"), Button("No", "NoButton")],
+    )
+    check(
+        "resumo em ingles",
+        ingles["program"] == "Windows Command Processor"
+        and ingles["publisher"] == "Microsoft Windows"
+        and ingles["can_decide"]
+        and ingles["approve_name"] == "Yes"
+        and ingles["deny_name"] == "No",
+    )
+    portugues = uia.summarize(
+        "Controle de Conta de Usuário",
+        [
+            "Você deseja permitir que este aplicativo faça alterações no seu dispositivo?",
+            "Windows Command Processor",
+            "Editor verificado: Microsoft Windows",
+            r"Origem do arquivo: C:\Windows\System32\cmd.exe",
+        ],
+        [Button("&Sim"), Button("Não")],
+    )
+    check(
+        "resumo em portugues",
+        portugues["program"] == "Windows Command Processor"
+        and portugues["publisher"] == "Microsoft Windows"
+        and portugues["path"] == r"C:\Windows\System32\cmd.exe"
+        and portugues["can_decide"],
+    )
+    so_um = uia.summarize(
+        "UAC",
+        ["Aplicativo desconhecido"],
+        [Button("OK")],
+    )
+    check("sem Sim/Nao nao decide", not so_um["can_decide"])
+    token_a = uia.token_for(10, 20, "UAC", ingles)
+    token_b = uia.token_for(10, 20, "UAC", ingles)
+    token_c = uia.token_for(11, 20, "UAC", ingles)
+    check("token estavel por prompt", token_a == token_b and token_a != token_c)
+    check(
+        "resumo nao inventa programa",
+        uia.summarize("UAC", ["Deseja permitir?"], [])["program"] == "",
+    )
+
+
 def testes_securelink() -> None:
     print("9) ponte do servidor (sem pipe)")
     try:
@@ -828,6 +1083,7 @@ def main() -> int:
     testes_broker()
     testes_agente()
     testes_pipe()
+    testes_uia()
     testes_securelink()
     print()
     if FALHAS:

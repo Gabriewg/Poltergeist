@@ -3,6 +3,32 @@
 Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 O histórico detalhado de cada mudança fica no `git log`.
 
+## [Não lançado]
+
+### Adicionado
+
+- **UAC semântico**: com o interruptor `uac` ligado no PC, o agente lê o
+  `consent.exe` por UI Automation (título, textos, programa, editor, caminho e os
+  botões reais) e o celular mostra um cartão com o que está pedindo elevação.
+  **Negar** responde com um toque; **Aprovar** exige segurar o botão por 1 s. A
+  decisão invoca o botão de verdade do Windows (`InvokePattern`, com
+  `LegacyIAccessible` de reserva) e vale só para o prompt que o app viu — um
+  pedido novo recusa a decisão anterior (`uac_changed`).
+- **Serviço — Fase 4**: `server/service/uia.py` (COM puro via `ctypes`, sem
+  dependências novas), mensagens internas `UAC_INFO`/`UAC_DECIDE`/`UAC_RESULT` e
+  `0x1B UAC` no protocolo externo, com `uac_req` no `INFO` do aviso.
+- Contagem regressiva no cartão (`expires_in`, 60 s), botão **Atualizar** quando
+  a leitura falha e limite de 3 decisões por prompt com 1 s de intervalo.
+
+### Mudado
+
+- Com o cartão semântico na tela, a pergunta genérica de UAC (Fase 3) não
+  aparece: decidir pelos botões reais é a própria confirmação. Toques no espelho
+  ficam bloqueados enquanto há um cartão ativo.
+- Se a leitura do `consent.exe` falhar ou os botões não forem reconhecidos, o
+  app avisa e mantém o espelho atual (toque por coordenada), sem escolher botão
+  no escuro.
+
 ## [2.4.2] - 2026-12-13
 
 ### Adicionado

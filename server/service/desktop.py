@@ -14,10 +14,14 @@ qualquer outra coisa desliga a captura e a entrada na hora.
 from __future__ import annotations
 
 import ctypes
+import hashlib
+import time
 from ctypes import wintypes
 from pathlib import Path
 
 import wininput
+
+from . import uia
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 gdi32 = ctypes.WinDLL("gdi32", use_last_error=True)
@@ -51,6 +55,13 @@ BI_RGB = 0
 
 CONSENT = "consent.exe"
 LOGONUI = "logonui.exe"
+
+# Aprovacao semantica: quanto tempo o pedido fica decidivel no app e quantas
+# tentativas (cliques em Sim/Nao) valem por prompt. O proprio UAC expira em
+# ~2 min; 60 s deixa margem para o app abrir e o usuario decidir.
+UAC_DECISION_TTL = 60.0
+UAC_DECISIONS_PER_PROMPT = 3
+UAC_DECISION_MIN_INTERVAL = 1.0
 
 
 class DesktopError(RuntimeError):
@@ -275,6 +286,10 @@ class AgentDesktop:
     def __init__(self) -> None:
         self._handle = None
         self._name = ""
+        # Aprovacao semantica: primeiro aviso de cada prompt e tentativas.
+        self._uac_seen: dict[str, float] = {}
+        self._uac_decisions: dict[str, int] = {}
+        self._uac_last_decision = 0.0
 
     # ---------------------------------------------------------- ciclo
 
@@ -407,6 +422,114 @@ class AgentDesktop:
             user32.ReleaseDC(None, tela)
 
     # ---------------------------------------------------------- entrada
+
+    # ---------------------------------------------------------- UAC semantico
+
+    def _uac_hwnd(self) -> int:
+        return int(user32.GetForegroundWindow() or 0)
+
+    def uac_info(self) -> dict[str, object]:
+        """Le o dialogo do UAC por UI Automation (programa, editor, botoes).
+
+        Devolve um dicionario pronto para o protocolo. Se a leitura falhar, o
+        app recebe `can_decide=False` e continua no espelho atual; nunca
+        inventamos um programa nem escolhemos um botao sem confirmar os dois.
+        """
+        dados = self.state()
+        if not dados.get("uac"):
+            raise DesktopError("not_uac", "o primeiro plano nao e' o UAC")
+        pid = int(dados.get("pid") or 0)
+        hwnd = self._uac_hwnd()
+        if not hwnd:
+            raise DesktopError("uac_window", "janela do UAC nao encontrada")
+        agora = time.monotonic()
+        # Limpa prompts antigos para o dicionario nao crescer sem limite.
+        for chave, visto in list(self._uac_seen.items()):
+            if agora - visto > 300.0:
+                self._uac_seen.pop(chave, None)
+                self._uac_decisions.pop(chave, None)
+        try:
+            janela = uia.read_window(hwnd)
+            resumo = uia.summarize(janela.title, janela.lines, janela.buttons)
+        except uia.UiaError as exc:
+            token = hashlib.sha256(f"{pid}|{hwnd}|fallback".encode()).hexdigest()[:16]
+            self._uac_seen.setdefault(token, agora)
+            return {
+                "token": token,
+                "pid": pid,
+                "title": "",
+                "program": "",
+                "publisher": "",
+                "path": "",
+                "texts": [],
+                "buttons": [],
+                "can_decide": False,
+                "approve": "",
+                "deny": "",
+                "expires_in": 0,
+                "reason": exc.message[:200],
+            }
+        token = uia.token_for(pid, hwnd, janela.title, resumo)
+        primeiro = self._uac_seen.setdefault(token, agora)
+        restante = max(0.0, UAC_DECISION_TTL - (agora - primeiro))
+        pode = bool(resumo["can_decide"] and restante > 0.0)
+        if not pode and resumo["can_decide"]:
+            resumo["can_decide"] = False
+        return {
+            "token": token,
+            "pid": pid,
+            "title": resumo["title"],
+            "program": resumo["program"],
+            "publisher": resumo["publisher"],
+            "path": resumo["path"],
+            "texts": resumo["texts"],
+            "buttons": resumo["buttons"],
+            "can_decide": pode,
+            "approve": resumo["approve_name"],
+            "deny": resumo["deny_name"],
+            "expires_in": int(restante),
+            "reason": "" if pode else "botoes do UAC nao reconhecidos ou pedido expirado",
+        }
+
+    def uac_decide(self, token: str, approve: bool) -> dict[str, object]:
+        """Invoca o botao Sim/Nao do prompt atual, conferindo o token."""
+        dados = self.state()
+        if not dados.get("uac"):
+            raise DesktopError("not_uac", "o UAC nao esta' em primeiro plano")
+        atual = self.uac_info()
+        if not atual.get("can_decide"):
+            raise DesktopError("uac_unavailable", str(atual.get("reason") or "UAC sem decisao"))
+        if str(atual.get("token")) != str(token):
+            raise DesktopError("uac_changed", "outro pedido de UAC esta' aberto")
+        agora = time.monotonic()
+        if agora - self._uac_last_decision < UAC_DECISION_MIN_INTERVAL:
+            raise DesktopError("rate_limited", "aguarde um instante antes de decidir de novo")
+        usados = self._uac_decisions.get(token, 0)
+        if usados >= UAC_DECISIONS_PER_PROMPT:
+            raise DesktopError("rate_limited", "limite de decisoes deste UAC atingido")
+        nome = str(atual.get("approve") if approve else atual.get("deny"))
+        ident = ""
+        for botao in atual.get("buttons") or []:
+            if isinstance(botao, dict) and botao.get("name") == nome:
+                ident = str(botao.get("id") or "")
+                break
+        hwnd = self._uac_hwnd()
+        if not hwnd:
+            raise DesktopError("uac_window", "janela do UAC nao encontrada")
+        try:
+            uia.invoke_button(hwnd, nome, ident)
+        except uia.UiaError as exc:
+            raise DesktopError("uac_invoke_failed", exc.message) from exc
+        self._uac_last_decision = agora
+        self._uac_decisions[token] = usados + 1
+        return {
+            "ok": True,
+            "approve": bool(approve),
+            "button": nome,
+            "program": atual.get("program", ""),
+            "publisher": atual.get("publisher", ""),
+            "pid": atual.get("pid", 0),
+        }
 
     def inject(self, evento: dict) -> None:
         dados = self.state()

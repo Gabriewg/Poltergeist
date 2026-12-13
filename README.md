@@ -935,12 +935,18 @@ desktop do UAC é um agente na sessão ativa. O clique no UAC fica atrás de um
 interruptor separado, desligado por padrão e só habilitável no PC — com aviso de
 que o celular passa a poder elevar programas.
 
-**Fases 2 e 3 implementadas (opt-in, desligadas por padrão):** com o modo
+**Fases 2, 3 e 4 implementadas (opt-in, desligadas por padrão):** com o modo
 privilegiado ligado, o UAC aparece no app para leitura e `cmd`/janelas elevadas
 ficam controláveis com o interruptor de janelas elevadas. O clique no UAC exige
-o interruptor `uac` ligado no PC, é confirmado a cada pedido no celular (o aviso
-vibra e mostra uma notificação de alta prioridade) e fica registrado na
-auditoria. O agente é criado sob demanda e não fica vivo sem cliente. Sem o
+o interruptor `uac` ligado no PC e é **semântico**: o agente lê o `consent.exe`
+por UI Automation (programa, editor, caminho e os botões reais) e o app mostra um
+cartão com **Negar** (um toque) e **Aprovar** (segurar 1 segundo). A decisão
+invoca o botão real do Windows, amarrada ao token do pedido que o app viu — um
+prompt novo invalida a decisão anterior. Cada pedido aceita no máximo 3 decisões,
+com 1 s de intervalo e validade de 60 s; tudo fica na auditoria. Se a leitura
+falhar ou os botões não forem reconhecidos, o app avisa e volta ao espelho atual
+(toque por coordenada), sempre com o aviso vibrando e a notificação de alta
+prioridade. O agente é criado sob demanda e não fica vivo sem cliente. Sem o
 serviço instalado, o app continua apenas avisando que a tela é protegida.
 
 **Tela de login e de bloqueio ficam de fora**, por decisão de escopo: o PC é
@@ -986,6 +992,8 @@ aviso atual e **nunca** transmite a tela de bloqueio.
 - [x] Serviço do Windows — Fase 2: UAC somente leitura e entrada em janelas
       elevadas (validado com admin no PC real)
 - [x] Serviço do Windows — Fase 3: clique no UAC opt-in e hardening
+- [x] Serviço do Windows — Fase 4: UAC semântico (leitura por UI Automation,
+      cartão com Negar/Aprovar no app e decisão pelo botão real do Windows)
 
 ### TLS, PIN e pareamento (implementado)
 

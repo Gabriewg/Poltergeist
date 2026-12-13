@@ -30,6 +30,9 @@ DESKTOP = 0x13
 DESKTOP_INFO = 0x14
 CAPS = 0x15
 INPUT_ACK = 0x16
+UAC_INFO = 0x17
+UAC_DECIDE = 0x18
+UAC_RESULT = 0x19
 PING = 0x20
 PONG = 0x21
 STOP = 0x30
@@ -46,6 +49,9 @@ KNOWN_TYPES = frozenset(
         DESKTOP_INFO,
         CAPS,
         INPUT_ACK,
+        UAC_INFO,
+        UAC_DECIDE,
+        UAC_RESULT,
         PING,
         PONG,
         STOP,

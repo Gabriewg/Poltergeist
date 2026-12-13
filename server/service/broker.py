@@ -170,9 +170,14 @@ class BrokerSession:
             # Consulta barata: nao cria agente nem abre o desktop. Serve para o
             # servidor mostrar (e atualizar) o estado dos interruptores.
             return framing.CAPS, protocol.caps(self.cfg.capabilities())
-        if mtype in (framing.CAPTURE, framing.INPUT, framing.DESKTOP):
+        if mtype in (framing.CAPTURE, framing.INPUT, framing.DESKTOP, framing.UAC_INFO,
+                     framing.UAC_DECIDE):
             if not self.cfg.enabled:
                 return framing.ERROR, protocol.error("disabled", "modo privilegiado desligado")
+            if mtype == framing.UAC_DECIDE and not self.cfg.capabilities().get("uac"):
+                return framing.ERROR, protocol.error(
+                    "denied", "aprovacao remota de UAC desligada no PC"
+                )
             if self.agent is None:
                 return framing.ERROR, protocol.error("unavailable", "agente indisponivel")
             try:

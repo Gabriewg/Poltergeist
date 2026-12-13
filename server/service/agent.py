@@ -79,6 +79,10 @@ class AgentBackend(Protocol):
 
     def inject(self, evento: dict) -> None: ...
 
+    def uac_info(self) -> dict[str, object]: ...
+
+    def uac_decide(self, token: str, approve: bool) -> dict[str, object]: ...
+
 
 class AgentSession:
     """Maquina de estados de uma conexao do broker (sem I/O)."""
@@ -104,6 +108,9 @@ class AgentSession:
         self.seq = 0
         self._uac_limiter = InputLimiter()
         self._uac_first_input = False
+        self._uac_seen_tokens: set[str] = set()
+        self._uac_decide_limiter = InputLimiter(rate=2.0, burst=2.0)
+        self._last_uac_token = ""
 
     def _current_cfg(self) -> service_config.ServiceConfig:
         if self._cfg_provider is not None:
@@ -159,6 +166,10 @@ class AgentSession:
             return self._capture(payload)
         if mtype == framing.INPUT:
             return self._input(payload)
+        if mtype == framing.UAC_INFO:
+            return self._uac_info(payload)
+        if mtype == framing.UAC_DECIDE:
+            return self._uac_decide(payload)
         return framing.ERROR, protocol.error("bad_type", "tipo nao permitido no agente")
 
     def _capture(self, payload: bytes) -> tuple[int, bytes]:
@@ -233,6 +244,104 @@ class AgentSession:
         if uac:
             self._audit_uac(evento, estado)
         return framing.INPUT_ACK, protocol.input_ack(True)
+
+    def _uac_info(self, _payload: bytes) -> tuple[int, bytes]:
+        """Le o pedido de UAC para o app mostrar programa/editor/botoes."""
+        cfg = self._current_cfg()
+        if not cfg.enabled:
+            return framing.ERROR, protocol.error("disabled", "modo privilegiado desligado")
+        try:
+            estado = self._state()
+        except protocol.ProtocolError as exc:
+            return framing.ERROR, protocol.error(exc.code, exc.message)
+        if not estado.get("uac"):
+            return framing.ERROR, protocol.error("not_uac", "nao ha UAC em primeiro plano")
+        try:
+            dados = self.backend.uac_info()
+        except desktop.DesktopError as exc:
+            return framing.ERROR, protocol.error(exc.code, exc.message)
+        token = str(dados.get("token", ""))
+        if token and bool(dados.get("can_decide")):
+            self._last_uac_token = token
+        if token and token not in self._uac_seen_tokens:
+            self._uac_seen_tokens.add(token)
+            if len(self._uac_seen_tokens) > 32:
+                self._uac_seen_tokens.clear()
+                self._uac_seen_tokens.add(token)
+            self._audit(
+                "UAC: pedido lido pid=%s programa=%r editor=%r botoes=%s decisao=%s",
+                dados.get("pid"),
+                dados.get("program"),
+                dados.get("publisher"),
+                len(dados.get("buttons") or []),
+                bool(dados.get("can_decide")),
+            )
+        return framing.UAC_INFO, protocol.uac_info(
+            token=token,
+            pid=int(dados.get("pid") or 0),
+            title=str(dados.get("title") or ""),
+            program=str(dados.get("program") or ""),
+            publisher=str(dados.get("publisher") or ""),
+            path=str(dados.get("path") or ""),
+            texts=list(dados.get("texts") or []),
+            buttons=list(dados.get("buttons") or []),
+            can_decide=bool(dados.get("can_decide")),
+            approve=str(dados.get("approve") or ""),
+            deny=str(dados.get("deny") or ""),
+            expires_in=int(dados.get("expires_in") or 0),
+            reason=str(dados.get("reason") or ""),
+        )
+
+    def _uac_decide(self, payload: bytes) -> tuple[int, bytes]:
+        """Invoca Sim/Nao no UAC depois da confirmacao no celular.
+
+        A decisao e' semantica (o botao real do Windows), nao uma coordenada:
+        um toque torto nao pode aprovar outra coisa. O token amarra a decisao
+        ao prompt que o app viu, e os tres interruptores continuam valendo.
+        """
+        try:
+            pedido = protocol.parse_uac_decide(payload)
+        except protocol.ProtocolError as exc:
+            return framing.ERROR, protocol.error(exc.code, exc.message)
+        cfg = self._current_cfg()
+        if not (cfg.enabled and cfg.elevated and cfg.uac):
+            return framing.UAC_RESULT, protocol.uac_result(
+                False, "denied", "aprovacao remota de UAC desligada no PC"
+            )
+        # Token errado e' recusado antes do limitador: uma tentativa velha nao
+        # pode gastar a cota de decisoes do pedido atual.
+        if self._last_uac_token and str(pedido["token"]) != self._last_uac_token:
+            return framing.UAC_RESULT, protocol.uac_result(
+                False, "uac_changed", "outro pedido de UAC esta' aberto"
+            )
+        if not self._uac_decide_limiter.allow():
+            self._audit("UAC: limite de decisoes atingido")
+            return framing.UAC_RESULT, protocol.uac_result(
+                False, "rate_limited", "muitas decisoes em pouco tempo"
+            )
+        try:
+            estado = self._state()
+        except protocol.ProtocolError as exc:
+            return framing.ERROR, protocol.error(exc.code, exc.message)
+        if not estado.get("uac"):
+            return framing.UAC_RESULT, protocol.uac_result(
+                False, "not_uac", "o pedido de UAC nao esta' mais aberto"
+            )
+        try:
+            resultado = self.backend.uac_decide(
+                str(pedido["token"]), bool(pedido["approve"])
+            )
+        except desktop.DesktopError as exc:
+            self._audit("UAC: decisao recusada (%s): %s", exc.code, exc.message)
+            return framing.UAC_RESULT, protocol.uac_result(False, exc.code, exc.message)
+        self._audit(
+            "UAC: %s remoto do celular (programa=%r editor=%r pid=%s)",
+            "APROVADO" if resultado.get("approve") else "NEGADO",
+            resultado.get("program"),
+            resultado.get("publisher"),
+            resultado.get("pid"),
+        )
+        return framing.UAC_RESULT, protocol.uac_result(True)
 
     def _audit(self, msg: str, *args) -> None:
         if self.log is not None:

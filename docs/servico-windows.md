@@ -428,6 +428,48 @@ Comportamento nesta fase:
   seguro derruba o caminho privilegiado na hora. Um tempo ocioso configurável
   continua como opção futura; nesta versão o controle é manual.
 
+### Fase 4 — UAC semântico (botão real, sem coordenada)
+
+Objetivo: decidir o UAC pelo **botão de verdade do Windows**, com o app sabendo
+qual programa/editor está pedindo — nunca por um toque em coordenada.
+
+**Implementação (esta mudança):**
+
+| Arquivo | Papel |
+|---|---|
+| `server/service/uia.py` | leitura do `consent.exe` por UI Automation (COM puro via `ctypes`), resumo puro, token por prompt e `invoke_button` (`InvokePattern`/`LegacyIAccessible`) |
+| `server/service/framing.py` / `protocol.py` | mensagens `0x17 UAC_INFO`, `0x18 UAC_DECIDE`, `0x19 UAC_RESULT` |
+| `server/service/desktop.py` | `uac_info()`/`uac_decide()`, TTL do pedido, 3 decisões por prompt, intervalo mínimo de 1 s |
+| `server/service/agent.py` | gate dos três interruptores, cache de token, limitador de decisões e auditoria |
+| `server/service/broker.py` | repasse de `UAC_INFO`/`UAC_DECIDE` e recusa de decisão sem `uac` |
+| `server/securelink.py` | `SecureLink.uac_info/uac_decide` com cache curto e gate do link |
+| `server/server.py` | `0x1B UAC` no protocolo externo, `uac_req` no `INFO` e `handle_uac` (`refresh`/`decide`) |
+| `android/.../RemoteClient.kt` | `TYPE_UAC`, `requestUac()` e `decideUac(approve, token)` |
+| `android/.../MainActivity.kt` | cartão com programa/editor/caminho, **Negar** (toque) e **Aprovar** (segurar 1 s), contagem regressiva e fallback |
+
+Comportamento nesta fase:
+
+- **Leitura:** com o `consent.exe` em primeiro plano, o agente prende a thread no
+  desktop seguro e lê a árvore do UI Automation: título, textos, botões e o
+  caminho do executável. O app recebe `uac_req` no `INFO` do aviso e pode pedir
+  `{"t":"refresh"}` a qualquer momento.
+- **Decisão semântica:** `{"t":"decide","approve":bool,"token":"…"}` invoca o
+  botão real (`InvokePattern`; `LegacyIAccessible` como reserva). O token é o
+  hash de `pid|hwnd|título|programa|botões`; se o prompt mudou, a decisão velha
+  é recusada com `uac_changed` em vez de clicar em outra coisa.
+- **Limites:** o pedido vale 60 s (`expires_in`); no máximo 3 decisões por
+  prompt, 1 s entre elas e um limitador de rajada no agente. Excesso volta
+  `rate_limited`.
+- **Gate:** sem `enabled + elevated + uac` no PC, o broker/agente recusam
+  `UAC_INFO` e `UAC_DECIDE` (`denied`), mesmo que o app insista.
+- **Fallback:** se a leitura falhar (janela não exposta, idioma/estrutura
+  desconhecida ou botões não reconhecidos), `can_decide=false`, o app mostra
+  “não foi possível ler este pedido” com **Atualizar** e o espelho antigo
+  continua funcionando. Nenhum botão é escolhido no escuro.
+- **Auditoria:** cada leitura nova, cada decisão (aprovado/negado, programa,
+  editor, pid) e cada recusa ficam no `service.log`; o app também registra o
+  pedido no log do servidor.
+
 ## 12. Testes
 
 **Unitários (CI, sem admin):**
