@@ -2,9 +2,14 @@
 package io.github.gabriewg.poltergeist
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
 import android.app.DownloadManager
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
@@ -15,21 +20,26 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Matrix
 import android.graphics.SurfaceTexture
+import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
+import android.view.Gravity
 import android.view.TextureView
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
 import android.view.animation.AnimationUtils
-import android.widget.Button
 import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -53,6 +63,10 @@ class MainActivity : Activity(), RemoteView.Listener {
         const val RELEASES_URL =
             "https://github.com/Gabriewg/Poltergeist/releases/latest"
         const val UPDATE_CHECK_MS = 24L * 60 * 60 * 1000
+        // Alerta de UAC: canal proprio e id fixo para poder cancelar quando o
+        // pedido termina.
+        const val UAC_CHANNEL = "uac"
+        const val UAC_NOTIFICATION_ID = 7
     }
 
     private data class Preset(
@@ -114,6 +128,12 @@ class MainActivity : Activity(), RemoteView.Listener {
     private lateinit var kbInput: EditText
     private lateinit var filesBtn: TextView
     private lateinit var pastaBtn: TextView
+    private lateinit var filesPickBtn: TextView
+    private lateinit var moreBtn: TextView
+    private lateinit var filesMenu: View
+    private lateinit var moreMenu: View
+    private lateinit var menuScrim: View
+    private var menuOpen: View? = null
     private lateinit var filesPanel: View
     private lateinit var filesTitle: TextView
     private lateinit var filesInfo: TextView
@@ -142,6 +162,7 @@ class MainActivity : Activity(), RemoteView.Listener {
     private var uacGranted = false
     private var uacAsked = false
     private var uacDialog: AlertDialog? = null
+    private var resumed = false
 
     // canal de arquivos (segunda conexao TLS, mesma porta)
     private var fileClient: FileClient? = null
@@ -275,7 +296,7 @@ class MainActivity : Activity(), RemoteView.Listener {
         pinInput.setText(prefs.getString("pin", ""))
         updateProfileButtons()
         presetIndex = prefs.getInt("preset", 1).coerceIn(0, presets.size - 1)
-        qualityBtn.text = "Q: ${presets[presetIndex].label}"
+        qualityBtn.text = "Qualidade: ${presets[presetIndex].label}"
 
         remoteView.listener = this
         remoteView.mode = prefs.getInt("mode", RemoteView.MODE_ABS)
@@ -319,14 +340,29 @@ class MainActivity : Activity(), RemoteView.Listener {
         closeBtn.setOnClickListener { disconnect() }
         modeBtn.setOnClickListener { toggleMode() }
         kbBtn.setOnClickListener { toggleKeyboard() }
-        keysBtn.setOnClickListener { toggleKeysPanel() }
+        keysBtn.setOnClickListener {
+            closeMenus()
+            toggleKeysPanel()
+        }
         qualityBtn.setOnClickListener { cycleQuality() }
         hideBtn.setOnClickListener { setBarsVisible(false) }
         showBtn.setOnClickListener { setBarsVisible(true) }
         monitorBtn.setOnClickListener { cycleMonitor() }
-        filesBtn.setOnClickListener { pickFiles() }
-        pastaBtn.setOnClickListener { pickFolder() }
-        clipBtn.setOnClickListener { showClipboardDialog() }
+        filesBtn.setOnClickListener { toggleMenu(filesMenu) }
+        moreBtn.setOnClickListener { toggleMenu(moreMenu) }
+        filesPickBtn.setOnClickListener {
+            closeMenus()
+            pickFiles()
+        }
+        pastaBtn.setOnClickListener {
+            closeMenus()
+            pickFolder()
+        }
+        clipBtn.setOnClickListener {
+            closeMenus()
+            showClipboardDialog()
+        }
+        menuScrim.setOnClickListener { closeMenus() }
         filesOpenBtn.setOnClickListener { openDownloads() }
         filesCloseBtn.setOnClickListener { hideFilesPanel() }
 
@@ -382,6 +418,11 @@ class MainActivity : Activity(), RemoteView.Listener {
         kbInput = findViewById(R.id.kbInput)
         filesBtn = findViewById(R.id.filesBtn)
         pastaBtn = findViewById(R.id.pastaBtn)
+        filesPickBtn = findViewById(R.id.filesPickBtn)
+        moreBtn = findViewById(R.id.moreBtn)
+        filesMenu = findViewById(R.id.filesMenu)
+        moreMenu = findViewById(R.id.moreMenu)
+        menuScrim = findViewById(R.id.menuScrim)
         filesPanel = findViewById(R.id.filesPanel)
         filesTitle = findViewById(R.id.filesTitle)
         filesInfo = findViewById(R.id.filesInfo)
@@ -487,7 +528,23 @@ class MainActivity : Activity(), RemoteView.Listener {
 
     override fun onPause() {
         saveProfile()
+        resumed = false
+        // Fora da tela, o pedido de UAC tambem vira notificacao: ele expira
+        // sozinho em cerca de dois minutos.
+        if (uacPromptActive) notifyUac(uacControl)
         super.onPause()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        resumed = true
+        // De volta ao app: a confirmacao e o banner ja' mostram o pedido.
+        cancelUacNotification()
+        // Veio pela notificacao (ou voltou com o pedido aberto e ainda sem
+        // decisao): abre a confirmacao de uma vez.
+        if (uacPromptActive && !uacAsked && uacControl == "input") {
+            askUacPermission()
+        }
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -670,12 +727,19 @@ class MainActivity : Activity(), RemoteView.Listener {
                 "2. Aponte a câmera do celular para o QR e abra o link.\n\n" +
                 "Se a câmera não abrir, cole o link abaixo:"
             textSize = 14f
+            setTextColor(getColor(R.color.muted))
+            setPadding(0, 0, 0, dp(10))
         }
         val campo = EditText(this).apply {
             hint = "poltergeist://…"
             setText(prefill.orEmpty())
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
             maxLines = 3
+            background = getDrawable(R.drawable.bg_input)
+            setTextColor(getColor(R.color.text))
+            setHintTextColor(getColor(R.color.dim))
+            textSize = 14f
+            setPadding(dp(14), dp(10), dp(14), dp(10))
         }
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -918,6 +982,9 @@ class MainActivity : Activity(), RemoteView.Listener {
                 connectStatus.text = ""
                 showRemote()
                 resetClipBaseline()
+                // O alerta de UAC usa notificacao; pede a permissao ja' na
+                // primeira conexao (Android 13+).
+                maybeRequestNotifications()
             }
 
             override fun onPaired(id: String, key: String, name: String) {
@@ -946,7 +1013,7 @@ class MainActivity : Activity(), RemoteView.Listener {
                 monitorCount = info.optInt("monitors", 1)
                 monitorIndex = info.optInt("monitor", 1)
                 monitorBtn.visibility = if (monitorCount > 1) View.VISIBLE else View.GONE
-                monitorBtn.text = "MON $monitorIndex"
+                monitorBtn.text = "Monitor $monitorIndex"
                 requestedFps = info.optInt("fps", 0)
 
                 filesSupported = info.optBoolean("files_ok", false)
@@ -1020,6 +1087,7 @@ class MainActivity : Activity(), RemoteView.Listener {
                             // UAC, o consentimento anterior nao vale.
                             uacGranted = false
                             uacAsked = false
+                            alertUacPrompt(control)
                         }
                         if (control != "input") {
                             // Somente leitura: se voltar a liberar, pergunta de novo.
@@ -1206,6 +1274,7 @@ class MainActivity : Activity(), RemoteView.Listener {
     /** Fecha teclado virtual e painel de teclas para a proxima sessao comecar limpa. */
     private fun resetTransientUi() {
         closeKeyboard()
+        closeMenus()
         keysPanel.visibility = View.GONE
         keysBtn.setBackgroundResource(R.drawable.bg_btn)
         warningBanner.visibility = View.GONE
@@ -1421,6 +1490,7 @@ class MainActivity : Activity(), RemoteView.Listener {
         uacControl = ""
         uacDialog?.dismiss()
         uacDialog = null
+        cancelUacNotification()
         updateUacModeBanner()
     }
 
@@ -1436,6 +1506,82 @@ class MainActivity : Activity(), RemoteView.Listener {
     /** Sem confirmacao (ou em somente-leitura), nada de toque/tecla vai ao UAC. */
     private fun uacInputBlocked(): Boolean =
         uacPromptActive && (!uacGranted || uacControl != "input")
+
+    // ------------------------------------------------------ alerta de UAC
+    //
+    // O UAC se fecha sozinho em ~2 min. So' o banner nao basta: vibra para
+    // chamar atencao e, com o app fora da tela, deixa uma notificacao.
+
+    private fun alertUacPrompt(control: String) {
+        vibrateUac()
+        if (!resumed) notifyUac(control)
+    }
+
+    private fun vibrateUac() {
+        // Nao Perturbe "silencio total" e' um pedido explicito do usuario: nada
+        // de vibracao. Fora disso, vibra mesmo com o toque em silencio (o
+        // pedido de UAC expira em ~2 min; perder o aviso e' pior).
+        val nm = getSystemService(NotificationManager::class.java)
+        if (nm.currentInterruptionFilter == NotificationManager.INTERRUPTION_FILTER_NONE) return
+        val vibrador = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            getSystemService(VibratorManager::class.java).defaultVibrator
+        } else {
+            @Suppress("DEPRECATION")
+            getSystemService(Vibrator::class.java)
+        }
+        if (!vibrador.hasVibrator()) return
+        // Dois pulsos curtos: distinto de uma notificacao comum.
+        vibrador.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 220, 120, 220), -1))
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun notifyUac(control: String) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        val nm = getSystemService(NotificationManager::class.java)
+        if (nm.getNotificationChannel(UAC_CHANNEL) == null) {
+            nm.createNotificationChannel(
+                NotificationChannel(
+                    UAC_CHANNEL,
+                    "Pedidos de administrador (UAC)",
+                    NotificationManager.IMPORTANCE_HIGH
+                ).apply {
+                    description = "Pedido de administrador aberto no PC"
+                    enableVibration(false)
+                }
+            )
+        }
+        val texto = if (control == "input")
+            "Abra o Poltergeist e confirme para responder. O pedido expira em cerca de 2 minutos."
+        else
+            "Somente visualização neste PC. Ligue a aprovação remota para responder."
+        val abrir = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val notificacao = Notification.Builder(this, UAC_CHANNEL)
+            .setSmallIcon(R.drawable.ic_stat_uac)
+            .setContentTitle("Pedido de administrador no PC")
+            .setContentText(texto)
+            .setStyle(Notification.BigTextStyle().bigText(texto))
+            .setCategory(Notification.CATEGORY_ALARM)
+            .setAutoCancel(true)
+            .setOnlyAlertOnce(true)
+            .setContentIntent(abrir)
+            .build()
+        nm.notify(UAC_NOTIFICATION_ID, notificacao)
+    }
+
+    private fun cancelUacNotification() {
+        getSystemService(NotificationManager::class.java).cancel(UAC_NOTIFICATION_ID)
+    }
 
     // ------------------------------------------------------------ arquivos
 
@@ -2013,7 +2159,32 @@ class MainActivity : Activity(), RemoteView.Listener {
 
     // ------------------------------------------------------------ barra de acoes
 
+    /** Abre um dos menus que sobem da barra (Arquivos ou Mais). */
+    private fun toggleMenu(menu: View) {
+        if (menuOpen === menu) {
+            closeMenus()
+            return
+        }
+        // Teclas e menus ocupam o mesmo espaco acima da barra.
+        keysPanel.visibility = View.GONE
+        keysBtn.setBackgroundResource(R.drawable.bg_btn)
+        filesMenu.visibility = View.GONE
+        moreMenu.visibility = View.GONE
+        menu.visibility = View.VISIBLE
+        menuScrim.visibility = View.VISIBLE
+        menuOpen = menu
+    }
+
+    private fun closeMenus() {
+        if (menuOpen == null && menuScrim.visibility != View.VISIBLE) return
+        menuOpen = null
+        filesMenu.visibility = View.GONE
+        moreMenu.visibility = View.GONE
+        menuScrim.visibility = View.GONE
+    }
+
     private fun setBarsVisible(visible: Boolean) {
+        closeMenus()
         bottomBar.visibility = if (visible) View.VISIBLE else View.GONE
         showBtn.visibility = if (visible) View.GONE else View.VISIBLE
         if (!visible) keysPanel.visibility = View.GONE
@@ -2053,7 +2224,7 @@ class MainActivity : Activity(), RemoteView.Listener {
     private fun cycleQuality() {
         presetIndex = (presetIndex + 1) % presets.size
         val preset = presets[presetIndex]
-        qualityBtn.text = "Q: ${preset.label}"
+        qualityBtn.text = "Qualidade: ${preset.label}"
         prefs.edit().putInt("preset", presetIndex).apply()
         requestedFps = preset.fps
         updateStatus()
@@ -2067,7 +2238,7 @@ class MainActivity : Activity(), RemoteView.Listener {
         if (monitorCount <= 1) return
         monitorIndex = if (monitorIndex >= monitorCount) 1 else monitorIndex + 1
         client?.selectMonitor(monitorIndex)
-        monitorBtn.text = "MON $monitorIndex"
+        monitorBtn.text = "Monitor $monitorIndex"
     }
 
     // ------------------------------------------------------------ teclado
@@ -2342,16 +2513,10 @@ class MainActivity : Activity(), RemoteView.Listener {
         box.addView(toggle)
         box.addView(status)
         box.addView(
-            Button(this).apply {
-                text = "Enviar texto do celular"
-                setOnClickListener { sendClipboardFromPhone(true) }
-            }
+            dialogAction("Enviar texto do celular") { sendClipboardFromPhone(true) }
         )
         box.addView(
-            Button(this).apply {
-                text = "Pegar texto do PC"
-                setOnClickListener { client?.pullClipboard() }
-            }
+            dialogAction("Pegar texto do PC") { client?.pullClipboard() }
         )
         clipDialog = AlertDialog.Builder(this)
             .setTitle("Área de transferência")
@@ -2365,6 +2530,25 @@ class MainActivity : Activity(), RemoteView.Listener {
     }
 
     // ------------------------------------------------------------ util
+
+    /** Botao largo dos dialogos no visual do app (sem o cinza padrao). */
+    private fun dialogAction(label: String, onClick: () -> Unit): TextView {
+        val row = TextView(this).apply {
+            text = label
+            textSize = 14f
+            gravity = Gravity.CENTER
+            setTextColor(getColor(R.color.text))
+            setTypeface(typeface, Typeface.BOLD)
+            background = getDrawable(R.drawable.bg_btn)
+            isClickable = true
+            isFocusable = true
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(46)
+            ).apply { topMargin = dp(8) }
+            setOnClickListener { onClick() }
+        }
+        return row
+    }
 
     private var lastToast: Toast? = null
 
