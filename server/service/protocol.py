@@ -357,5 +357,133 @@ def parse_input_ack(payload: bytes) -> dict[str, Any]:
     return {"ok": _bool(obj, "ok"), "code": _text(obj, "code", minimum=0, maximum=64)}
 
 
+UAC_TOKEN_MIN = 8
+UAC_TOKEN_MAX = 64
+UAC_TEXT_MAX = 300
+UAC_MAX_TEXTS = 20
+UAC_MAX_BUTTONS = 8
+
+
+def _uac_text(obj: dict[str, Any], key: str, *, maximum: int = UAC_TEXT_MAX) -> str:
+    value = obj.get(key, "")
+    if not isinstance(value, str):
+        raise ProtocolError("bad_field", f"{key} precisa ser texto")
+    return value[:maximum]
+
+
+def uac_info(
+    *,
+    token: str,
+    pid: int = 0,
+    title: str = "",
+    program: str = "",
+    publisher: str = "",
+    path: str = "",
+    texts: list[str] | None = None,
+    buttons: list[dict[str, Any]] | None = None,
+    can_decide: bool = False,
+    approve: str = "",
+    deny: str = "",
+    expires_in: int = 0,
+    reason: str = "",
+) -> bytes:
+    """Detalhes do `consent.exe` lidos por UI Automation (agente -> servidor)."""
+    linhas = []
+    for item in (texts or [])[:UAC_MAX_TEXTS]:
+        if isinstance(item, str):
+            linhas.append(item[:UAC_TEXT_MAX])
+    botoes = []
+    for item in (buttons or [])[:UAC_MAX_BUTTONS]:
+        if not isinstance(item, dict):
+            continue
+        nome = item.get("name", "")
+        ident = item.get("id", "")
+        if not isinstance(nome, str) or not isinstance(ident, str):
+            continue
+        botoes.append({"name": nome[:120], "id": ident[:120]})
+    return _encode(
+        {
+            "token": str(token)[:UAC_TOKEN_MAX],
+            "pid": max(0, int(pid)),
+            "title": str(title)[:200],
+            "program": str(program)[:200],
+            "publisher": str(publisher)[:200],
+            "path": str(path)[:400],
+            "texts": linhas,
+            "buttons": botoes,
+            "can_decide": bool(can_decide),
+            "approve": str(approve)[:120],
+            "deny": str(deny)[:120],
+            "expires_in": max(0, min(600, int(expires_in))),
+            "reason": str(reason)[:200],
+        }
+    )
+
+
+def parse_uac_info(payload: bytes) -> dict[str, Any]:
+    obj = _decode(payload)
+    token = _text(obj, "token", minimum=UAC_TOKEN_MIN, maximum=UAC_TOKEN_MAX)
+    textos = obj.get("texts", [])
+    if not isinstance(textos, list) or len(textos) > UAC_MAX_TEXTS:
+        raise ProtocolError("bad_field", "texts invalido")
+    linhas: list[str] = []
+    for item in textos:
+        if not isinstance(item, str) or len(item) > UAC_TEXT_MAX:
+            raise ProtocolError("bad_field", "texts invalido")
+        linhas.append(item)
+    botoes = obj.get("buttons", [])
+    if not isinstance(botoes, list) or len(botoes) > UAC_MAX_BUTTONS:
+        raise ProtocolError("bad_field", "buttons invalido")
+    lista: list[dict[str, str]] = []
+    for item in botoes:
+        if not isinstance(item, dict):
+            raise ProtocolError("bad_field", "buttons invalido")
+        nome = item.get("name", "")
+        ident = item.get("id", "")
+        if not isinstance(nome, str) or not isinstance(ident, str):
+            raise ProtocolError("bad_field", "buttons invalido")
+        lista.append({"name": nome[:120], "id": ident[:120]})
+    return {
+        "token": token,
+        "pid": _int(obj, "pid", 0, 1_000_000),
+        "title": _uac_text(obj, "title", maximum=200),
+        "program": _uac_text(obj, "program", maximum=200),
+        "publisher": _uac_text(obj, "publisher", maximum=200),
+        "path": _uac_text(obj, "path", maximum=400),
+        "texts": linhas,
+        "buttons": lista,
+        "can_decide": _bool(obj, "can_decide"),
+        "approve": _uac_text(obj, "approve", maximum=120),
+        "deny": _uac_text(obj, "deny", maximum=120),
+        "expires_in": _int(obj, "expires_in", 0, 600),
+        "reason": _uac_text(obj, "reason", maximum=200),
+    }
+
+
+def uac_decide(approve: bool, token: str) -> bytes:
+    return _encode({"approve": bool(approve), "token": str(token)[:UAC_TOKEN_MAX]})
+
+
+def parse_uac_decide(payload: bytes) -> dict[str, Any]:
+    obj = _decode(payload)
+    return {
+        "approve": _bool(obj, "approve"),
+        "token": _text(obj, "token", minimum=UAC_TOKEN_MIN, maximum=UAC_TOKEN_MAX),
+    }
+
+
+def uac_result(ok: bool, code: str = "", message: str = "") -> bytes:
+    return _encode({"ok": bool(ok), "code": str(code)[:64], "msg": str(message)[:MAX_TEXT]})
+
+
+def parse_uac_result(payload: bytes) -> dict[str, Any]:
+    obj = _decode(payload)
+    return {
+        "ok": _bool(obj, "ok"),
+        "code": _text(obj, "code", minimum=0, maximum=64),
+        "msg": _text(obj, "msg", minimum=0, maximum=MAX_TEXT),
+    }
+
+
 def encode(mtype: int, payload: bytes = b"") -> bytes:
     return framing.pack(mtype, payload)

@@ -104,6 +104,17 @@ class RemoteClient(
 
         /** Erro/aviso do canal de area de transferencia. */
         fun onClipboardStatus(message: String) {}
+
+        /**
+         * Detalhes do `consent.exe` lidos pelo PC (UI Automation): programa,
+         * editor, caminho e botoes reais. `can_decide=false` quer dizer que o
+         * PC nao conseguiu reconhecer o pedido e o app deve continuar no
+         * espelho (toque por coordenada), sem botoes de decisao.
+         */
+        fun onUacInfo(info: JSONObject) {}
+
+        /** Resposta do PC a uma decisao de UAC enviada pelo app. */
+        fun onUacResult(ok: Boolean, code: String, message: String) {}
     }
 
     var listener: Listener? = null
@@ -299,7 +310,16 @@ class RemoteClient(
                             val on = info.optBoolean("on", false)
                             val control = info.optString("control", "")
                             val uac = info.optBoolean("uac", false)
-                            post { listener?.onWarning(warn, on, control, uac) }
+                            val detalhe = info.optJSONObject("uac_req")
+                            post {
+                                listener?.onWarning(warn, on, control, uac)
+                                // O aviso vem antes do detalhe: o app prepara o
+                                // banner e so' depois mostra o cartao com os
+                                // botoes.
+                                if (on && uac && detalhe != null) {
+                                    listener?.onUacInfo(detalhe)
+                                }
+                            }
                         }
                         val err = info.optString("error", "")
                         if (err.isNotEmpty()) {
@@ -309,6 +329,27 @@ class RemoteClient(
                     }
 
                     TYPE_VIDEO -> handleVideo(payload)
+
+                    TYPE_UAC -> {
+                        val msg = try {
+                            JSONObject(String(payload, Charsets.UTF_8))
+                        } catch (_: Exception) {
+                            JSONObject()
+                        }
+                        when (msg.optString("t", "")) {
+                            "info" -> {
+                                val detalhe = msg.optJSONObject("info") ?: JSONObject()
+                                post { listener?.onUacInfo(detalhe) }
+                            }
+
+                            "result" -> {
+                                val ok = msg.optBoolean("ok", false)
+                                val code = msg.optString("code", "")
+                                val texto = msg.optString("msg", "")
+                                post { listener?.onUacResult(ok, code, texto) }
+                            }
+                        }
+                    }
 
                     TYPE_VIDEO_CONFIG -> handleVideoConfig(payload)
 
@@ -559,6 +600,32 @@ class RemoteClient(
         sendInput("{\"t\":\"r\",\"video\":\"jpeg\"}")
     }
 
+    /**
+     * Pede ao PC uma nova leitura do UAC (programa/editor/botoes reais).
+     * O PC responde com `onUacInfo`; servidores antigos ignoram o pedido.
+     */
+    fun requestUac() {
+        sendJson(TYPE_UAC, JSONObject().put("t", "refresh"))
+    }
+
+    /**
+     * Envia a decisao do usuario para o UAC atual.
+     *
+     * `token` e' o identificador do pedido que o app mostrou: se o PC ja'
+     * estiver com outro prompt aberto, a decisao e' recusada. A acao no PC e'
+     * o botao real do Windows (InvokePattern), nunca um toque por coordenada.
+     */
+    fun decideUac(approve: Boolean, token: String) {
+        if (token.isEmpty()) return
+        sendJson(
+            TYPE_UAC,
+            JSONObject()
+                .put("t", "decide")
+                .put("approve", approve)
+                .put("token", token)
+        )
+    }
+
     private fun decode(data: ByteArray, offset: Int, length: Int): Bitmap? {
         val reuse = if (useA) bufA else bufB
         val opts = BitmapFactory.Options().apply {
@@ -696,6 +763,7 @@ class RemoteClient(
         const val TYPE_VIDEO_H264 = 0x17
         const val TYPE_VIDEO_CONFIG = 0x18
         const val TYPE_CLIP = 0x1A
+        const val TYPE_UAC = 0x1B
         const val TYPE_FILES_AVAILABLE = 0x28
 
         private const val MAX_INCOMING = 16 * 1024 * 1024

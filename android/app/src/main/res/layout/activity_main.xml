@@ -394,6 +394,132 @@
             android:textSize="12sp"
             android:visibility="gone" />
 
+        <!-- UAC semantico: o PC le o consent.exe por UI Automation e o app
+             decide pelo botao real do Windows. Fica acima da barra inferior. -->
+        <LinearLayout
+            android:id="@+id/uacPanel"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_gravity="bottom"
+            android:layout_marginStart="12dp"
+            android:layout_marginEnd="12dp"
+            android:layout_marginBottom="88dp"
+            android:background="@drawable/bg_dialog"
+            android:elevation="8dp"
+            android:orientation="vertical"
+            android:padding="14dp"
+            android:visibility="gone">
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="PEDIDO DE ADMINISTRADOR"
+                android:textColor="@color/warn"
+                android:textSize="11sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/uacProgram"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:ellipsize="end"
+                android:maxLines="2"
+                android:text="Programa"
+                android:textColor="@color/text"
+                android:textSize="16sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/uacPublisher"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:ellipsize="end"
+                android:maxLines="2"
+                android:textColor="@color/muted"
+                android:textSize="12sp"
+                android:visibility="gone" />
+
+            <TextView
+                android:id="@+id/uacPath"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:ellipsize="middle"
+                android:maxLines="2"
+                android:textColor="@color/dim"
+                android:textSize="11sp"
+                android:visibility="gone" />
+
+            <TextView
+                android:id="@+id/uacQuestion"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:lineSpacingExtra="2dp"
+                android:text="Permitir que este programa faça alterações no PC?"
+                android:textColor="@color/fantasma"
+                android:textSize="12sp" />
+
+            <TextView
+                android:id="@+id/uacStatus"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:textColor="@color/muted"
+                android:textSize="11sp" />
+
+            <ProgressBar
+                android:id="@+id/uacHold"
+                style="?android:attr/progressBarStyleHorizontal"
+                android:layout_width="match_parent"
+                android:layout_height="4dp"
+                android:layout_marginTop="8dp"
+                android:max="100"
+                android:progress="0"
+                android:progressBackgroundTint="@color/panel_border"
+                android:progressTint="@color/accent"
+                android:visibility="gone" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:id="@+id/uacRefreshBtn"
+                    style="@style/RemoteButton"
+                    android:layout_width="match_parent"
+                    android:layout_height="42dp"
+                    android:background="@drawable/bg_btn"
+                    android:text="Atualizar pedido"
+                    android:textColor="@color/accent"
+                    android:visibility="gone" />
+
+                <TextView
+                    android:id="@+id/uacDenyBtn"
+                    style="@style/RemoteButton"
+                    android:layout_width="0dp"
+                    android:layout_height="46dp"
+                    android:layout_marginEnd="8dp"
+                    android:layout_weight="1"
+                    android:text="Negar"
+                    android:textColor="@color/danger" />
+
+                <TextView
+                    android:id="@+id/uacApproveBtn"
+                    style="@style/RemoteButton"
+                    android:layout_width="0dp"
+                    android:layout_height="46dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_btn_primary"
+                    android:text="Segure p/ aprovar"
+                    android:textColor="@color/accent_text" />
+            </LinearLayout>
+        </LinearLayout>
+
         <LinearLayout
             android:id="@+id/bottomBar"
             android:layout_width="match_parent"

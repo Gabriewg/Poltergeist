@@ -149,6 +149,30 @@ class SecureLink:
         if not protocol.parse_input_ack(payload)["ok"]:
             raise SecureError("entrada recusada pelo agente")
 
+    def uac_info(self) -> dict[str, Any]:
+        """Le programa/editor/botoes do `consent.exe` pelo agente."""
+        with self._lock:
+            self.conn.conn.send_message(framing.UAC_INFO, b"{}")
+            mtype, payload = self.conn.conn.recv_message(timeout_ms=8000)
+        if mtype == framing.ERROR:
+            raise SecureError(protocol.parse_error(payload)["msg"])
+        if mtype != framing.UAC_INFO:
+            raise SecureError(f"resposta inesperada do UAC_INFO: {mtype:#x}")
+        return protocol.parse_uac_info(payload)
+
+    def uac_decide(self, token: str, approve: bool) -> dict[str, Any]:
+        """Pede ao agente para invocar Sim/Nao no prompt atual."""
+        with self._lock:
+            self.conn.conn.send_message(
+                framing.UAC_DECIDE, protocol.uac_decide(approve, token)
+            )
+            mtype, payload = self.conn.conn.recv_message(timeout_ms=8000)
+        if mtype == framing.ERROR:
+            raise SecureError(protocol.parse_error(payload)["msg"])
+        if mtype != framing.UAC_RESULT:
+            raise SecureError(f"resposta inesperada do UAC_DECIDE: {mtype:#x}")
+        return protocol.parse_uac_result(payload)
+
     def close(self) -> None:
         try:
             with self._lock:
@@ -183,6 +207,11 @@ class SecureManager:
         self._caps_live: dict[str, Any] = {}
         self._caps_at = 0.0
         self._caps_ttl = 10.0
+        # Detalhes do UAC (UI Automation): cache curto para o aviso INFO e os
+        # pedidos de atualizacao do app nao lerem a arvore a cada quadro.
+        self._uac: dict[str, Any] = {}
+        self._uac_at = 0.0
+        self._uac_ttl = 0.75
 
     # ---------------------------------------------------------- estado
 
@@ -265,6 +294,8 @@ class SecureManager:
         link, self._link = self._link, None
         self._info = None
         self._caps = {}
+        self._uac = {}
+        self._uac_at = 0.0
         return link
 
     def _drop_link(self, link: SecureLink | None) -> None:
@@ -364,6 +395,51 @@ class SecureManager:
             if self._info.get("elevated"):
                 return bool(self._caps.get("elevated"))
             return False
+
+    def uac_info(self, *, force: bool = False) -> dict[str, Any]:
+        """Detalhes do UAC (programa/editor/botoes) ou `{}` fora do UAC.
+
+        Chamado pela thread do video/aviso; usa o mesmo lock de I/O do link para
+        nao intercalar com um CAPTURE em voo. O cache curto evita reler a arvore
+        do Windows quando o app pede atualizacao logo depois do aviso.
+        """
+        with self._lock:
+            link = self._link
+            info = self._info
+            if link is None or not info or not info.get("uac"):
+                return {}
+            agora = time.monotonic()
+            if not force and self._uac and agora - self._uac_at < self._uac_ttl:
+                return dict(self._uac)
+        with self._io:
+            dados = link.uac_info()
+        with self._lock:
+            self._uac = dict(dados)
+            self._uac_at = time.monotonic()
+        return dados
+
+    def uac_decide(self, token: str, approve: bool) -> dict[str, Any]:
+        """Envia a decisao do app ao agente; devolve o resultado para o app."""
+        with self._lock:
+            link = self._link
+            permitido = self.input_allowed()
+            info = dict(self._info or {})
+        if link is None or not permitido or not info.get("uac"):
+            return {
+                "ok": False,
+                "code": "denied",
+                "msg": "aprovacao remota indisponivel neste UAC",
+            }
+        try:
+            with self._io:
+                resultado = link.uac_decide(token, bool(approve))
+        except Exception as exc:  # noqa: BLE001 - erro do link vira resposta
+            self.invalidate()
+            return {"ok": False, "code": "link", "msg": str(exc)[:200]}
+        with self._lock:
+            self._uac = {}
+            self._uac_at = 0.0
+        return dict(resultado)
 
     def capture(self, max_w: int, quality: int, fps: int = 8) -> bytes | None:
         with self._lock:

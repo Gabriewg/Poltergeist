@@ -2,6 +2,9 @@
 package io.github.gabriewg.poltergeist
 
 import android.Manifest
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
@@ -34,6 +37,7 @@ import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.TextureView
 import android.view.View
 import android.view.ViewGroup
@@ -67,6 +71,10 @@ class MainActivity : Activity(), RemoteView.Listener {
         // pedido termina.
         const val UAC_CHANNEL = "uac"
         const val UAC_NOTIFICATION_ID = 7
+        // Aprovar exige segurar o dedo: um toque acidental nunca eleva o PC.
+        const val UAC_HOLD_MS = 1000L
+        // Se o PC nao responder em 9 s, o cartao volta a aceitar decisao.
+        const val UAC_RESULT_TIMEOUT_MS = 9000L
     }
 
     private data class Preset(
@@ -149,6 +157,18 @@ class MainActivity : Activity(), RemoteView.Listener {
     private lateinit var filesCloseBtn: TextView
     private lateinit var clipBtn: TextView
 
+    // UAC semantico: programa/editor/botoes reais lidos no PC.
+    private lateinit var uacPanel: View
+    private lateinit var uacProgram: TextView
+    private lateinit var uacPublisher: TextView
+    private lateinit var uacPath: TextView
+    private lateinit var uacQuestion: TextView
+    private lateinit var uacStatus: TextView
+    private lateinit var uacHold: ProgressBar
+    private lateinit var uacDenyBtn: TextView
+    private lateinit var uacApproveBtn: TextView
+    private lateinit var uacRefreshBtn: TextView
+
     private var client: RemoteClient? = null
     private var presetIndex = 1
     private var connected = false
@@ -169,6 +189,23 @@ class MainActivity : Activity(), RemoteView.Listener {
     private var uacGranted = false
     private var uacAsked = false
     private var uacDialog: AlertDialog? = null
+    // UAC semantico (Fase 4): o cartao substitui a pergunta generica e manda
+    // uma decisao explicita pelo botao real do Windows.
+    private var uacSemantic = false
+    private var uacToken = ""
+    private var uacExpiresAt = 0L
+    private var uacBusy = false
+    private var uacHoldAnim: ValueAnimator? = null
+    private val uacHandler = Handler(Looper.getMainLooper())
+    private val uacTick = Runnable { updateUacCountdown() }
+    private val uacWatchdog = Runnable {
+        if (!uacBusy) return@Runnable
+        uacBusy = false
+        uacDenyBtn.isEnabled = true
+        uacApproveBtn.isEnabled = true
+        uacApproveBtn.text = "Segure p/ aprovar"
+        uacStatus.text = "O PC não respondeu. Tente de novo."
+    }
     private var resumed = false
 
     // canal de arquivos (segunda conexao TLS, mesma porta)
@@ -449,6 +486,18 @@ class MainActivity : Activity(), RemoteView.Listener {
         filesOpenBtn = findViewById(R.id.filesOpenBtn)
         filesCloseBtn = findViewById(R.id.filesCloseBtn)
         clipBtn = findViewById(R.id.clipBtn)
+
+        uacPanel = findViewById(R.id.uacPanel)
+        uacProgram = findViewById(R.id.uacProgram)
+        uacPublisher = findViewById(R.id.uacPublisher)
+        uacPath = findViewById(R.id.uacPath)
+        uacQuestion = findViewById(R.id.uacQuestion)
+        uacStatus = findViewById(R.id.uacStatus)
+        uacHold = findViewById(R.id.uacHold)
+        uacDenyBtn = findViewById(R.id.uacDenyBtn)
+        uacApproveBtn = findViewById(R.id.uacApproveBtn)
+        uacRefreshBtn = findViewById(R.id.uacRefreshBtn)
+        setupUacPanel()
     }
 
     // ---------------------------------------------------------- atualizacao
@@ -1233,6 +1282,9 @@ class MainActivity : Activity(), RemoteView.Listener {
                             // UAC, o consentimento anterior nao vale.
                             uacGranted = false
                             uacAsked = false
+                            // O cartao semantico, se vier, substitui a pergunta
+                            // generica; por isso a pergunta e' adiada um tico.
+                            hideUacPanel()
                             alertUacPrompt(control)
                         }
                         if (control != "input") {
@@ -1246,7 +1298,7 @@ class MainActivity : Activity(), RemoteView.Listener {
                         } else if (!uacGranted && !uacAsked) {
                             // Pode chegar depois do aviso (CAPS/link demora um
                             // pouco): pede a confirmacao assim que liberar.
-                            askUacPermission()
+                            askUacPermissionSoon()
                         }
                     } else {
                         // Bloqueio/login ou agente indisponivel: somente leitura.
@@ -1256,10 +1308,43 @@ class MainActivity : Activity(), RemoteView.Listener {
                         uacControl = ""
                         uacDialog?.dismiss()
                         uacDialog = null
+                        hideUacPanel()
                     }
                 }
                 showWarning(kind, on, control, uac)
                 updateUacModeBanner()
+            }
+
+            override fun onUacInfo(info: JSONObject) {
+                if (client !== c) return
+                applyUacInfo(info)
+            }
+
+            override fun onUacResult(ok: Boolean, code: String, message: String) {
+                if (client !== c) return
+                uacHandler.removeCallbacks(uacWatchdog)
+                uacBusy = false
+                if (ok) {
+                    // O prompt do Windows deve fechar; o proximo aviso confirma.
+                    toast("Pedido respondido no PC")
+                    hideUacPanel()
+                    return
+                }
+                uacDenyBtn.isEnabled = true
+                uacApproveBtn.isEnabled = true
+                uacApproveBtn.text = "Segure p/ aprovar"
+                when (code) {
+                    "rate_limited" ->
+                        uacStatus.text = "Aguarde um instante antes de decidir de novo."
+                    "uac_changed" -> {
+                        uacStatus.text = "O pedido mudou no PC. Atualizando…"
+                        client?.requestUac()
+                    }
+                    "not_uac", "uac_unavailable" -> hideUacPanel()
+                    "denied" ->
+                        uacStatus.text = "Aprovação remota desligada no PC."
+                    else -> uacStatus.text = message.ifBlank { "O PC recusou a decisão." }
+                }
             }
 
             override fun onFilesAvailable(count: Int, from: String) {
@@ -1575,6 +1660,8 @@ class MainActivity : Activity(), RemoteView.Listener {
         }
         val texto = when (kind) {
             "secure_desktop" -> when {
+                uac && uacSemantic ->
+                    "UAC: confira o programa no cartão abaixo. Aprovar exige segurar o botão."
                 uac && control == "input" && uacGranted ->
                     "UAC: aprovação remota ATIVA. Toque em Sim/Não no vídeo. " +
                         "Cada comando fica registrado no PC."
@@ -1595,7 +1682,9 @@ class MainActivity : Activity(), RemoteView.Listener {
         }
         warningBanner.text = texto
         warningBanner.setBackgroundResource(
-            if (kind == "secure_desktop" && uac && control == "input" && uacGranted)
+            if (kind == "secure_desktop" && uac &&
+                (uacSemantic || (control == "input" && uacGranted))
+            )
                 R.drawable.bg_danger
             else
                 R.drawable.bg_warning
@@ -1603,9 +1692,194 @@ class MainActivity : Activity(), RemoteView.Listener {
         warningBanner.visibility = View.VISIBLE
     }
 
+    // ------------------------------------------------------ UAC semantico
+    //
+    // O PC le o consent.exe por UI Automation e manda programa, editor e os
+    // botoes reais. O app so' mostra Negar/Aprovar quando os dois botoes foram
+    // reconhecidos; qualquer falha mantem o espelho antigo (toque por
+    // coordenada) e o aviso de somente leitura.
+
+    private fun setupUacPanel() {
+        uacDenyBtn.setOnClickListener { decideUac(false) }
+        uacApproveBtn.setOnTouchListener { _, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    if (uacSemantic && !uacBusy && uacToken.isNotEmpty()) {
+                        startUacHold()
+                        true
+                    } else {
+                        false
+                    }
+                }
+
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    val ativo = uacSemantic && !uacBusy && uacToken.isNotEmpty()
+                    cancelUacHold()
+                    ativo
+                }
+
+                else -> false
+            }
+        }
+        uacRefreshBtn.setOnClickListener { requestUacInfo() }
+    }
+
+    private fun applyUacInfo(info: JSONObject) {
+        if (info.length() == 0 || !uacPromptActive) {
+            // O pedido ja' terminou (ou o PC nao tem detalhes): nada a decidir.
+            hideUacPanel()
+            return
+        }
+        val token = info.optString("token", "")
+        val pode = info.optBoolean("can_decide", false) && token.isNotEmpty()
+        val programa = info.optString("program", "").trim()
+        val editor = info.optString("publisher", "").trim()
+        val caminho = info.optString("path", "").trim()
+
+        uacBusy = false
+        cancelUacHold()
+        uacHold.visibility = View.GONE
+        uacApproveBtn.text = "Segure p/ aprovar"
+        uacProgram.text = programa.ifBlank { "Programa não identificado" }
+        uacPublisher.text = "Editor: $editor"
+        uacPublisher.visibility = if (editor.isNotEmpty()) View.VISIBLE else View.GONE
+        uacPath.text = caminho
+        uacPath.visibility = if (caminho.isNotEmpty()) View.VISIBLE else View.GONE
+
+        if (pode) {
+            uacQuestion.text = "Permitir que este programa faça alterações no PC?"
+            uacStatus.text = ""
+            val restante = info.optInt("expires_in", 0).coerceIn(5, 600)
+            uacExpiresAt = SystemClock.elapsedRealtime() + restante * 1000L
+        } else {
+            uacQuestion.text = "Não foi possível ler este pedido no PC."
+            uacStatus.text = info.optString("reason", "")
+                .ifBlank { "Use o espelho: toque no botão do UAC na tela." }
+            uacExpiresAt = 0
+        }
+        uacSemantic = pode
+        uacToken = if (pode) token else ""
+        setUacActions(pode)
+        uacPanel.visibility = View.VISIBLE
+        if (pode) {
+            // O cartao e' a propria confirmacao: dispensa a pergunta antiga.
+            uacDialog?.dismiss()
+            uacDialog = null
+            uacAsked = true
+            updateUacCountdown()
+        } else {
+            uacHandler.removeCallbacks(uacTick)
+        }
+        showWarning("secure_desktop", true, uacControl, true)
+        updateUacModeBanner()
+    }
+
+    private fun hideUacPanel() {
+        uacHandler.removeCallbacks(uacTick)
+        uacHandler.removeCallbacks(uacWatchdog)
+        cancelUacHold()
+        uacPanel.visibility = View.GONE
+        uacSemantic = false
+        uacToken = ""
+        uacBusy = false
+        uacExpiresAt = 0
+        if (uacPromptActive) showWarning("secure_desktop", true, uacControl, true)
+    }
+
+    private fun setUacActions(pode: Boolean) {
+        uacDenyBtn.visibility = if (pode) View.VISIBLE else View.GONE
+        uacApproveBtn.visibility = if (pode) View.VISIBLE else View.GONE
+        uacRefreshBtn.visibility = if (pode) View.GONE else View.VISIBLE
+        uacDenyBtn.isEnabled = pode
+        uacApproveBtn.isEnabled = pode
+    }
+
+    /** Contagem regressiva do pedido: o PC tambem expira o pedido sozinho. */
+    private fun updateUacCountdown() {
+        uacHandler.removeCallbacks(uacTick)
+        if (!uacSemantic || uacPanel.visibility != View.VISIBLE) return
+        val restante = ((uacExpiresAt - SystemClock.elapsedRealtime()) / 1000).toInt()
+        if (restante <= 0) {
+            setUacActions(false)
+            uacStatus.text = "Este pedido expirou. Atualize se o PC ainda estiver pedindo."
+            return
+        }
+        if (!uacBusy) {
+            uacStatus.text = "Expira em ${restante}s. A decisão vale só para este pedido."
+        }
+        uacHandler.postDelayed(uacTick, 1000)
+    }
+
+    private fun startUacHold() {
+        cancelUacHold()
+        uacHold.visibility = View.VISIBLE
+        uacHold.progress = 0
+        uacApproveBtn.text = "Segurando…"
+        uacStatus.text = "Continue segurando para aprovar."
+        val anim = ValueAnimator.ofInt(0, 100).setDuration(UAC_HOLD_MS)
+        anim.addUpdateListener { uacHold.progress = it.animatedValue as Int }
+        anim.addListener(object : AnimatorListenerAdapter() {
+            override fun onAnimationEnd(animation: Animator) {
+                if (uacHoldAnim !== animation) return
+                uacHoldAnim = null
+                if (uacHold.progress >= 100) decideUac(true)
+            }
+        })
+        uacHoldAnim = anim
+        anim.start()
+    }
+
+    private fun cancelUacHold() {
+        val anim = uacHoldAnim
+        uacHoldAnim = null
+        uacHold.visibility = View.GONE
+        uacHold.progress = 0
+        if (anim != null) {
+            anim.cancel()
+            if (!uacBusy) {
+                uacApproveBtn.text = "Segure p/ aprovar"
+                if (uacSemantic) uacStatus.text = "Segure 1 segundo para aprovar."
+            }
+        }
+    }
+
+    private fun decideUac(approve: Boolean) {
+        if (!uacSemantic || uacBusy || uacToken.isEmpty()) return
+        val c = client
+        if (c == null || !connected) {
+            toast("Sem conexão com o PC")
+            return
+        }
+        uacBusy = true
+        cancelUacHold()
+        uacDenyBtn.isEnabled = false
+        uacApproveBtn.isEnabled = false
+        uacApproveBtn.text = if (approve) "Aprovando…" else "Segure p/ aprovar"
+        uacStatus.text = if (approve) "Aprovando no PC…" else "Negando no PC…"
+        vibrateUac()
+        c.decideUac(approve, uacToken)
+        uacHandler.removeCallbacks(uacWatchdog)
+        uacHandler.postDelayed(uacWatchdog, UAC_RESULT_TIMEOUT_MS)
+    }
+
+    private fun requestUacInfo() {
+        val c = client
+        if (c == null || !connected) return
+        uacStatus.text = "Lendo o pedido no PC…"
+        c.requestUac()
+    }
+
+    /** Adia a pergunta generica: o cartao semantico pode chegar no mesmo tick. */
+    private fun askUacPermissionSoon() {
+        ui.postDelayed({ if (!uacSemantic) askUacPermission() }, 350)
+    }
+
     /** Fase 3: o UAC so' aceita toque/tecla depois desta confirmacao explicita. */
     private fun askUacPermission() {
         if (!connected || isFinishing) return
+        // Com o cartao semantico na tela, decidir pelos botoes reais e' a
+        // confirmacao: nao ha' motivo para a pergunta generica.
+        if (uacSemantic) return
         if (uacDialog?.isShowing == true) return
         uacAsked = true
         uacDialog = AlertDialog.Builder(this)
@@ -1638,6 +1912,7 @@ class MainActivity : Activity(), RemoteView.Listener {
         uacControl = ""
         uacDialog?.dismiss()
         uacDialog = null
+        hideUacPanel()
         cancelUacNotification()
         updateUacModeBanner()
     }
@@ -1653,7 +1928,8 @@ class MainActivity : Activity(), RemoteView.Listener {
 
     /** Sem confirmacao (ou em somente-leitura), nada de toque/tecla vai ao UAC. */
     private fun uacInputBlocked(): Boolean =
-        uacPromptActive && (!uacGranted || uacControl != "input")
+        uacPromptActive &&
+            (uacSemantic || !uacGranted || uacControl != "input")
 
     // ------------------------------------------------------ alerta de UAC
     //
@@ -1663,6 +1939,11 @@ class MainActivity : Activity(), RemoteView.Listener {
     private fun alertUacPrompt(control: String) {
         vibrateUac()
         if (!resumed) notifyUac(control)
+        // Se o aviso nao trouxe os detalhes (app reaberto no meio do pedido ou
+        // servidor antigo), pede uma leitura nova assim que a tela assentar.
+        ui.postDelayed({
+            if (uacPromptActive && uacPanel.visibility != View.VISIBLE) requestUacInfo()
+        }, 800)
     }
 
     private fun vibrateUac() {
