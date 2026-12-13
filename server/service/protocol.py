@@ -91,6 +91,22 @@ def hello_ok(session: int, desktop: str, caps: dict[str, Any]) -> bytes:
     return _encode({"v": PROTOCOL_VERSION, "session": session, "desktop": desktop, "caps": caps})
 
 
+def caps(dados: dict[str, Any]) -> bytes:
+    """Capacidades atuais do servico (resposta ao CAPS, sem criar agente)."""
+    return _encode(dict(dados))
+
+
+def parse_caps(payload: bytes) -> dict[str, Any]:
+    obj = _decode(payload)
+    return {
+        "capture": _bool(obj, "capture"),
+        "input": _bool(obj, "input"),
+        "elevated": _bool(obj, "elevated"),
+        "uac": _bool(obj, "uac"),
+        "phase": _int(obj, "phase", 0, 99),
+    }
+
+
 def parse_hello_ok(payload: bytes) -> dict[str, Any]:
     obj = _decode(payload)
     if _int(obj, "v", 1, 1) != PROTOCOL_VERSION:

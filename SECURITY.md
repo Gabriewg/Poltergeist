@@ -168,14 +168,17 @@ Seja explícito sobre os limites:
   impressão digital antes de publicar. Builds locais sem `keystore.properties`
   saem com a chave de debug e servem apenas para teste. Verifique a origem do
   APK que você instala.
-- **UAC e janelas elevadas (na versão atual).** O servidor roda na sessão do
-  usuário e **não** captura o UAC nem injeta entrada em janelas elevadas; ele
-  apenas avisa o app. O serviço `SYSTEM` planejado será **opt-in**, cobrirá
-  somente **UAC e janelas elevadas** (tela de login e de bloqueio ficam de fora),
-  terá projeto e modelo de ameaça próprios
-  ([`docs/servico-windows.md`](docs/servico-windows.md) e
-  [`docs/servico-windows-ameacas.md`](docs/servico-windows-ameacas.md)) e, quando
-  ativo, amplia o poder de quem controla o PC — inclusive para aprovar UAC.
+- **UAC e janelas elevadas (serviço `SYSTEM`).** O servidor que roda na sessão
+  do usuário **não** tem privilégio: quando o serviço opcional está instalado e
+  ligado, ele fala com um broker `SYSTEM` por named pipe local. O serviço cobre
+  somente **UAC e janelas elevadas** (tela de login e de bloqueio ficam de fora)
+  e é **desligado por padrão**. A aprovação remota de UAC é um interruptor
+  separado, só liga no PC com `enabled`+`elevated`, exige confirmação explícita
+  no celular a cada prompt e registra cada comando no `service.log`. Quando
+  ativo, amplia o poder de quem controla o celular — inclusive para aprovar UAC
+  e elevar programas. Modelo de ameaça em
+  [`docs/servico-windows.md`](docs/servico-windows.md) e
+  [`docs/servico-windows-ameacas.md`](docs/servico-windows-ameacas.md).
 
 ## Boas práticas para quem usa
 

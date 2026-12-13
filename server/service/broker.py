@@ -166,6 +166,10 @@ class BrokerSession:
             if self.agent is not None:
                 self.agent.close()
             return None
+        if mtype == framing.CAPS:
+            # Consulta barata: nao cria agente nem abre o desktop. Serve para o
+            # servidor mostrar (e atualizar) o estado dos interruptores.
+            return framing.CAPS, protocol.caps(self.cfg.capabilities())
         if mtype in (framing.CAPTURE, framing.INPUT, framing.DESKTOP):
             if not self.cfg.enabled:
                 return framing.ERROR, protocol.error("disabled", "modo privilegiado desligado")

@@ -33,16 +33,19 @@ class ServiceConfig:
     def capabilities(self) -> dict[str, bool | int]:
         """O que o broker/agente anunciam.
 
-        A captura do UAC existe a partir da Fase 2 (somente leitura). Nesta
-        fase a entrada so' vale para janelas elevadas: o clique no UAC fica
-        para a Fase 3, mesmo que o JSON de configuracao tenha `uac:true`.
+        A Fase 3 habilita o clique no UAC, mas so' com os tres interruptores:
+        `enabled` (modo privilegiado), `elevated` (entrada elevada) e `uac`
+        (aprovar UAC). Sem qualquer um deles, `uac` fica falso e o app continua
+        em modo somente leitura.
         """
+        elevado = bool(self.enabled and self.elevated)
+        uac = bool(elevado and self.uac)
         return {
             "capture": bool(self.enabled),
-            "input": bool(self.enabled and self.elevated),
-            "elevated": bool(self.enabled and self.elevated),
-            "uac": False,
-            "phase": 2,
+            "input": bool(self.enabled and (self.elevated or uac)),
+            "elevated": elevado,
+            "uac": uac,
+            "phase": 3,
         }
 
 

@@ -1,9 +1,9 @@
 # Serviço do Windows (`SYSTEM`): projeto e decisões
 
-**Status:** Fases 1 e 2 implementadas. A captura do UAC (somente leitura) e a
-entrada em janelas elevadas estão no código, atrás do interruptor do modo
-privilegiado; o clique no UAC continua reservado para a Fase 3. A validação
-manual em VM com administrador ainda precisa ser executada (ver
+**Status:** Fases 1, 2 e 3 implementadas. A captura do UAC, a entrada em
+janelas elevadas e a **aprovação remota de UAC** estão no código, atrás de
+interruptores separados; a validação manual da Fase 3 no PC real ainda precisa
+ser executada (ver
 [`servico-windows-validacao.md`](servico-windows-validacao.md)).
 
 **Decisões já tomadas pelo mantenedor:**
@@ -188,6 +188,8 @@ Enquadramento igual ao do protocolo externo:
 | `0x12` INPUT | servidor → broker | JSON com a mesma lista de eventos do `0x11 INPUT` externo |
 | `0x13` DESKTOP | servidor → broker | JSON `{}` (consulta o desktop ativo) |
 | `0x14` DESKTOP_INFO | broker → servidor | JSON `{name, secure, uac, elevated}` |
+| `0x15` CAPS | servidor → broker | JSON `{}` (consulta os interruptores; não cria agente) |
+| `0x15` CAPS | broker → servidor | JSON `{capture, input, elevated, uac, phase}` |
 | `0x20` PING / `0x21` PONG | ambos | JSON `{ts}` |
 | `0x30` STOP | servidor → broker | JSON `{}` (encerra a captura, mantém o agente) |
 | `0x7F` ERROR | broker → servidor | JSON `{code, msg}` |
@@ -202,6 +204,9 @@ Regras:
   fechamento.
 - `CAPTURE` e `INPUT` são recusados se `DESKTOP_INFO` não indicar `uac:true`
   (para tela segura) ou `elevated:true` (para UIPI).
+- `CAPS` é somente leitura de configuração: o broker responde na hora, sem
+  abrir o desktop nem criar o agente. O servidor usa isso para saber, já na
+  conexão do app, se a aprovação de UAC está ligada.
 - O servidor só abre o pipe quando precisa; fora disso, o caminho normal
   (DXGI/mss + `SendInput` do usuário) continua igual.
 
@@ -281,6 +286,8 @@ Sem quebrar app/servidor antigos:
 - `HELLO` (app → servidor) ganha campos opcionais:
   `{"secure": true, "secure_uac": true}`.
 - `SCREEN` (servidor → app) ganha `{"secure_ok": true, "secure_uac_ok": true}`.
+  Na Fase 3 ganha também `secure_uac_input_ok` (pode aprovar UAC) e
+  `secure_elevated_input_ok` (pode controlar janelas elevadas).
 - O aviso `0x12 INFO {"warn":"secure_desktop"}` passa a incluir
   `{"control":"none"|"view"|"input","uac":true|false}`.
   O aviso `admin_window` ganha `{"control":"none"|"input"}`.
@@ -372,10 +379,11 @@ inesperado é recusada, e criar/ajustar sem elevação falha de propósito.
 | `server/securelink.py` | `SecureLink`/`SecureManager`: handshake com o broker e conversão do BGRA cru em JPEG |
 | `server/server.py` | detecção de desktop seguro/janela elevada, vídeo do UAC (JPEG), roteamento de entrada e `secure_ok`/`secure_uac_ok` no `SCREEN` |
 
-Comportamento nesta fase:
+Comportamento nesta fase (histórico; a Fase 3 libera o clique):
 
-- **UAC** (`uac:true`): captura liberada, entrada **sempre** recusada com
-  `denied`; `--set-uac on` continua recusado (Fase 3).
+- **UAC** (`uac:true`): captura liberada; na Fase 2 a entrada era sempre
+  recusada com `denied` e `--set-uac on` era recusado. Na Fase 3 a entrada
+  passa a valer com o interruptor `uac` ligado.
 - **`LogonUI.exe`/`Win+L`**: `uac:false`, handles fechados, nada é transmitido.
 - **Janela elevada**: entrada só com o interruptor `elevated` ligado; sem ele o
   app mostra o banner e a sessão cai no caminho normal.
@@ -389,6 +397,37 @@ Comportamento nesta fase:
   desligado = somente leitura com banner.
 - **Saída:** aprovar/recusar UAC remotamente com o interruptor ligado; testes
   negativos passam; auditoria registra cada ativação; revisão final e release.
+
+**Implementação (esta mudança):**
+
+| Arquivo | Papel |
+|---|---|
+| `server/service/config.py` | `uac` só vale com `enabled` + `elevated`; capacidades da fase 3 |
+| `server/service/cli.py` | `--set-uac on/off` com exigência dos dois interruptores e aviso explícito |
+| `server/service/agent.py` | gate do `uac` no agente, limite de rajada e auditoria de cada bloco de entrada |
+| `server/service/broker.py` | `CAPS` responde os interruptores sem criar agente |
+| `server/service/framing.py` / `protocol.py` | mensagem `0x15 CAPS` |
+| `server/securelink.py` | consulta/cache de capacidades e gate de entrada do UAC |
+| `server/server.py` | `SCREEN` informa `secure_uac_input_ok` / `secure_elevated_input_ok` |
+| `android/.../MainActivity.kt` | confirmação por prompt, banner vermelho permanente e bloqueio até permitir |
+
+Comportamento nesta fase:
+
+- **UAC com `uac:true` e o interruptor ligado:** captura e entrada liberadas.
+  O app pede confirmação explícita **a cada novo prompt** antes de enviar
+  qualquer toque/tecla; sem confirmação, nada sai do celular.
+- **UAC com o interruptor desligado:** `control:"view"`; o app continua
+  mostrando “somente leitura” e bloqueia a entrada localmente.
+- **Limite de rajada:** no máximo 8 eventos de decisão (`b`, `c`, `k`, `kt`,
+  `s`) por segundo, com burst 8; movimento do mouse não entra no limite.
+  Excesso volta `rate_limited` e fica registrado.
+- **Auditoria:** o agente grava no `service.log` o primeiro comando aceito em
+  cada prompt e cada clique/tecla (sem o conteúdo de textos).
+- **Banner permanente:** enquanto `secure_uac_input_ok` for verdadeiro, o app
+  mostra uma faixa vermelha mesmo fora de um UAC.
+- **Expiração:** parar o serviço, desligar o interruptor ou sair do desktop
+  seguro derruba o caminho privilegiado na hora. Um tempo ocioso configurável
+  continua como opção futura; nesta versão o controle é manual.
 
 ## 12. Testes
 

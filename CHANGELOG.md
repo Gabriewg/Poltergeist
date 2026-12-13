@@ -30,6 +30,23 @@ O histórico detalhado de cada mudança fica no `git log`.
   sessão do console e recria o pipe na troca de usuário, e o `SCREEN` anuncia
   `secure_ok`/`secure_uac_ok` para manter compatibilidade com app e servidor
   antigos.
+- **Fase 3 do serviço: aprovação remota de UAC** (opt-in, desligada por
+  padrão): `--set-uac on` só é aceito com `enabled` e `elevated` ligados e
+  imprime o aviso de risco; o agente libera `INPUT` no `consent.exe` apenas com
+  os três interruptores, relê a configuração a cada pedido e recusa na hora se
+  o `uac` for desligado. Cada bloco de entrada no UAC é auditado no
+  `service.log` (sem conteúdo de texto), e uma rajada acima de 8 eventos de
+  decisão por segundo volta `rate_limited`. O broker ganhou `CAPS` (0x15) para
+  informar os interruptores sem criar agente, e o `SCREEN` anuncia
+  `secure_uac_input_ok`/`secure_elevated_input_ok`.
+- **App: confirmação e banner da aprovação de UAC.** O celular só envia
+  toque/tecla ao UAC depois de uma confirmação explícita **por prompt**
+  (“Permitir” ou “Só visualizar”); enquanto a aprovação remota estiver ligada no
+  PC, uma faixa vermelha permanente fica visível, e o aviso de janela elevada
+  deixa de dizer que os cliques são ignorados quando o controle está ativo.
+- **Testes da Fase 3** em `server/test_service.py`: capacidades com os três
+  interruptores, `CAPS` sem agente, `INPUT` aceito no UAC, recusa sem
+  `elevated`, limite de rajada e token bucket.
 - **App: volta ao H.264 depois do UAC.** O quadro do UAC chega em JPEG mesmo com
   H.264 selecionado; ao sair do UAC, o primeiro `VIDEO_CONFIG` reativa o vídeo
   externo para o bitmap congelado não cobrir mais a imagem.

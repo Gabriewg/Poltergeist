@@ -52,10 +52,10 @@ só os testes unitários.
 
 | # | Passo | Esperado |
 |---|---|---|
-| 3.1 | Ligar “Permitir aprovar UAC” no PC | Confirmação explícita; banner vermelho no app; log |
-| 3.2 | UAC com “Permitir aprovar UAC” **off** | Visível, **não clicável**; banner “somente leitura” |
-| 3.3 | UAC com o interruptor **on** | Clique em “Não” funciona; clique em “Sim” eleva |
-| 3.4 | Desligar o interruptor no meio | Clique para de funcionar na hora |
+| 3.1 | Ligar “Permitir aprovar UAC” no PC | Exige `enabled`+`elevated`; aviso explícito; banner vermelho no app; log |
+| 3.2 | UAC com “Permitir aprovar UAC” **off** | Visível, **não clicável**; banner “somente leitura”; app bloqueia o toque |
+| 3.3 | UAC com o interruptor **on** | App pede confirmação; depois de “Permitir”, clique em “Não” funciona e “Sim” eleva |
+| 3.4 | Desligar o interruptor no meio | Clique para de funcionar na hora (agente recusa) |
 | 3.5 | `Win+L` com o serviço ligado | **Nada** é transmitido; comportamento 2.3.2 |
 | 3.6 | Ctrl+Alt+Del na VM | Sem captura/entrada privilegiada (fora de escopo) |
 | 3.7 | Parar o serviço pelo `services.msc` | App mostra modo indisponível; nada privilegiado |
@@ -63,8 +63,9 @@ só os testes unitários.
 | 3.9 | Deixar o modo ocioso além do limite (se houver) | Expira e volta a somente leitura |
 | 3.10 | Substituir o `Poltergeist.exe` por outro binário | Broker recusa (hash/imagem) |
 | 3.11 | Substituir o binário do serviço sem admin | Negado pelo Windows |
-| 3.12 | Log de auditoria | Sessão, PID, desktop, `uac:true` e horários registrados |
+| 3.12 | Log de auditoria | Sessão, PID, desktop, `uac:true`, primeiro comando e cada clique/tecla registrados |
 | 3.13 | Rollback: desinstalar e reiniciar | Comportamento 2.3.2; dados intactos |
+| 3.14 | Rajada de cliques no UAC | Excedente recusado com `rate_limited`; movimento continua livre |
 
 ## 4. Testes negativos (obrigatórios)
 
@@ -124,4 +125,26 @@ Pendentes (bloqueados pelo ambiente, não falhas): 2.3 clique real no UAC
 Correções necessárias encontradas nesta validação (ACL de leitura para
 Usuários, identidade do servidor pelo dono do pipe, `FRAME` até 8 MiB,
 timeout da captura normal e `STOP` tolerante a 109) estão no PR #30.
+
+## 8. Fase 3: implementação e validação pendente
+
+A Fase 3 está implementada no código (`--set-uac`, gate e limite no agente,
+`CAPS`, confirmação por prompt e banner vermelho no app), mas **ainda não foi
+validada fisicamente**. Para fechar a fase, execute os itens 3.1–3.14 acima no
+PC real, com atenção especial a:
+
+- **3.1:** o comando `--set-uac on` deve recusar se `enabled` ou `elevated`
+  estiverem desligados.
+- **3.3:** a confirmação no celular deve aparecer **antes** de qualquer toque
+  chegar ao UAC; cancelar (“Só visualizar”) precisa manter o UAC intocado.
+- **3.4:** desligar o interruptor com o UAC aberto deve fazer o próximo clique
+  falhar imediatamente, mesmo com o app já confirmado.
+- **3.12:** conferir no `service.log` a linha
+  `UAC: aprovacao remota EM USO` e os eventos `UAC: entrada aceita ...`, sem
+  conteúdo de texto.
+- **3.14:** o excedente de cliques deve voltar `rate_limited` sem derrubar a
+  sessão.
+
+Enquanto isso não for executado, o parecer da fase permanece **pendente**.
+
 

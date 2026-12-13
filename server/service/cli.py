@@ -91,11 +91,11 @@ def _console(args: argparse.Namespace) -> int:
 
 def _config_command(args: argparse.Namespace) -> int:
     cfg = service_config.load(args.config)
-    if args.set_uac:
-        if args.set_uac == "on":
-            print("UAC so' sera' habilitavel na fase 3; nada alterado")
-            return 2
-        cfg.uac = False
+    if args.set_enabled:
+        cfg.enabled = args.set_enabled == "on"
+        if not cfg.enabled:
+            cfg.uac = False
+            cfg.elevated = False
     if args.set_elevated:
         if args.set_elevated == "on" and not cfg.enabled:
             print("ligue o modo privilegiado primeiro (--set-enabled on)")
@@ -103,11 +103,21 @@ def _config_command(args: argparse.Namespace) -> int:
         cfg.elevated = args.set_elevated == "on"
         if not cfg.elevated:
             cfg.uac = False
-    if args.set_enabled:
-        cfg.enabled = args.set_enabled == "on"
-        if not cfg.enabled:
+    if args.set_uac:
+        if args.set_uac == "on":
+            if not cfg.enabled:
+                print("ligue o modo privilegiado primeiro (--set-enabled on)")
+                return 2
+            if not cfg.elevated:
+                print("ligue a entrada em janelas elevadas primeiro (--set-elevated on)")
+                return 2
+            cfg.uac = True
+            print(
+                "AVISO: com o UAC ligado, o aparelho pareado podera aprovar "
+                "qualquer pedido de administrador e elevar programas neste PC."
+            )
+        else:
             cfg.uac = False
-            cfg.elevated = False
     service_config.ensure_secure_dir()
     caminho = service_config.save(cfg, args.config)
     print(
@@ -154,7 +164,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--set-uac",
         choices=("on", "off"),
-        help="UAC so' sera' habilitavel na fase 3",
+        help="liga/desliga a aprovacao remota de UAC (requer enabled+elevated)",
     )
     return parser
 
