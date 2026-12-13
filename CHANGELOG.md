@@ -3,6 +3,31 @@
 Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 O histórico detalhado de cada mudança fica no `git log`.
 
+## [2.4.1] - 2026-12-13
+
+### Adicionado
+
+- **Alerta de UAC no celular**: quando um pedido de administrador abre no PC, o
+  celular vibra com dois pulsos (distintos de uma notificação comum) e, se o app
+  estiver fora da tela, recebe uma notificação de alta prioridade — o UAC expira
+  sozinho em cerca de dois minutos. Tocar na notificação volta ao app já com a
+  confirmação aberta; a notificação desaparece quando o pedido termina, quando
+  você volta ao app ou ao desconectar. A permissão de notificação passa a ser
+  pedida na primeira conexão.
+- A vibração respeita apenas o **Não Perturbe em silêncio total**: com o toque
+  em silêncio (ou no modo vibrar), o aviso continua vibrando.
+
+### Mudado
+
+- **Barra inferior compacta**: `Toque`, `Teclado`, `Arquivos`, `⋯` e `▾`.
+  `Arquivos` abre um menu que sobe com **Enviar arquivos** / **Enviar pasta**, e
+  `⋯` reúne **Qualidade**, **Monitor**, **Teclas de atalho** e **Área de
+  transferência**. Os menus escurecem o vídeo e fecham com um toque fora; abrir
+  um fecha o outro e também o painel de teclas.
+- **Diálogos no visual do app**: todos os popups usam o painel escuro
+  arredondado, título na fonte do app e botões no acento. O campo do link de
+  pareamento e os botões internos da área de transferência seguem o mesmo estilo.
+
 ## [2.4.0] - 2026-12-13
 
 ### Adicionado
