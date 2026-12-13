@@ -362,7 +362,11 @@ def testes_config() -> None:
     check("padrao desligado", not cfg.enabled and not cfg.uac and not cfg.elevated)
     check(
         "caps desligadas",
-        all(v is False for k, v in cfg.capabilities().items() if k != "phase"),
+        all(
+            v is False
+            for k, v in cfg.capabilities().items()
+            if k not in ("phase", "idle_minutes")
+        ),
     )
     so_captura = config.ServiceConfig(enabled=True).capabilities()
     check(
@@ -384,7 +388,9 @@ def testes_config() -> None:
     uac_desligado = config.ServiceConfig(enabled=False, uac=True).capabilities()
     check(
         "UAC sem enabled nao liga nada",
-        not any(v for k, v in uac_desligado.items() if k != "phase"),
+        not any(
+            v for k, v in uac_desligado.items() if k not in ("phase", "idle_minutes")
+        ),
     )
     uac_travado = config.ServiceConfig(enabled=True, uac=True).capabilities()
     check(
@@ -412,6 +418,27 @@ def testes_config() -> None:
         check("schema desconhecido = padrao", config.load(destino) == config.ServiceConfig())
         saida = config.save(config.ServiceConfig(enabled=True, elevated=True), destino)
         check("grava", saida.exists() and config.load(destino).elevated)
+
+    # Hardening: desligamento automatico por ociosidade.
+    cfg_idle = config.ServiceConfig(enabled=True, idle_minutes=15)
+    check("idle nas capacidades", cfg_idle.capabilities()["idle_minutes"] == 15)
+    with tempfile.TemporaryDirectory() as tmp:
+        destino = Path(tmp) / "service.json"
+        destino.write_text(
+            '{"schema":1,"enabled":true,"idle_minutes":45}', encoding="utf-8"
+        )
+        check("le idle", config.load(destino).idle_minutes == 45)
+        destino.write_text(
+            '{"schema":1,"enabled":true,"idle_minutes":"45"}', encoding="utf-8"
+        )
+        check("idle invalido = 0", config.load(destino).idle_minutes == 0)
+        destino.write_text(
+            '{"schema":1,"enabled":true,"idle_minutes":99999}', encoding="utf-8"
+        )
+        check(
+            "idle limitado ao teto",
+            config.load(destino).idle_minutes == config.IDLE_MAX_MINUTES,
+        )
 
 
 # ------------------------------------------------------------- maquina de estados
@@ -1052,6 +1079,26 @@ def testes_uia() -> None:
     )
 
 
+def testes_idle() -> None:
+    print("10) hardening: desligamento por ociosidade")
+    agora = 100_000.0
+    cfg = config.ServiceConfig(enabled=True, idle_minutes=15)
+    check("uso recente nao desliga", not broker.idle_expired(cfg, agora - 60, agora))
+    check("ocioso desliga", broker.idle_expired(cfg, agora - 15 * 60, agora))
+    check(
+        "modo desligado nunca expira",
+        not broker.idle_expired(
+            config.ServiceConfig(enabled=False, idle_minutes=15), agora - 10**6, agora
+        ),
+    )
+    check(
+        "idle 0 = so' manual",
+        not broker.idle_expired(
+            config.ServiceConfig(enabled=True), agora - 10**6, agora
+        ),
+    )
+
+
 def testes_securelink() -> None:
     print("9) ponte do servidor (sem pipe)")
     try:
@@ -1084,6 +1131,7 @@ def main() -> int:
     testes_agente()
     testes_pipe()
     testes_uia()
+    testes_idle()
     testes_securelink()
     print()
     if FALHAS:

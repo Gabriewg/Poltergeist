@@ -994,6 +994,8 @@ aviso atual e **nunca** transmite a tela de bloqueio.
 - [x] Serviço do Windows — Fase 3: clique no UAC opt-in e hardening
 - [x] Serviço do Windows — Fase 4: UAC semântico (leitura por UI Automation,
       cartão com Negar/Aprovar no app e decisão pelo botão real do Windows)
+- [x] Serviço do Windows — hardening: desligamento automático do modo
+      privilegiado por ociosidade (`--set-idle MIN`, desligado por padrão)
 
 ### TLS, PIN e pareamento (implementado)
 

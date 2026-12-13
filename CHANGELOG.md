@@ -20,6 +20,15 @@ O histórico detalhado de cada mudança fica no `git log`.
 - Contagem regressiva no cartão (`expires_in`, 60 s), botão **Atualizar** quando
   a leitura falha e limite de 3 decisões por prompt com 1 s de intervalo.
 
+### Hardening
+
+- **Desligamento por ociosidade**: `PoltergeistService.exe --set-idle MIN`
+  (0/`off` desativa) faz o broker gravar `enabled=false` depois de `MIN` minutos
+  sem nenhum cliente nem mensagem no pipe (checado a cada 15 s, entre conexões).
+  O evento fica no `service.log` e o celular não consegue religar o modo — um
+  novo uso exige o PC (opt-in). As capacidades anunciam `idle_minutes` e o app
+  mostra no banner “desliga sozinha após N min sem uso”.
+
 ### Mudado
 
 - Com o cartão semântico na tela, a pergunta genérica de UAC (Fase 3) não

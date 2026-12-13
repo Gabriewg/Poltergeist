@@ -342,6 +342,9 @@ Comandos:
 .\dist\PoltergeistService.exe --set-enabled off
 .\dist\PoltergeistService.exe --set-elevated on
 
+# desligar sozinho depois de 15 min sem uso (0/off desativa)
+.\dist\PoltergeistService.exe --set-idle 15
+
 # desenvolvimento, sem instalar
 python -m service --console --enable --sid current --session 1
 ```
@@ -349,6 +352,11 @@ python -m service --console --enable --sid current --session 1
 Ligar/desligar o modo e o interruptor de janelas elevadas vale **sem reiniciar**
 o serviço: o broker e o agente relêem o `service.json`, e o pipe é criado ou
 fechado na hora.
+
+**Desligamento por ociosidade (hardening):** com `--set-idle MIN`, o broker
+grava `enabled=false` sozinho quando passa `MIN` minutos sem nenhum cliente nem
+mensagem no pipe (checado a cada 15 s, entre conexões). O log registra o motivo
+e um novo uso exige ligar de novo no PC — o celular não consegue religar o modo.
 
 O instalador copia `PoltergeistService.exe` para
 `%ProgramFiles%\Poltergeist`, grava `manifest.json` com SHA-256 e aplica DACL
@@ -425,8 +433,9 @@ Comportamento nesta fase:
 - **Banner permanente:** enquanto `secure_uac_input_ok` for verdadeiro, o app
   mostra uma faixa vermelha mesmo fora de um UAC.
 - **Expiração:** parar o serviço, desligar o interruptor ou sair do desktop
-  seguro derruba o caminho privilegiado na hora. Um tempo ocioso configurável
-  continua como opção futura; nesta versão o controle é manual.
+  seguro derruba o caminho privilegiado na hora. O desligamento automático por
+  ociosidade (`--set-idle MIN`, 0 = manual) foi implementado no hardening: o
+  broker grava `enabled=false` após N minutos sem cliente/mensagem.
 
 ### Fase 4 — UAC semântico (botão real, sem coordenada)
 
@@ -500,7 +509,7 @@ Comportamento nesta fase:
 | # | Questão | Opções | Dono |
 |---|---|---|---|
 | 1 | Linguagem/host do serviço | **decidido (D5):** Python + `ctypes` | — |
-| 2 | Expiração do modo privilegiado | por sessão / N minutos ocioso / manual | Fase 3 |
+| 2 | Expiração do modo privilegiado | **decidido:** manual + `--set-idle MIN` (0 = manual), grava `enabled=false` no broker | Hardening |
 | 3 | Multi-monitor na tela de UAC | tela virtual inteira vs monitor primário | Fase 2 |
 | 4 | Assinatura Authenticode | certificado próprio vs só SHA-256 | Release |
 | 5 | `Ctrl+Alt+Del` | `SendSAS` + política vs fora de escopo | Futuro |

@@ -32,6 +32,22 @@ DEFAULT_INSTALL_DIR = r"C:\Program Files\Poltergeist"
 DEFAULT_CLIENT = "Poltergeist.exe"
 HANDSHAKE_TIMEOUT_MS = 5000
 IDLE_TIMEOUT_MS = 120000
+# Com `idle_minutes` configurado, o broker relê a configuracao e desliga o modo
+# privilegiado sozinho depois desse tempo sem nenhum cliente/mensagem.
+IDLE_CHECK_SECONDS = 15.0
+
+
+def idle_expired(
+    cfg: service_config.ServiceConfig, last_activity: float, now: float
+) -> bool:
+    """O modo privilegiado deve desligar sozinho por ociosidade?
+
+    Funcao pura para testar sem pipe: `idle_minutes<=0` desliga o recurso;
+    qualquer movimento de cliente atualiza `last_activity`.
+    """
+    if not cfg.enabled or cfg.idle_minutes <= 0:
+        return False
+    return now - last_activity >= cfg.idle_minutes * 60.0
 
 
 class AgentBridge:
@@ -265,6 +281,9 @@ class Broker:
         # SIDs que ja' receberam consulta no processo do broker (evita ACEs
         # duplicadas ao recriar o pipe na troca de sessao).
         self._query_sids: set[str] = set()
+        # Hardening: ultimo instante com atividade para o desligamento ocioso.
+        self._last_activity = time.monotonic()
+        self._last_idle_check = 0.0
 
     def serve(self, stop: threading.Event) -> None:
         if not self.dynamic and not self.cfg.enabled:
@@ -307,6 +326,10 @@ class Broker:
                     if stop.wait(2.0):
                         break
                     continue
+                # Pipe novo (modo acabou de ser ligado): a contagem de
+                # ociosidade comeca agora, senao um horario antigo desligaria
+                # o modo no primeiro segundo.
+                self._last_activity = time.monotonic()
                 self.log.info(
                     "pipe escutando em %s (sessao=%s sid=%s)",
                     self._server.path,
@@ -331,6 +354,8 @@ class Broker:
                             break
                         continue
                     if conn is None:
+                        if self.dynamic and self._idle_due():
+                            break
                         continue
                     atual = service_config.load() if self.dynamic else self.cfg
                     try:
@@ -389,6 +414,7 @@ class Broker:
         bridge = AgentBridge(policy, self.log)
         sessao = BrokerSession(cfg, policy.expected_session, agent=bridge)
         sessao.logger = self.log
+        self._last_activity = time.monotonic()
         try:
             mtype, payload = conn.recv_message(timeout_ms=HANDSHAKE_TIMEOUT_MS)
             resposta = sessao.handle(mtype, payload)
@@ -401,6 +427,7 @@ class Broker:
                 except PipeTimeout:
                     self.log.info("cliente ocioso: encerrando sessao do pipe")
                     return
+                self._last_activity = time.monotonic()
                 resposta = sessao.handle(mtype, payload)
                 if resposta is None:
                     return
@@ -413,6 +440,45 @@ class Broker:
                     )
         finally:
             bridge.close()
+
+    def _idle_shutdown(self) -> bool:
+        """Desliga o modo privilegiado sozinho depois de N minutos sem uso.
+
+        So' roda entre conexoes (com um cliente ativo o laco esta' dentro do
+        `_serve_client`). Grava a configuracao no disco: o interruptor volta a
+        desligado e um novo uso exige ligar de novo no PC (opt-in).
+        """
+        try:
+            atual = service_config.load()
+        except Exception:  # noqa: BLE001 - configuracao ilegivel nao derruba o servico
+            return False
+        agora = time.monotonic()
+        if not idle_expired(atual, self._last_activity, agora):
+            return False
+        minutos = max(1, int((agora - self._last_activity) // 60))
+        atual.enabled = False
+        atual.elevated = False
+        atual.uac = False
+        try:
+            service_config.save(atual)
+        except Exception as exc:  # noqa: BLE001
+            self.log.error("nao foi possivel desligar o modo ocioso: %s", exc)
+            return False
+        self.log.warning(
+            "modo privilegiado desligado por ociosidade (%s min sem uso, "
+            "limite %s min); ligue de novo no PC para usar",
+            minutos,
+            atual.idle_minutes,
+        )
+        return True
+
+    def _idle_due(self) -> bool:
+        """Checa a ociosidade no maximo a cada `IDLE_CHECK_SECONDS`."""
+        agora = time.monotonic()
+        if agora - self._last_idle_check < IDLE_CHECK_SECONDS:
+            return False
+        self._last_idle_check = agora
+        return self._idle_shutdown()
 
     def _authorize(self, who: identity.Identity, policy: BrokerPolicy) -> bool:
         try:
