@@ -58,6 +58,27 @@ def teste_formato() -> None:
     fmt = audio.parse_wave_format(ctypes.addressof(ext))
     check("extensivel float", fmt.is_float)
 
+    # Regressao: o Windows entrega WAVEFORMATEXTENSIBLE "packed" (40 bytes,
+    # SubFormat no offset 24). Sem _pack_ no ctypes, o SubFormat era lido 4
+    # bytes depois e float de 32 bits virava inteiro -- audio estourado.
+    check("extensivel tem 40 bytes", ctypes.sizeof(audio.WAVEFORMATEXTENSIBLE) == 40)
+    check(
+        "SubFormat no offset 24",
+        audio.WAVEFORMATEXTENSIBLE.SubFormat.offset == 24,
+    )
+    cru = bytes.fromhex(
+        "feff020080bb000000dc0500080020001600200003000000"
+        "0300000000001000800000aa00389b71"
+    )
+    check("imagem crua tem 40 bytes", len(cru) == 40)
+    buf = ctypes.create_string_buffer(cru, len(cru))
+    fmt = audio.parse_wave_format(ctypes.addressof(buf))
+    check(
+        "float 48k estereo da placa real",
+        fmt.is_float and fmt.rate == 48000 and fmt.channels == 2
+        and fmt.block_align == 8 and fmt.bytes_per_sample == 4,
+    )
+
 
 def teste_conversao() -> None:
     print("2) conversao para PCM s16")

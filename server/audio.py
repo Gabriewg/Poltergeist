@@ -89,6 +89,10 @@ class GUID(ctypes.Structure):
 
 
 class WAVEFORMATEX(ctypes.Structure):
+    # mmreg.h define as estruturas de audio como "packed": sem isso o ctypes
+    # insere padding depois de cbSize e o SubFormat de WAVEFORMATEXTENSIBLE e'
+    # lido no offset errado (float de 32 bits virava inteiro de 32 bits).
+    _pack_ = 1
     _fields_ = [
         ("wFormatTag", ctypes.c_ushort),
         ("nChannels", ctypes.c_ushort),
@@ -101,6 +105,7 @@ class WAVEFORMATEX(ctypes.Structure):
 
 
 class WAVEFORMATEXTENSIBLE(ctypes.Structure):
+    _pack_ = 1
     _fields_ = [
         ("Format", WAVEFORMATEX),
         ("wValidBitsPerSample", ctypes.c_ushort),
