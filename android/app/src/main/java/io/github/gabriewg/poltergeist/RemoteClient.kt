@@ -772,6 +772,14 @@ class RemoteClient(
         sendInput("{\"t\":\"k\",\"key\":\"$key\",\"mods\":[$modsJson]}")
     }
 
+    /**
+     * Macro (atalho personalizado): a sequencia inteira vai em uma mensagem e
+     * o PC executa os passos em ordem, sem o jitter da rede entre eles.
+     */
+    fun macro(steps: JSONArray) {
+        sendInput("{\"t\":\"macro\",\"s\":${steps}}")
+    }
+
     fun text(value: String) {
         val escaped = value
             .replace("\\", "\\\\")

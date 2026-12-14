@@ -39,6 +39,12 @@ O histórico detalhado de cada mudança fica no `git log`.
   220 ms e sobe de volta ao preset depois de seis janelas abaixo de 90 ms. App
   antigo (sem `rtt`) continua usando o backlog local como sinal e não sobe
   sozinho. Histerese entre 90 e 220 ms evita oscilar.
+- **Macros (atalhos personalizados)**: menu **⋯ → Macros** no app, com nome e
+  uma sequência de passos por linha (`ctrl+shift+esc`, `text: oi`, `wait: 300`).
+  A macro roda no PC a partir de uma única mensagem `INPUT`
+  (`{"t":"macro","s":[…]}`), com 30 ms entre teclas; limites de 24 passos e 2 s
+  por macro, e recusa durante o UAC. Fica salva no celular e app antigo continua
+  igual (nunca manda esse tipo).
 
 ### Hardening
 

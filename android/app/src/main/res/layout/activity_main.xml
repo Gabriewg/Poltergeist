@@ -798,6 +798,11 @@
                 style="@style/MenuRow"
                 android:alpha="0.45"
                 android:text="@string/audio_off" />
+
+            <TextView
+                android:id="@+id/macrosBtn"
+                style="@style/MenuRow"
+                android:text="@string/macros" />
         </LinearLayout>
 
         <EditText

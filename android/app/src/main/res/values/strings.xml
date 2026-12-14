@@ -74,4 +74,19 @@
     <string name="audio_starting">Som do PC: ligando…</string>
     <string name="cd_audio">Ligar ou desligar o som do PC</string>
     <string name="audio_unavailable">Este PC não conseguiu capturar o som</string>
+    <string name="macros">Macros</string>
+    <string name="macros_empty">Nenhuma macro ainda. Toque em "Nova" para criar.</string>
+    <string name="macro_new">Nova</string>
+    <string name="macro_close">Fechar</string>
+    <string name="macro_run">Executar</string>
+    <string name="macro_edit">Editar</string>
+    <string name="macro_delete">Excluir</string>
+    <string name="macro_save">Salvar</string>
+    <string name="macro_name">Nome</string>
+    <string name="macro_steps">Passos (um por linha)</string>
+    <string name="macro_hint">ctrl+c, win+r, f5\nwait: 300\ntext: olá mundo</string>
+    <string name="macro_invalid">Dê um nome e pelo menos um passo</string>
+    <string name="macro_saved">Macro salva</string>
+    <string name="macro_deleted">Macro excluída</string>
+    <string name="macro_blocked">Indisponível durante o UAC</string>
 </resources>
