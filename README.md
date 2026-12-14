@@ -1076,6 +1076,8 @@ serve para publicar. A chave usada na 2.0.0 foi aposentada.
 | Bandeja não aparece | `pystray`/`Pillow` ausentes ou `--no-tray`. O aviso de conexão continua no console e no log |
 | "TLS 1.3 exige Android 10+" | Aparelho antigo: o app exige Android 10 (API 29) ou mais novo e recusa a instalação em versões anteriores |
 | "o PC nao aceitou TLS 1.3" | O servidor está com `--no-tls` ou é uma versão antiga. Rode o `server.py` atualizado, sem `--no-tls` |
+| Windows avisa "editor desconhecido" ao abrir o `.exe` | O executável não tem assinatura Authenticode. Confira o SHA-256 publicado na release com `Get-FileHash`; o aviso do SmartScreen é o mesmo |
+| Som do PC diz "atualize o servidor" | O `.exe` no PC é anterior ao áudio. Troque pelo executável da mesma versão do app (`audio_ok` no `SCREEN`) |
 
 ## Limitações conhecidas
 

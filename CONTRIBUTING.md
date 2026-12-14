@@ -107,6 +107,11 @@ Ao mexer em TLS, pinning, PIN, tokens de pareamento ou credenciais de aparelho,
 rode `server/test_pair.py` e os testes de integração, e explique no PR qual
 propriedade de segurança a mudança preserva.
 
+## Lançando uma versão
+
+O bump de versão, o ensaio do `release.yml` sem tag e a publicação estão em
+[RELEASING.md](RELEASING.md). Mergear um PR não publica nada.
+
 ## Licença
 
 Ao contribuir, você concorda que sua contribuição será distribuída sob a
