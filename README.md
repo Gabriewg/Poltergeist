@@ -188,6 +188,7 @@ antiga. Só o link novo, `poltergeist://`, é gerado daqui em diante.
 │   ├── test_clip.py            # testes da área de transferência (sem celular)
 │   ├── test_audio.py           # testes do áudio (formato WASAPI e Opus)
 │   ├── test_pipeline.py        # testes da thread de captura do H.264
+│   ├── test_quality.py         # testes da qualidade adaptativa (latência)
 │   ├── test_pair.py            # testes do pareamento por QR e da credencial
 │   ├── bench*.py               # benchmarks de captura/codificação
 │   └── requirements.txt
@@ -551,7 +552,7 @@ Toda mensagem nos dois sentidos:
 | `0x10` HELLO | app → servidor | JSON `{v:4, name, width, quality, fps, bitrate, video, clip?, clip_auto?, mac}` + `pid` (QR) ou `device` (aparelho) |
 | `0x11` INPUT | app → servidor | JSON do evento |
 | `0x12` INFO | servidor → app | JSON `{warn?, on?, error?}` (aviso não fatal ou erro fatal) |
-| `0x13/0x14` PING/PONG | ambos | JSON `{ts}` (latência) |
+| `0x13/0x14` PING/PONG | ambos | JSON `{ts}` e, do app novo, `{ts,rtt}` (latência medida) |
 | `0x15` CHALLENGE | servidor → app | JSON `{v, kdf, iter, salt, nonce, auth}` |
 | `0x16` PAIR_OK | servidor → app | JSON `{v, id, key, name}` (credencial do aparelho, só no pareamento) |
 | `0x17` VIDEO_H264 | servidor → app | `[2 bytes cursorX][2 bytes cursorY][1 byte flags][Annex-B]` (bit0 = keyframe) |
@@ -627,6 +628,18 @@ maior custo entre captura e encode não couber no intervalo por duas janelas de
 `SCREEN` com `auto: true`. Ao trocar de codec, monitor ou entrar/sair do UAC, a
 thread de captura é encerrada e a câmera/mss é recriada pelo próximo caminho —
 os objetos DXGI/mss só são tocados pela thread que os criou.
+
+Além do custo de captura/encode, a qualidade reage à **latência medida no app**.
+O app já pinga o PC a cada ~2,2 s para mostrar o ping; agora manda o RTT medido
+junto do próximo ping (`{"t":"ping","ts":…,"rtt":132}`) e o servidor guarda a
+última medida (vale por 6 s). A cada janela de 2 s do vídeo H.264:
+
+- RTT acima de **220 ms** por duas janelas: desce um degrau (bitrate a 70%,
+  depois 30 fps), com piso de 1,5 Mbps;
+- RTT abaixo de **90 ms** por seis janelas: sobe um degrau de volta até o preset;
+- entre 90 e 220 ms: mantém (histerese, para não oscilar);
+- app antigo, que não manda `rtt`: o backlog local vale como sinal ruim (desce
+  um degrau), mas nunca sobe sozinho.
 
 Trocar o preset em tempo real reancora o encoder: o servidor força um keyframe e
 reenvia o SPS/PPS, e o app reconfigura o decoder e refaz o enquadramento. Isso
@@ -800,6 +813,13 @@ sem abrir a tela):
 .venv\Scripts\python.exe test_pipeline.py
 ```
 
+Testes da qualidade adaptativa pela latência (degraus do RTT, histerese, piso
+de bitrate e o ping do app guardando a medida; não usam rede nem celular):
+
+```powershell
+.venv\Scripts\python.exe test_quality.py
+```
+
 Testes do serviço (Fases 1 e 2: enquadramento, protocolo, SDDL, identidade,
 configuração, máquina de estados, gate do `consent.exe` com backend falso,
 interruptor em tempo real, conversão do quadro e um round-trip real no named
@@ -816,10 +836,10 @@ Lint (as mesmas regras que rodam no CI):
 .venv\Scripts\python.exe -m ruff check .
 ```
 
-O CI (`.github/workflows/ci.yml`) roda o lint e os seis conjuntos de testes:
-os **66** sem celular (20 do pareamento, 22 do canal de arquivos, 5 da área de
-transferência, 10 do áudio e 9 do pipeline H.264) e os testes do serviço
-(Fases 1–2), em cada PR e push na `main`.
+O CI (`.github/workflows/ci.yml`) roda o lint e os sete conjuntos de testes:
+os **98** sem celular (20 do pareamento, 22 do canal de arquivos, 5 da área de
+transferência, 10 do áudio, 9 do pipeline H.264 e 32 da qualidade adaptativa) e
+os testes do serviço (Fases 1–2), em cada PR e push na `main`.
 
 Validação em aparelho real (Moto G86 5G, Android 16) por USB com `adb reverse`:
 envio e recebimento de pastas com subpastas nos dois sentidos, SHA-256 dos
@@ -1046,7 +1066,8 @@ aviso atual e **nunca** transmite a tela de bloqueio.
       botões que crescem com a fonte grande do sistema (alvos de toque e
       descrições principais já ajustados; falta o teste manual com TalkBack)
 - [x] Reconexão automática no app quando a rede cai
-- [ ] Qualidade de vídeo adaptativa pela latência medida
+- [x] Qualidade de vídeo adaptativa pela latência medida (RTT do ping; desce
+      bitrate/fps com histerese e volta ao preset quando a rede melhora)
 - [x] Derrubar a sessão na hora ao revogar um aparelho
 - [x] TLS 1.3 com certificado local e pinning da chave pública
 - [x] PIN por desafio-resposta + rate limit persistente

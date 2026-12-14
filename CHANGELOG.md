@@ -33,6 +33,12 @@ O histórico detalhado de cada mudança fica no `git log`.
   inteiro. O caminho JPEG/UAC continua serial. A qualidade adaptativa agora
   considera o maior custo entre captura e encode (antes só o encode) e cai de
   1080p60 para 720p60/720p30 quando não cabe no intervalo.
+- **Qualidade adaptativa pela latência**: o app manda o RTT medido junto do ping
+  (`{"t":"ping","ts":…,"rtt":…}`) e o servidor, a cada 2 s de vídeo, desce um
+  degrau (bitrate a 70% e depois 30 fps, piso de 1,5 Mbps) quando o RTT passa de
+  220 ms e sobe de volta ao preset depois de seis janelas abaixo de 90 ms. App
+  antigo (sem `rtt`) continua usando o backlog local como sinal e não sobe
+  sozinho. Histerese entre 90 e 220 ms evita oscilar.
 
 ### Hardening
 

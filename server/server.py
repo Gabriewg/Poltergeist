@@ -93,6 +93,7 @@ from PIL import Image
 import security
 import wininput
 import clipboard
+import quality
 from files import FileService, MSG_FILES_AVAILABLE
 
 try:
@@ -1154,6 +1155,13 @@ class Session:
     monitor: int = 1
     video: str = "jpeg"          # "h264" ou "jpeg"
     bitrate: int = 4_000_000
+    preset_fps: int = 30         # o que o app pediu (teto da adaptacao)
+    preset_bitrate: int = 4_000_000
+    rtt_ms: float = 0.0          # ultima latencia medida pelo app
+    rtt_at: float = 0.0          # quando essa medida chegou
+    gov: "quality.LatencyGovernor" = field(
+        default_factory=lambda: quality.LatencyGovernor()
+    )
     auto_level: int = 0          # 0 = original; 1 = 720p60; 2 = 720p30
     monitors: list[dict] = field(default_factory=list)
     key_request: bool = False    # app pediu IDR (perda/reconexao do decoder)
@@ -1863,6 +1871,7 @@ class Server:
         janela = time.perf_counter()
         janela_frames = 0
         janela_work = 0.0
+        janela_congestionada = False
         strikes = 0
         ultimo_pacote = time.perf_counter()
 
@@ -1913,6 +1922,7 @@ class Server:
                     resend_csd = True
 
                 if conn.backlog() > FLOW_HIGH_BYTES:
+                    janela_congestionada = True
                     if not congested:
                         congested = True
                         log(
@@ -2044,6 +2054,36 @@ class Server:
                 # ---- adaptacao automatica (so em 60 fps acima de 720p)
                 agora = time.perf_counter()
                 if agora - janela >= 2.0:
+                    # Latencia medida no app (RTT do ping). Sem medida recente
+                    # fica None e a congestao local vale como sinal.
+                    rtt = None
+                    if session.rtt_at and agora - session.rtt_at <= 6.0:
+                        rtt = session.rtt_ms
+                    comando = session.gov.feed(rtt, congested=janela_congestionada)
+                    if comando:
+                        fps_alvo, bit_alvo = quality.target(
+                            session.preset_fps,
+                            session.preset_bitrate,
+                            session.gov.step,
+                        )
+                        if session.auto_level >= 2:
+                            # O encoder ja' pediu 30 fps: a latencia nao sobe isso.
+                            fps_alvo = min(fps_alvo, 30)
+                        if (fps_alvo, bit_alvo) != (session.fps, session.bitrate):
+                            mudou_fps = fps_alvo != session.fps
+                            session.fps, session.bitrate = fps_alvo, bit_alvo
+                            interval = 1.0 / max(1, session.fps)
+                            force_key = True
+                            sinal = f"{rtt:.0f} ms" if rtt else "rede congestionada"
+                            log(
+                                f"video: latencia {sinal}; degrau "
+                                f"{session.gov.step} = {session.fps} fps "
+                                f"{session.bitrate // 1000} kbps"
+                            )
+                            # So' avisa no app quando algo visivel muda.
+                            self._send_screen(conn, session, auto=mudou_fps)
+                    janela_congestionada = False
+
                     if janela_frames > 0:
                         media = janela_work / janela_frames
                         # Captura e encode agora correm em paralelo: o custo do
@@ -2070,6 +2110,10 @@ class Server:
                             session.bitrate = 4_000_000
                             session.auto_level = 2
                             destino = "720p30"
+                        # Nova base: a latencia escala a partir daqui.
+                        session.preset_bitrate = session.bitrate
+                        session.preset_fps = session.fps
+                        session.gov.reset()
                         interval = 1.0 / max(1, session.fps)
                         strikes = 0
                         force_key = True
@@ -2230,6 +2274,12 @@ class Server:
         elif kind == "kt":  # texto digitado
             self.keyboard.type_text(str(msg.get("text", "")))
         elif kind == "ping":  # latencia (o app manda junto dos eventos)
+            # O app novo mede o RTT dele e manda o valor; app antigo so' manda
+            # o `ts`. Guardar permite a qualidade adaptativa reagir a' rede.
+            rtt = msg.get("rtt")
+            if isinstance(rtt, (int, float)) and 0 < rtt <= 10_000:
+                session.rtt_ms = float(rtt)
+                session.rtt_at = time.perf_counter()
             await conn.send(MSG_PONG, json.dumps({"ts": msg.get("ts", 0)}).encode())
         elif kind == "audio":  # som do PC: liga/desliga a captura nesta sessao
             ligado = bool(msg.get("on"))
@@ -2252,8 +2302,10 @@ class Server:
                 session.quality = max(20, min(95, int(msg["quality"])))
             if "fps" in msg:
                 session.fps = max(5, min(60, int(msg["fps"])))
+                session.preset_fps = session.fps
             if "bitrate" in msg:
                 session.bitrate = max(500_000, min(20_000_000, int(msg["bitrate"])))
+                session.preset_bitrate = session.bitrate
             novo_video = None
             if "video" in msg:
                 escolha = str(msg["video"]).strip().lower()
@@ -2264,8 +2316,13 @@ class Server:
                 if escolha and escolha != session.video:
                     session.video = escolha
                     novo_video = escolha
-            # Troca de preset pelo usuario: volta ao topo da adaptacao.
+            # Troca de preset pelo usuario: volta ao topo da adaptacao (custo e
+            # latencia), com o novo preset como teto.
             session.auto_level = 0
+            session.gov.reset()
+            session.fps, session.bitrate = quality.target(
+                session.preset_fps, session.preset_bitrate, 0
+            )
             # Pede um keyframe ja' na proxima captura. O encoder le a nova
             # resolucao/codec dentro de `capture_h264`; sem isso, com a tela
             # parada ele nao reconfigura e o app continua exibindo o ultimo
@@ -2672,6 +2729,9 @@ class Server:
                 500_000,
                 20_000_000,
             )
+            # Preset do app: teto da adaptacao por custo e por latencia.
+            session.preset_fps = session.fps
+            session.preset_bitrate = session.bitrate
             # Area de transferencia: so' quando o app anuncia (0x1A). App
             # antigo continua sem receber nada deste canal.
             session.clip = bool(hello.get("clip")) and clipboard.available()
