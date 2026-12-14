@@ -25,6 +25,14 @@ O histórico detalhado de cada mudança fica no `git log`.
   (`0x1C AUDIO`/`0x1D AUDIO_CFG`). O app decodifica com **MediaCodec** e toca em
   **AudioTrack**; pacotes atrasados são descartados em vez de acumular latência.
   Sem dispositivo de saída o PC responde `ok:false` e o vídeo continua normal.
+- **Pipeline de vídeo H.264**: a captura passou para uma thread própria que
+  mantém só o quadro mais novo, enquanto o encode roda em outra. Captura e
+  encode ficam sobrepostos e, se o encoder atrasar, o quadro velho é descartado
+  em vez de enfileirado, então a taxa passa a ser limitada pelo mais lento dos
+  dois. A conexão é avisada quando chega quadro novo, sem esperar o intervalo
+  inteiro. O caminho JPEG/UAC continua serial. A qualidade adaptativa agora
+  considera o maior custo entre captura e encode (antes só o encode) e cai de
+  1080p60 para 720p60/720p30 quando não cabe no intervalo.
 
 ### Hardening
 

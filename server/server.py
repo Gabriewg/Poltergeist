@@ -299,6 +299,16 @@ class VideoChunk:
     work_ms: float
 
 
+@dataclass
+class RawFrame:
+    """Quadro cru entregue pela thread de captura ao encoder."""
+
+    arr: "np.ndarray | None"
+    is_bgr: bool
+    changed: bool
+    at: float
+
+
 class VideoUnavailable(RuntimeError):
     """O encoder H.264 falhou; a sessao deve voltar para JPEG."""
 
@@ -309,6 +319,16 @@ class Grabber:
 
     def __init__(self, use_gpu: bool = True) -> None:
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="captura")
+        # H.264: thread propria de captura, sobreposta ao encode. O encode
+        # continua no `_pool`; a camera/mss pertence a' thread que os criou,
+        # entao trocar de caminho fecha os objetos na thread antiga.
+        self._feeder: threading.Thread | None = None
+        self._feeder_stop = threading.Event()
+        self._feeder_lock = threading.Lock()
+        self._feeder_latest: RawFrame | None = None
+        self._feeder_seq = 0
+        self._feeder_fps = 60
+        self._feeder_notify = None
         self._mss: "mss.mss | None" = None
         self._cam = None
         self._cam_output: int | None = None
@@ -316,6 +336,7 @@ class Grabber:
         self.monitor_index = 1
         self.bbox = (0, 0, 1920, 1080)
         self.last_grab_ms = 0.0
+        self.last_capture_ms = 0.0
         self.backend = "gdi" if self._gpu_disabled else "dxgi"
         self._cache: bytes | None = None
         self._cache_kw: tuple[int, int] = (0, 0)
@@ -382,6 +403,7 @@ class Grabber:
         comtypes/dxcam rodem no shutdown e cuspam "access violation".
         """
         try:
+            self._stop_feeder_blocking()
             self._pool.submit(self._release).result(5)
         except Exception:  # noqa: BLE001
             pass
@@ -528,6 +550,142 @@ class Grabber:
         return await loop.run_in_executor(
             self._pool, self._capture_h264, width, fps, bitrate, force_key
         )
+
+    async def prepare_h264_capture(self) -> None:
+        """Sobe a thread de captura, dona exclusiva de camera e mss.
+
+        Os objetos sao fechados na thread antiga (`_pool`) antes: o dxcam/mss
+        fica preso a' thread que o criou, e a thread de captura passa a ser o
+        unico lugar que toca neles enquanto o H.264 esta' ativo.
+        """
+        if self._feeder is not None and self._feeder.is_alive():
+            return
+        loop = asyncio.get_running_loop()
+        await loop.run_in_executor(self._pool, self._release_capture_objects)
+        self._feeder_stop = threading.Event()
+        self._feeder = threading.Thread(
+            target=self._feed_loop, name="pg-captura-h264", daemon=True
+        )
+        self._feeder.start()
+
+    async def stop_h264_feeder(self) -> None:
+        """Encerra a thread de captura e espera ela soltar camera/mss."""
+        if self._feeder is None:
+            return
+        await asyncio.to_thread(self._stop_feeder_blocking)
+
+    def _release_capture_objects(self) -> None:
+        """Fecha camera e mss na thread atual (deve ser a dona deles)."""
+        self._drop_camera()
+        if self._mss is not None:
+            try:
+                self._mss.close()
+            except Exception:  # noqa: BLE001 - fechar nunca derruba o video
+                pass
+            self._mss = None
+
+    def _stop_feeder_blocking(self) -> None:
+        self._feeder_stop.set()
+        thread = self._feeder
+        if (
+            thread is not None
+            and thread.is_alive()
+            and thread is not threading.current_thread()
+        ):
+            thread.join(timeout=CAPTURE_TIMEOUT + 1.0)
+            if thread.is_alive():
+                log("thread de captura H.264 nao encerrou a tempo")
+        self._feeder = None
+
+    def set_feeder_fps(self, fps: int) -> None:
+        self._feeder_fps = max(5, min(120, int(fps)))
+
+    def set_feeder_notify(self, callback) -> None:
+        """Avisa a conexao quando a thread de captura tem um quadro novo.
+
+        Chamado da thread de captura; o servidor agenda o `Event.set()` no loop
+        com `call_soon_threadsafe`. Sem isso o laco esperaria o intervalo
+        inteiro e poderia consumir so' metade dos quadros a 60 fps.
+        """
+        self._feeder_notify = callback
+
+    def latest_h264_frame(self) -> tuple[RawFrame | None, int]:
+        with self._feeder_lock:
+            return self._feeder_latest, self._feeder_seq
+
+    def h264_capture_alive(self) -> bool:
+        """A thread de captura H.264 esta' viva?"""
+        return self._feeder is not None and self._feeder.is_alive()
+
+    async def encode_h264_frame(
+        self, raw: RawFrame, width: int, fps: int, bitrate: int, force_key: bool
+    ) -> VideoChunk:
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(
+            self._pool,
+            self._encode_h264,
+            raw,
+            width,
+            fps,
+            bitrate,
+            force_key,
+        )
+
+    def _feed_loop(self) -> None:
+        """Captura continua: guarda so' o quadro mais novo para o encoder.
+
+        A captura de um quadro acontece enquanto o encoder processa o anterior.
+        Se o encoder atrasar, os quadros velhos sao substituidos (nunca
+        enfileirados), entao o video nao acumula latencia.
+        """
+        next_at = time.perf_counter()
+        erro_at = 0.0
+        try:
+            while not self._feeder_stop.is_set():
+                agora = time.perf_counter()
+                intervalo = 1.0 / max(1, self._feeder_fps)
+                if agora - next_at > intervalo * 4:
+                    next_at = agora
+                try:
+                    t_captura = time.perf_counter()
+                    arr, is_bgr, mudou = self._acquire(heartbeat=True)
+                    self.last_capture_ms = (time.perf_counter() - t_captura) * 1000.0
+                except Exception as exc:  # noqa: BLE001 - captura nao derruba a sessao
+                    agora = time.perf_counter()
+                    if agora - erro_at >= 5.0:
+                        erro_at = agora
+                        log(f"captura H.264 falhou: {exc!r}")
+                    next_at = time.perf_counter() + 0.05
+                    self._feeder_stop.wait(0.05)
+                    continue
+                quadro = RawFrame(arr, is_bgr, mudou, time.perf_counter())
+                with self._feeder_lock:
+                    self._feeder_latest = quadro
+                    self._feeder_seq += 1
+                if self._feeder_notify is not None:
+                    try:
+                        self._feeder_notify()
+                    except Exception:  # noqa: BLE001 - aviso nunca para a captura
+                        pass
+                next_at += intervalo
+                self._feeder_wait(next_at)
+        finally:
+            # Camera/mss so' podem ser soltos na thread que os criou.
+            self._release_capture_objects()
+
+    def _feeder_wait(self, next_at: float) -> None:
+        while not self._feeder_stop.is_set():
+            delay = next_at - time.perf_counter()
+            if delay <= 0:
+                return
+            # Mesmo motivo do `_sleep_until`: o timer do Windows arredonda
+            # sleeps curtos; girar o ultimo milissegundo mantem 60 fps.
+            if delay > 0.002:
+                self._feeder_stop.wait(delay - 0.002)
+            else:
+                while time.perf_counter() < next_at and not self._feeder_stop.is_set():
+                    pass
+                return
 
     def invalidate_video(self) -> None:
         """Forca a proxima captura H.264 a reabrir o encoder (troca de codec)."""
@@ -772,9 +930,25 @@ class Grabber:
     def _capture_h264(
         self, width: int, fps: int, bitrate: int, force_key: bool
     ) -> VideoChunk:
-        t0 = time.perf_counter()
         arr, is_bgr, mudou = self._acquire(heartbeat=True)
+        return self._encode_h264(
+            RawFrame(arr, is_bgr, mudou, time.perf_counter()),
+            width,
+            fps,
+            bitrate,
+            force_key,
+        )
 
+    def _encode_h264(
+        self,
+        raw: RawFrame,
+        width: int,
+        fps: int,
+        bitrate: int,
+        force_key: bool,
+    ) -> VideoChunk:
+        t0 = time.perf_counter()
+        arr, is_bgr, mudou = raw.arr, raw.is_bgr, raw.changed
         if not mudou:
             if force_key and self._last_arr is not None:
                 # mesmos pixels, mas precisamos empurrar o IDR para fora da
@@ -1667,9 +1841,8 @@ class Server:
             await asyncio.sleep(wait if wait > 0 else 0.01)
 
     async def _stream_h264(self, conn: Conn, session: Session) -> None:
-        """Video H.264 com pacing absoluto e sem descartar pacotes codificados."""
+        """Video H.264: captura sobreposta ao encode, sempre no quadro mais novo."""
         interval = 1.0 / max(1, session.fps)
-        deadline = time.perf_counter()
         last_cursor: tuple[int, int] | None = None
         frames = 0
         mark = time.perf_counter()
@@ -1697,153 +1870,217 @@ class Server:
             f"video H.264: {self.encoder} | {session.width}px "
             f"{session.fps}fps {session.bitrate // 1000} kbps"
         )
+        try:
+            await self.grabber.prepare_h264_capture()
+        except Exception as exc:  # noqa: BLE001 - sem a thread, cai para JPEG
+            raise VideoUnavailable(f"captura em thread falhou: {exc!r}") from exc
 
-        while True:
-            if session.video != "h264":
-                # O app pediu JPEG: sai para o dispatcher trocar de codec.
-                return
-            if self.secure is not None and self.secure.video_active():
-                # UAC: o dispatcher passa a usar os quadros do agente.
-                return
-            agora = time.perf_counter()
-            # Relê o preset a cada quadro: trocar de 60 para 30 fps nao pode
-            # continuar enviando no ritmo antigo.
-            interval = 1.0 / max(1, session.fps)
-            if agora - deadline > interval * 4:
-                # pausa longa (suspensao/congestao): reancora sem rajada
-                deadline = agora
+        # Consome o quadro mais novo deixado pela thread de captura. Se ela ja'
+        # tiver capturado outro durante o encode, o antigo e' descartado: o
+        # atraso nunca acumula e captura/encode ficam sobrepostos.
+        last_seq = -1
+        loop = asyncio.get_running_loop()
+        frame_event = asyncio.Event()
 
-            warning_seq, warning_sent = await self._send_warning(
-                conn, warning_seq, warning_sent
-            )
-
-            if session.key_request:
-                session.key_request = False
-                force_key = True
-                resend_csd = True
-
-            if conn.backlog() > FLOW_HIGH_BYTES:
-                if not congested:
-                    congested = True
-                    log(
-                        f"rede lenta ({conn.backlog() // 1024} KB na fila); "
-                        "pulando captura H.264"
-                    )
-                # Pular antes de codificar e' seguro: o encoder continua a
-                # referencia no ultimo quadro que recebeu. So nao se descarta
-                # pacote ja codificado.
-                force_key = True
-                deadline += interval
-                await self._sleep_until(deadline)
-                continue
-            if congested:
-                congested = False
-                log("rede recuperada")
-
+        def _novo_quadro() -> None:
             try:
-                chunk = await asyncio.wait_for(
-                    self.grabber.capture_h264(
-                        session.width, session.fps, session.bitrate, force_key
-                    ),
-                    timeout=CAPTURE_TIMEOUT,
+                loop.call_soon_threadsafe(frame_event.set)
+            except RuntimeError:
+                # Loop fechado: a conexao ja' caiu.
+                pass
+
+        self.grabber.set_feeder_notify(_novo_quadro)
+        try:
+            while True:
+                if session.video != "h264":
+                    # O app pediu JPEG: sai para o dispatcher trocar de codec.
+                    return
+                if self.secure is not None and self.secure.video_active():
+                    # UAC: o dispatcher passa a usar os quadros do agente.
+                    return
+                # Relê o preset a cada quadro: trocar de 60 para 30 fps nao pode
+                # continuar enviando no ritmo antigo.
+                interval = 1.0 / max(1, session.fps)
+                self.grabber.set_feeder_fps(session.fps)
+
+                warning_seq, warning_sent = await self._send_warning(
+                    conn, warning_seq, warning_sent
                 )
-            except TimeoutError:
-                # Troca para o desktop seguro: reancora e deixa o dispatcher
-                # ver o UAC no proximo laco (o aviso ja' sai antes da captura).
-                force_key = True
-                deadline = time.perf_counter()
-                continue
-            force_key = False
 
-            csd = chunk.csd
-            if csd is None and resend_csd:
-                csd = self.grabber.current_csd()
-            if csd is not None and h264 is not None and chunk.width >= 16:
-                await conn.send(
-                    MSG_VIDEO_CONFIG,
-                    h264.csd_for(chunk.width, chunk.height, csd),
-                    drain=False,
-                )
-                resend_csd = False
-
-            nx, ny = self._cursor_norm(self.grabber.bbox)
-            drain = conn.backlog() < FLOW_LOW_BYTES
-            if last_cursor != (nx, ny):
-                await conn.send(MSG_CURSOR, struct.pack(">HH", nx, ny), drain=drain)
-                last_cursor = (nx, ny)
-
-            if chunk.packets:
-                agora_pacote = time.perf_counter()
-                silencio = agora_pacote - ultimo_pacote
-                if silencio >= 0.5:
-                    # Diagnostico barato: mostra quando o video acorda depois de
-                    # um periodo parado (util para "tela travada" no uso real).
-                    log(
-                        f"video retomou apos {silencio:.1f}s parado "
-                        f"({len(chunk.packets)} pacotes, {self.grabber.backend})"
-                    )
-                if self._input_at and agora_pacote - self._input_at < 2.0:
-                    atraso = (agora_pacote - self._input_at) * 1000
-                    log(f"resposta a entrada: {atraso:.0f} ms ({self.grabber.backend})")
-                    self._input_at = 0.0
-                ultimo_pacote = agora_pacote
-                header = struct.pack(">HHB", nx, ny, 1 if chunk.keyframe else 0)
-                for pacote in chunk.packets:
-                    await conn.send(MSG_VIDEO_H264, header + pacote, drain=False)
-                frames += len(chunk.packets)
-
-                janela_frames += 1
-                janela_work += chunk.work_ms
-
-                if frames >= 120:
-                    elapsed = time.perf_counter() - mark
-                    kb = sum(len(p) for p in chunk.packets) / 1024
-                    log(
-                        f"video H.264: {frames / max(elapsed, 0.001):4.1f} fps "
-                        f"| {chunk.width}x{chunk.height} "
-                        f"| {self.grabber.backend} "
-                        f"| {chunk.work_ms:4.1f} ms | {kb:5.1f} KB/bloco"
-                    )
-                    frames = 0
-                    mark = time.perf_counter()
-
-            # ---- adaptacao automatica (so em 60 fps acima de 720p)
-            agora = time.perf_counter()
-            if agora - janela >= 2.0:
-                if janela_frames > 0:
-                    media = janela_work / janela_frames
-                    # margem de 10%: 1080p60 nesta classe de maquina fica em
-                    # 9-17 ms sem escala e estoura com frequencia.
-                    ruim = media > interval * 1000.0 * 0.90
-                    if ruim:
-                        strikes += 1
-                    else:
-                        strikes = 0
-                pode_cair = session.fps >= 60 and (
-                    session.width > 1280 or session.auto_level == 1
-                ) and session.auto_level < 2
-                if strikes >= 2 and pode_cair:
-                    if session.auto_level == 0:
-                        session.width = 1280
-                        session.bitrate = 6_000_000
-                        session.auto_level = 1
-                        destino = "720p60"
-                    else:
-                        session.fps = 30
-                        session.bitrate = 4_000_000
-                        session.auto_level = 2
-                        destino = "720p30"
-                    interval = 1.0 / max(1, session.fps)
-                    strikes = 0
+                if session.key_request:
+                    session.key_request = False
                     force_key = True
-                    log(f"video: nao acompanhou 60 fps; caindo para {destino}")
-                    self._send_screen(conn, session, auto=True)
-                janela = agora
-                janela_frames = 0
-                janela_work = 0.0
+                    resend_csd = True
 
-            deadline += interval
-            await self._sleep_until(deadline)
+                if conn.backlog() > FLOW_HIGH_BYTES:
+                    if not congested:
+                        congested = True
+                        log(
+                            f"rede lenta ({conn.backlog() // 1024} KB na fila); "
+                            "pulando captura H.264"
+                        )
+                    # A thread de captura continua rodando: ao recuperar, o
+                    # proximo quadro consumido ja' e' o mais novo da tela.
+                    force_key = True
+                    last_seq = -1
+                    await self._sleep_until(time.perf_counter() + interval)
+                    continue
+                if congested:
+                    congested = False
+                    log("rede recuperada")
+
+                raw, seq = self.grabber.latest_h264_frame()
+                if raw is None or seq == last_seq:
+                    # Nao ha' quadro novo ainda: espera o aviso da thread de
+                    # captura em vez de dormir um intervalo inteiro (a 60 fps
+                    # isso consumiria so' metade dos quadros).
+                    nx, ny = self._cursor_norm(self.grabber.bbox)
+                    if last_cursor != (nx, ny):
+                        await conn.send(
+                            MSG_CURSOR,
+                            struct.pack(">HH", nx, ny),
+                            drain=conn.backlog() < FLOW_LOW_BYTES,
+                        )
+                        last_cursor = (nx, ny)
+                    frame_event.clear()
+                    raw, seq = self.grabber.latest_h264_frame()
+                    if raw is None or seq == last_seq:
+                        try:
+                            await asyncio.wait_for(
+                                frame_event.wait(), timeout=interval * 2
+                            )
+                        except TimeoutError:
+                            pass
+                        raw, seq = self.grabber.latest_h264_frame()
+                    if raw is None or seq == last_seq:
+                        # Captura travada/indisponivel: religa a thread se ela
+                        # morreu (outra conexao pode ter encerrado) e nao gira
+                        # em falso.
+                        if not self.grabber.h264_capture_alive():
+                            try:
+                                await self.grabber.prepare_h264_capture()
+                                self.grabber.set_feeder_notify(_novo_quadro)
+                                self.grabber.set_feeder_fps(session.fps)
+                            except Exception as exc:  # noqa: BLE001
+                                raise VideoUnavailable(
+                                    f"captura em thread falhou: {exc!r}"
+                                ) from exc
+                        await self._sleep_until(
+                            time.perf_counter() + min(interval, 0.05)
+                        )
+                        continue
+                last_seq = seq
+
+                nx, ny = self._cursor_norm(self.grabber.bbox)
+                drain = conn.backlog() < FLOW_LOW_BYTES
+                if last_cursor != (nx, ny):
+                    await conn.send(MSG_CURSOR, struct.pack(">HH", nx, ny), drain=drain)
+                    last_cursor = (nx, ny)
+
+                if not raw.changed and not force_key:
+                    # Tela parada e sem keyframe pendente: nao ha' o que codificar.
+                    continue
+
+                try:
+                    chunk = await asyncio.wait_for(
+                        self.grabber.encode_h264_frame(
+                            raw, session.width, session.fps, session.bitrate, force_key
+                        ),
+                        timeout=CAPTURE_TIMEOUT,
+                    )
+                except TimeoutError:
+                    # Troca para o desktop seguro: deixa o dispatcher ver o UAC
+                    # no proximo laco (o aviso ja' sai antes da captura).
+                    force_key = True
+                    continue
+                force_key = False
+
+                csd = chunk.csd
+                if csd is None and resend_csd:
+                    csd = self.grabber.current_csd()
+                if csd is not None and h264 is not None and chunk.width >= 16:
+                    await conn.send(
+                        MSG_VIDEO_CONFIG,
+                        h264.csd_for(chunk.width, chunk.height, csd),
+                        drain=False,
+                    )
+                    resend_csd = False
+
+                if chunk.packets:
+                    agora_pacote = time.perf_counter()
+                    silencio = agora_pacote - ultimo_pacote
+                    if silencio >= 0.5:
+                        # Diagnostico barato: mostra quando o video acorda depois de
+                        # um periodo parado (util para "tela travada" no uso real).
+                        log(
+                            f"video retomou apos {silencio:.1f}s parado "
+                            f"({len(chunk.packets)} pacotes, {self.grabber.backend})"
+                        )
+                    if self._input_at and agora_pacote - self._input_at < 2.0:
+                        atraso = (agora_pacote - self._input_at) * 1000
+                        log(f"resposta a entrada: {atraso:.0f} ms ({self.grabber.backend})")
+                        self._input_at = 0.0
+                    ultimo_pacote = agora_pacote
+                    header = struct.pack(">HHB", nx, ny, 1 if chunk.keyframe else 0)
+                    for pacote in chunk.packets:
+                        await conn.send(MSG_VIDEO_H264, header + pacote, drain=False)
+                    frames += len(chunk.packets)
+
+                    janela_frames += 1
+                    janela_work += chunk.work_ms
+
+                    if frames >= 120:
+                        elapsed = time.perf_counter() - mark
+                        kb = sum(len(p) for p in chunk.packets) / 1024
+                        log(
+                            f"video H.264: {frames / max(elapsed, 0.001):4.1f} fps "
+                            f"| {chunk.width}x{chunk.height} "
+                            f"| {self.grabber.backend} "
+                            f"| {chunk.work_ms:4.1f} ms | {kb:5.1f} KB/bloco"
+                        )
+                        frames = 0
+                        mark = time.perf_counter()
+
+                # ---- adaptacao automatica (so em 60 fps acima de 720p)
+                agora = time.perf_counter()
+                if agora - janela >= 2.0:
+                    if janela_frames > 0:
+                        media = janela_work / janela_frames
+                        # Captura e encode agora correm em paralelo: o custo do
+                        # quadro e' o maior dos dois, nao a soma.
+                        media = max(media, self.grabber.last_capture_ms)
+                        # margem de 10%: 1080p60 nesta classe de maquina fica em
+                        # 9-17 ms sem escala e estoura com frequencia.
+                        ruim = media > interval * 1000.0 * 0.90
+                        if ruim:
+                            strikes += 1
+                        else:
+                            strikes = 0
+                    pode_cair = session.fps >= 60 and (
+                        session.width > 1280 or session.auto_level == 1
+                    ) and session.auto_level < 2
+                    if strikes >= 2 and pode_cair:
+                        if session.auto_level == 0:
+                            session.width = 1280
+                            session.bitrate = 6_000_000
+                            session.auto_level = 1
+                            destino = "720p60"
+                        else:
+                            session.fps = 30
+                            session.bitrate = 4_000_000
+                            session.auto_level = 2
+                            destino = "720p30"
+                        interval = 1.0 / max(1, session.fps)
+                        strikes = 0
+                        force_key = True
+                        log(f"video: nao acompanhou 60 fps; caindo para {destino}")
+                        self._send_screen(conn, session, auto=True)
+                    janela = agora
+                    janela_frames = 0
+                    janela_work = 0.0
+        finally:
+            self.grabber.set_feeder_notify(None)
+            await self.grabber.stop_h264_feeder()
 
     def _send_screen(self, conn: Conn, session: Session, *, auto: bool = False) -> None:
         """Agenda o SCREEN (a conexao ja existe); nao segura o loop de video."""
