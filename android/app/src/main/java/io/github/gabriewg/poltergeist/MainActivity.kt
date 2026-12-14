@@ -168,6 +168,7 @@ class MainActivity : Activity(), RemoteView.Listener {
     private lateinit var audioBtn: TextView
     private lateinit var macrosBtn: TextView
     private lateinit var recentesBtn: TextView
+    private lateinit var recentesCardBtn: TextView
     private var macroDialog: AlertDialog? = null
     private var recentesDialog: AlertDialog? = null
 
@@ -443,6 +444,7 @@ class MainActivity : Activity(), RemoteView.Listener {
             closeMenus()
             showRecentesDialog()
         }
+        recentesCardBtn.setOnClickListener { showRecentesDialog() }
         menuScrim.setOnClickListener { closeMenus() }
         filesOpenBtn.setOnClickListener { openDownloads() }
         filesCloseBtn.setOnClickListener { hideFilesPanel() }
@@ -521,6 +523,7 @@ class MainActivity : Activity(), RemoteView.Listener {
         audioBtn = findViewById(R.id.audioBtn)
         macrosBtn = findViewById(R.id.macrosBtn)
         recentesBtn = findViewById(R.id.recentesBtn)
+        recentesCardBtn = findViewById(R.id.recentesCardBtn)
 
         uacPanel = findViewById(R.id.uacPanel)
         uacProgram = findViewById(R.id.uacProgram)
@@ -994,6 +997,7 @@ class MainActivity : Activity(), RemoteView.Listener {
      * na primeira vez.
      */
     private fun updateLastPcCard() {
+        updateRecentesCard()
         val chave = profileKeys[profile]
         val host = prefs.getString("host_" + chave, "").orEmpty()
         val visto = prefs.getLong("ultimo_" + chave, 0L)
@@ -1036,11 +1040,20 @@ class MainActivity : Activity(), RemoteView.Listener {
         lastPcCard.visibility = View.VISIBLE
     }
 
+    /** Atalho para o historico na tela de conexao (some sem historico). */
+    private fun updateRecentesCard() {
+        recentesCardBtn.visibility =
+            if (loadRecentes().length() > 0) View.VISIBLE else View.GONE
+    }
+
     // --------------------------------------------------- recentes (historico)
 
     /** Guarda o PC desta sessao no historico: um toque volta para ele. */
     private fun rememberRecent(host: String, port: String, nome: String, dns: String) {
         if (host.isEmpty()) return
+        // Sessao USB (127.0.0.1/localhost) nao vira recente: o endereco e' o
+        // mesmo para qualquer PC e o cartao "ultimo PC" ja' cobre o caso.
+        if (host == "localhost" || host.startsWith("127.")) return
         val lista = loadRecentes()
         val novo = JSONObject()
             .put("h", host)
@@ -1056,12 +1069,27 @@ class MainActivity : Activity(), RemoteView.Listener {
             final.put(item)
         }
         prefs.edit().putString("recentes", final.toString()).apply()
+        updateRecentesCard()
     }
 
     private fun loadRecentes(): JSONArray = try {
         JSONArray(prefs.getString("recentes", "[]") ?: "[]")
     } catch (_: Exception) {
         JSONArray()
+    }
+
+    /** Conecta num PC do historico (encerrando a sessao atual, se houver). */
+    private fun connectRecent(host: String, porta: String, usb: Boolean) {
+        recentesDialog?.dismiss()
+        if (client != null) disconnect()
+        hostInput.setText(host)
+        portInput.setText(porta)
+        // Loopback e' USB; o resto e' rede (como no link do QR).
+        prefs.edit()
+            .putBoolean("modo_usb_" + profileKeys[profile], usb)
+            .apply()
+        syncLinkChips()
+        doConnect()
     }
 
     /** Historico de PCs: um toque conecta, toque longo remove. */
@@ -1115,15 +1143,7 @@ class MainActivity : Activity(), RemoteView.Listener {
                     alpha = 0.7f
                 })
                 linha.setOnClickListener {
-                    recentesDialog?.dismiss()
-                    hostInput.setText(host)
-                    portInput.setText(porta)
-                    // Loopback e' USB; o resto e' rede (como no link do QR).
-                    prefs.edit()
-                        .putBoolean("modo_usb_" + profileKeys[profile], host.startsWith("127."))
-                        .apply()
-                    syncLinkChips()
-                    doConnect()
+                    connectRecent(host, porta, host.startsWith("127."))
                 }
                 if (dns.isNotEmpty() && !host.equals(dns, ignoreCase = true)) {
                     // Segundo caminho: o nome estavel do Tailscale, que nao
@@ -1133,14 +1153,7 @@ class MainActivity : Activity(), RemoteView.Listener {
                         setPadding(dp(4), dp(8), dp(4), dp(4))
                         contentDescription = getString(R.string.recent_use_dns) + ": " + dns
                         setOnClickListener {
-                            recentesDialog?.dismiss()
-                            hostInput.setText(dns)
-                            portInput.setText(porta)
-                            prefs.edit()
-                                .putBoolean("modo_usb_" + profileKeys[profile], false)
-                                .apply()
-                            syncLinkChips()
-                            doConnect()
+                            connectRecent(dns, porta, usb = false)
                         }
                     })
                 }
@@ -1785,6 +1798,9 @@ class MainActivity : Activity(), RemoteView.Listener {
         val host = hostInput.text.toString().trim()
         val porta = portInput.text.toString().trim().ifEmpty { "8765" }
         val viaTailscale = host.startsWith("100.")
+        val porNome = host.isNotEmpty() &&
+            !host.contains(":") &&
+            !host.matches(Regex("^[0-9]{1,3}(\\.[0-9]{1,3}){3}$"))
         // Nome MagicDNS anunciado pelo PC: endereco que nao muda com o IP.
         val dns = prefs.getString("dns_" + profileKeys[profile], "").orEmpty()
         val dicaDns = if (dns.isNotEmpty() && !host.equals(dns, ignoreCase = true)) {
@@ -1794,6 +1810,10 @@ class MainActivity : Activity(), RemoteView.Listener {
         }
 
         return when {
+            message.contains("endereco invalido", ignoreCase = true) && porNome ->
+                "O celular não resolveu $host. Se é o nome do Tailscale, ligue o " +
+                    "Tailscale (MagicDNS) no celular e tente de novo."
+
             message.contains("muitas tentativas", ignoreCase = true) ->
                 "Muitas tentativas erradas. Espere o tempo indicado e confira o PIN."
 
