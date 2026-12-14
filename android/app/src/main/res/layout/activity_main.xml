@@ -800,6 +800,11 @@
                 android:text="@string/audio_off" />
 
             <TextView
+                android:id="@+id/recentesBtn"
+                style="@style/MenuRow"
+                android:text="@string/recentes" />
+
+            <TextView
                 android:id="@+id/macrosBtn"
                 style="@style/MenuRow"
                 android:text="@string/macros" />

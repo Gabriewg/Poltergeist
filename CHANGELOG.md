@@ -45,6 +45,12 @@ O histórico detalhado de cada mudança fica no `git log`.
   (`{"t":"macro","s":[…]}`), com 30 ms entre teclas; limites de 24 passos e 2 s
   por macro, e recusa durante o UAC. Fica salva no celular e app antigo continua
   igual (nunca manda esse tipo).
+- **Recentes e MagicDNS**: menu **⋯ → Recentes** com os últimos 8 PCs (um toque
+  reconecta, toque longo remove; salvo só no celular). O servidor lê o nome do
+  próprio PC no Tailscale uma vez (`tailscale status --json`, `Self.DNSName`) e
+  anuncia como `dns` no `SCREEN`; o app guarda e oferece “Conectar pelo nome do
+  Tailscale”, além de sugerir o nome na dica de falha. Sem Tailscale/CLI/timeout
+  a chave não aparece e nada muda; servidor antigo não manda e app antigo ignora.
 
 ### Hardening
 
