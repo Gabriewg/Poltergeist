@@ -56,6 +56,12 @@ O histórico detalhado de cada mudança fica no `git log`.
 
 ### Corrigido
 
+- **Estalos ao ligar o som**: o `AudioTrack` começava a tocar com o buffer
+  vazio e só 100 ms de folga, então o começo saía aos estalos (até 10
+  *underruns* na primeira década de segundos). Agora o buffer tem ~160 ms e a
+  reprodução espera 9 pacotes na fila antes de começar; medido no Moto G86, os
+  *underruns* ficaram em 0 durante 30 s de reprodução contínua.
+
 - **Som do PC "estourado"**: o WASAPI entrega o mix como **float32** dentro de
   `WAVEFORMATEXTENSIBLE`, mas as structs do `ctypes` não eram `_pack_`, então o
   `SubFormat` era lido 4 bytes depois do lugar certo e o `float` acabava tratado

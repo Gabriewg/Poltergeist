@@ -83,6 +83,13 @@ class AudioPlayer(
             codec.start()
 
             track = createTrack()
+            // Comeca com o buffer praticamente cheio: tocar com ele vazio gera
+            // estalos no comeco enquanto o decodificador aquece. 9 pacotes de
+            // 20 ms = 180 ms, o mesmo tamanho da folga do AudioTrack.
+            val inicioEnvio = System.nanoTime() + 300_000_000L
+            while (running && queue.size < 9 && System.nanoTime() < inicioEnvio) {
+                Thread.sleep(10)
+            }
             track.play()
 
             val info = MediaCodec.BufferInfo()
@@ -165,8 +172,9 @@ class AudioPlayer(
         val minimo = AudioTrack.getMinBufferSize(
             sampleRate, canal, AudioFormat.ENCODING_PCM_16BIT
         )
-        // ~100 ms de folga: evita estalos sem aumentar demais o atraso.
-        val buffer = maxOf(minimo, sampleRate / 10 * channels * 2)
+        // ~160 ms de folga: absorve o jitter do Wi-Fi sem aumentar demais o
+        // atraso. Com 100 ms o buffer esvaziava e o AudioTrack estalava.
+        val buffer = maxOf(minimo, sampleRate * 160 / 1000 * channels * 2)
         return AudioTrack(
             atributos,
             formato,
