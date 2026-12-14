@@ -258,6 +258,7 @@ class MainActivity : Activity(), RemoteView.Listener {
 
     // som do PC (Opus) pela conexao de controle
     private var audioSupported = false
+    private var audioLegacyServer = false
     private var audioOn = false
     private var audioStarting = false
     private val clipboardManager by lazy {
@@ -1418,6 +1419,9 @@ class MainActivity : Activity(), RemoteView.Listener {
                 clipSupported = info.optBoolean("clip_ok", false)
                 clipBtn.alpha = if (clipSupported) 1f else 0.45f
 
+                // Servidor antigo nem manda a chave: ai' o problema nao e' o
+                // dispositivo de audio do PC, e' a versao do servidor.
+                audioLegacyServer = !info.has("audio_ok")
                 audioSupported = info.optBoolean("audio_ok", false)
                 if (!audioSupported) {
                     audioOn = false
@@ -1731,6 +1735,7 @@ class MainActivity : Activity(), RemoteView.Listener {
         uacModeBanner.visibility = View.GONE
         audioOn = false
         audioStarting = false
+        audioLegacyServer = false
         audioHandler.removeCallbacks(audioTimeout)
         updateAudioLabel()
         hideFilesPanel()
@@ -3358,7 +3363,12 @@ class MainActivity : Activity(), RemoteView.Listener {
     /** Liga/desliga o som do PC nesta sessao (desligado por padrao). */
     private fun toggleAudio() {
         if (!audioSupported) {
-            toast(getString(R.string.audio_unavailable))
+            toast(
+                getString(
+                    if (audioLegacyServer) R.string.audio_older_server_hint
+                    else R.string.audio_unavailable
+                )
+            )
             return
         }
         val c = client ?: return
@@ -3380,6 +3390,7 @@ class MainActivity : Activity(), RemoteView.Listener {
 
     private fun updateAudioLabel() {
         audioBtn.text = when {
+            !audioSupported && audioLegacyServer -> getString(R.string.audio_older_server)
             !audioSupported -> getString(R.string.audio_off)
             audioOn -> getString(R.string.audio_on)
             audioStarting -> getString(R.string.audio_starting)
@@ -3394,7 +3405,12 @@ class MainActivity : Activity(), RemoteView.Listener {
         if (audioStarting && !audioOn) {
             audioStarting = false
             updateAudioLabel()
-            toast(getString(R.string.audio_unavailable))
+            toast(
+                getString(
+                    if (audioLegacyServer) R.string.audio_older_server_hint
+                    else R.string.audio_unavailable
+                )
+            )
         }
     }
 

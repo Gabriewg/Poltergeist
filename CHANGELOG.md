@@ -54,6 +54,15 @@ O histórico detalhado de cada mudança fica no `git log`.
   (Tailscale/MagicDNS desligado no celular). Sem Tailscale/CLI/timeout a chave
   não aparece e nada muda; servidor antigo não manda e app antigo ignora.
 
+### Corrigido
+
+- **“Este PC não conseguiu capturar o som”**: o aviso aparecia também quando o
+  servidor no PC era anterior ao áudio (não manda `audio_ok`), culpando o
+  dispositivo de som do PC por um servidor desatualizado. Agora o app distingue
+  os dois casos: sem a chave, o item vira **Som do PC: atualize o servidor** e o
+  toque explica que é a versão do Poltergeist no PC que precisa ser atualizada;
+  com a chave e `audio_ok:false`, continua a mensagem de captura indisponível.
+
 ### Hardening
 
 - **Desligamento por ociosidade**: `PoltergeistService.exe --set-idle MIN`

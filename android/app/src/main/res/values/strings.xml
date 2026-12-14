@@ -74,6 +74,8 @@
     <string name="audio_starting">Som do PC: ligando…</string>
     <string name="cd_audio">Ligar ou desligar o som do PC</string>
     <string name="audio_unavailable">Este PC não conseguiu capturar o som</string>
+    <string name="audio_older_server">Som do PC: atualize o servidor</string>
+    <string name="audio_older_server_hint">O Poltergeist instalado neste PC é antigo e ainda não manda o som. Atualize o servidor no PC para ouvir o áudio por aqui.</string>
     <string name="macros">Macros</string>
     <string name="macros_empty">Nenhuma macro ainda. Toque em "Nova" para criar.</string>
     <string name="macro_new">Nova</string>
