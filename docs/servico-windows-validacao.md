@@ -147,11 +147,12 @@ versão final, após as correções desta rodada: `Poltergeist.exe` `89a0eaf4…
 | 3.7 parar o serviço | **OK** — com o UAC aberto, o app fechou a confirmação e caiu para “tela protegida”; nenhuma entrada privilegiada. Ao religar o serviço com o mesmo prompt aberto, o link seguro só volta na próxima transição de aviso (fechar/abrir outro UAC) — falha fechada, sem recuperação automática nesse caso |
 
 Pendentes por ambiente (não falhas): 3.6 Ctrl+Alt+Del, 3.8 matar o app durante
-um UAC, 3.9 expiração ociosa (não há limite por tempo na v1), 3.10/3.11
-substituição de binário (cobertos pelos testes unitários do broker) e 3.13
-rollback (feito na limpeza).
+um UAC, 3.9 expiração ociosa (implementada depois como `--set-idle MIN`; falta
+validar no PC), 3.10/3.11 substituição de binário (cobertos pelos testes
+unitários do broker) e 3.13 rollback (feito na limpeza).
 
 ### Correções encontradas nesta validação
+
 
 1. **Reconexão com a tela segura ativa.** Se o app caísse durante um UAC, as
    tentativas de reconectar morriam em `timeout esperando o HELLO de … (5s)`.
@@ -168,5 +169,32 @@ rollback (feito na limpeza).
    vira somente leitura (ou deixa de ser reconhecido como UAC), e cada stream
    novo reenvia o estado atual do aviso — inclusive “sem aviso” — para uma
    reconexão não herdar banner/confirmacão da sessão anterior.
+
+## 9. Fase 4: UAC semântico (pendente)
+
+Roteiro pronto para executar quando o PC estiver disponível. Requisitos: app
+**2.5.0** pareado, `Poltergeist.exe` **2.5.0** instalado em
+`%ProgramFiles%\Poltergeist` e os três interruptores ligados no PC
+(`enabled`, `elevated` e `uac`).
+
+| # | Passo | Esperado |
+|---|---|---|
+| 4.1 | Abrir um UAC (ex.: `mmc`) | Cartão com programa, editor, caminho e os botões reais; `uac_req.can_decide=true` no `INFO` |
+| 4.2 | Tocar em **Negar** | Prompt fecha **sem** elevar; log com a decisão negada |
+| 4.3 | Abrir outro UAC e **segurar Aprovar por 1 s** | Prompt eleva; log com a decisão aprovada |
+| 4.4 | Mandar `Negar` e, antes de tocar, abrir outro UAC | A decisão antiga é recusada com `uac_changed` (o token é do pedido que o app viu) |
+| 4.5 | Segurar **Aprovar** menos de 1 s | Nada acontece; o botão volta ao estado normal |
+| 4.6 | Deixar o cartão parado por 60 s | O token expira (`expires_in` chega a 0); o prompt continua aberto e o app avisa |
+| 4.7 | Enviar 4 decisões em ~1 s | As três primeiras valem; a seguinte responde `rate_limited` |
+| 4.8 | Fechar o UAC pelo teclado do PC | App volta ao espelho normal, sem cartão preso |
+| 4.9 | `Win+L` com um UAC tratado aberto | Nada transmitido (gate do `consent.exe`) |
+| 4.10 | Repetir 4.1–4.3 com o interruptor `uac` **off** | Cartão não aparece; comportamento da Fase 3 (espelho somente leitura) |
+| 4.11 | Forçar a leitura a falhar (prompt de outro idioma/janela trocada) | `can_decide=false`; o app mantém o espelho e explica, sem escolher botão por conta própria |
+
+Se a leitura por UI Automation falhar, o app **não** adivinha o botão: continua
+com o espelho/toque da Fase 3 e mostra o aviso. Registre aqui a data, os hashes
+dos binários e as capturas de 4.1, 4.3 e 4.8.
+
+Resultado: _(preencher)_
 
 
