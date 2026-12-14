@@ -547,7 +547,11 @@ class RemoteClient(
                 return
             }
             if (!running) return
-            sendInput("{\"t\":\"ping\",\"ts\":${SystemClock.elapsedRealtime()}}")
+            // O RTT medido aqui volta junto do ping: e' o que o servidor usa
+            // para baixar a qualidade quando a rede (nao o encoder) pesa.
+            val ms = latency
+            val extra = if (ms > 0) ",\"rtt\":$ms" else ""
+            sendInput("{\"t\":\"ping\",\"ts\":${SystemClock.elapsedRealtime()}$extra}")
             try {
                 Thread.sleep(1500)
             } catch (_: InterruptedException) {

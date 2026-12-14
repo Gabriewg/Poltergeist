@@ -74,6 +74,10 @@ jobs:
         working-directory: server
         run: python test_pipeline.py
 
+      - name: Testes da qualidade adaptativa (latencia)
+        working-directory: server
+        run: python test_quality.py
+
       - name: Testes do servico (Fases 1 e 2)
         working-directory: server
         run: python test_service.py
