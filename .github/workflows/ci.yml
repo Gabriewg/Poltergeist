@@ -46,6 +46,12 @@ jobs:
       - name: Lint (ruff)
         run: python -m ruff check server
 
+      # A tag falha se VERSION, FileVersion/ProductVersion ou versionName
+      # divergirem; melhor descobrir no PR do que na hora de publicar.
+      - name: Versao coerente entre servidor, exe, app e changelog
+        working-directory: server
+        run: python test_version.py
+
       # Importa tudo que o servidor usa de fato. Pega quebra de API em
       # atualizacoes major (mss, numpy, cryptography...) sem abrir a janela.
       - name: Importar os modulos do servidor

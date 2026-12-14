@@ -994,6 +994,13 @@ centro — se o cursor andar, a cadeia inteira (captura → rede → injeção) 
 funcionando. Com a tela parada o keepalive manda 1 quadro por segundo, então o
 teste pode levar ~40 s; mexendo em uma janela ele termina bem mais rápido.
 
+Versão coerente entre servidor, `.exe`, app e CHANGELOG (o que o
+`release.yml` confere na tag):
+
+```powershell
+.venv\Scripts\python.exe test_version.py
+```
+
 ## 7. Segurança
 
 O projeto usa **TLS 1.3**, **PIN por desafio-resposta** e **pareamento por QR

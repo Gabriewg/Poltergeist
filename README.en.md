@@ -720,6 +720,7 @@ cd server
 .venv\Scripts\python.exe test_macro.py                     # macros (steps, limits)
 .venv\Scripts\python.exe test_magicdns.py                  # Tailscale name parsing
 .venv\Scripts\python.exe test_service.py                   # service phases 1-4 (no admin needed)
+.venv\Scripts\python.exe test_version.py                   # version matches server, exe, app, changelog
 .venv\Scripts\python.exe test_client.py 127.0.0.1 8765 40 SEU_PIN
 .venv\Scripts\python.exe test_client.py 127.0.0.1 8765 120 SEU_PIN --video h264 --fps 60 --width 1280 --save-h264 frame.h264
 .venv\Scripts\python.exe test_client.py 127.0.0.1 8765 0 "" --show-fingerprint
