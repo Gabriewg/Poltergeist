@@ -576,8 +576,10 @@ como qualquer outra entrada; app antigo nunca manda esse tipo e continua igual.
 ### Recentes e nome do Tailscale (MagicDNS)
 
 O app guarda os últimos PCs (até 8, sem repetir endereço+porta) em **⋯ →
-Recentes**: um toque reconecta, toque longo remove. O histórico é só local
-(`SharedPreferences`), com nome, endereço e quando foi a última conexão.
+Recentes** e no botão **Recentes** da tela de conexão: um toque reconecta,
+toque longo remove. O histórico é só local (`SharedPreferences`), com nome,
+endereço e quando foi a última conexão; sessões USB (`127.0.0.1`) não entram,
+porque o endereço é o mesmo para qualquer PC.
 
 Quem usa Tailscale ganha um endereço que não muda: o servidor lê o nome do
 próprio PC uma vez (`tailscale status --json`, campo `Self.DNSName`) e anuncia
@@ -589,6 +591,10 @@ tela já sugere esse endereço.
 Nada disso vira dependência: sem Tailscale, sem CLI no `PATH` ou com timeout, o
 `SCREEN` simplesmente não leva a chave `dns` e o app segue igual (servidor
 antigo também não manda, e app antigo ignora).
+
+Como o nome só resolve com o **Tailscale ligado no celular**, conectar por ele
+sem a VPN dá `endereco invalido` e o app explica: “O celular não resolveu
+`<nome>`. Se é o nome do Tailscale, ligue o Tailscale (MagicDNS) no celular”.
 
 ## 5. Protocolo
 

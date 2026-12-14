@@ -127,6 +127,14 @@
                 </LinearLayout>
 
                 <TextView
+                    android:id="@+id/recentesCardBtn"
+                    style="@style/RemoteButton"
+                    android:layout_width="match_parent"
+                    android:layout_marginBottom="16dp"
+                    android:text="@string/recentes"
+                    android:visibility="gone" />
+
+                <TextView
                     style="@style/PanelLabel"
                     android:text="@string/profile_where" />
 
