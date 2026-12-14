@@ -56,7 +56,17 @@ O histórico detalhado de cada mudança fica no `git log`.
 
 ### Corrigido
 
-- **“Este PC não conseguiu capturar o som”**: o aviso aparecia também quando o
+- **Som do PC mudo no Android**: o decodificador Opus do aparelho
+  (`c2.android.opus.decoder`) espera três buffers de configuração antes dos
+  pacotes — `csd-0` (OpusHead), `csd-1` (atraso do codec) e `csd-2` (pre-roll de
+  busca). O app mandava só o `csd-0`, então o decodificador tratava os dois
+  primeiros pacotes de áudio como esses valores, lia bytes de áudio como
+  nanossegundos e passava a descartar tudo o que decodificava: o
+  `AudioTrack` ficava em silêncio (standby, `FrmRdy 0`). Agora o `csd-1`
+  (6,5 ms = pre-skip de 312 amostras) e o `csd-2` (80 ms) vão no formato e o
+  som toca de verdade.
+
+- **"Este PC não conseguiu capturar o som"**: o aviso aparecia também quando o
   servidor no PC era anterior ao áudio (não manda `audio_ok`), culpando o
   dispositivo de som do PC por um servidor desatualizado. Agora o app distingue
   os dois casos: sem a chave, o item vira **Som do PC: atualize o servidor** e o

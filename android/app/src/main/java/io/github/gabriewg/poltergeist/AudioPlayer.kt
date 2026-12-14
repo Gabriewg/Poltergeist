@@ -71,6 +71,13 @@ class AudioPlayer(
                 MediaFormat.MIMETYPE_AUDIO_OPUS, sampleRate, channels
             )
             format.setByteBuffer("csd-0", ByteBuffer.wrap(opusHead(channels)))
+            // O decodificador Opus do Android espera tres buffers de configuracao
+            // (csd-0/1/2) antes dos pacotes: cabeçalho, atraso do codec e
+            // pre-roll de busca. Sem csd-1/csd-2 o MediaCodec enfileira os
+            // primeiros pacotes de audio nesses lugares, interpreta os bytes
+            // como nanossegundos e descarta todas as amostras: silencio.
+            format.setByteBuffer("csd-1", le64(CODEC_DELAY_NS))
+            format.setByteBuffer("csd-2", le64(SEEK_PREROLL_NS))
             format.setInteger(MediaFormat.KEY_PCM_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
             codec.configure(format, null, null, 0)
             codec.start()
@@ -173,6 +180,19 @@ class AudioPlayer(
         // 1 s de audio: mais que isso so' aumentaria o atraso percebido.
         private const val MAX_PACKETS = 50
         private const val FRAME_US = 20_000L
+
+        // 312 amostras a 48 kHz: o pre-skip do OpusHead que montamos abaixo.
+        private const val CODEC_DELAY_NS = 6_500_000L
+        // 80 ms, o valor fixo do RFC 7845 para pre-roll de busca.
+        private const val SEEK_PREROLL_NS = 80_000_000L
+
+        /** Inteiro de 64 bits que o MediaCodec espera em csd-1/csd-2 (ns). */
+        private fun le64(value: Long): ByteBuffer {
+            val bytes = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN)
+            bytes.putLong(value)
+            bytes.flip()
+            return bytes
+        }
 
         /** Cabecalho OpusHead minimo exigido pelo MediaCodec (RFC 7845). */
         private fun opusHead(channels: Int): ByteArray {
