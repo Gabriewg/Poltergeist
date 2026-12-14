@@ -48,10 +48,12 @@ import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
+import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 import com.google.zxing.integration.android.IntentIntegrator
+import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
@@ -75,7 +77,12 @@ class MainActivity : Activity(), RemoteView.Listener {
         const val UAC_HOLD_MS = 1000L
         // Se o PC nao responder em 9 s, o cartao volta a aceitar decisao.
         const val UAC_RESULT_TIMEOUT_MS = 9000L
+        // Macros: mesmo teto do servidor (passos por atalho).
+        const val MACRO_MAX_STEPS = 24
     }
+
+    // Modificadores aceitos no formulario de macro (o servidor filtra de novo).
+    private val MOD_KEYS = setOf("ctrl", "alt", "shift", "win")
 
     private data class Preset(
         val label: String,
@@ -157,6 +164,8 @@ class MainActivity : Activity(), RemoteView.Listener {
     private lateinit var filesCloseBtn: TextView
     private lateinit var clipBtn: TextView
     private lateinit var audioBtn: TextView
+    private lateinit var macrosBtn: TextView
+    private var macroDialog: AlertDialog? = null
 
     // UAC semantico: programa/editor/botoes reais lidos no PC.
     private lateinit var uacPanel: View
@@ -422,6 +431,10 @@ class MainActivity : Activity(), RemoteView.Listener {
             closeMenus()
             toggleAudio()
         }
+        macrosBtn.setOnClickListener {
+            closeMenus()
+            showMacrosDialog()
+        }
         menuScrim.setOnClickListener { closeMenus() }
         filesOpenBtn.setOnClickListener { openDownloads() }
         filesCloseBtn.setOnClickListener { hideFilesPanel() }
@@ -498,6 +511,7 @@ class MainActivity : Activity(), RemoteView.Listener {
         filesCloseBtn = findViewById(R.id.filesCloseBtn)
         clipBtn = findViewById(R.id.clipBtn)
         audioBtn = findViewById(R.id.audioBtn)
+        macrosBtn = findViewById(R.id.macrosBtn)
 
         uacPanel = findViewById(R.id.uacPanel)
         uacProgram = findViewById(R.id.uacProgram)
@@ -2768,6 +2782,211 @@ class MainActivity : Activity(), RemoteView.Listener {
         kbInput.clearFocus()
         keyboardVisible = false
         kbBtn.setBackgroundResource(R.drawable.bg_btn)
+    }
+
+    // ------------------------------------------------------------ macros
+
+    private fun loadMacros(): JSONArray {
+        return try {
+            JSONArray(prefs.getString("macros", "[]") ?: "[]")
+        } catch (_: Exception) {
+            JSONArray()
+        }
+    }
+
+    private fun saveMacros(lista: JSONArray) {
+        prefs.edit().putString("macros", lista.toString()).apply()
+    }
+
+    /** Botao de texto simples para os dialogos de macro. */
+    private fun macroButton(texto: String): TextView {
+        val view = TextView(this)
+        view.text = texto
+        view.textSize = 15f
+        view.setPadding(dp(10), dp(10), dp(10), dp(10))
+        return view
+    }
+
+    private fun showMacrosDialog() {
+        macroDialog?.dismiss()
+        macroDialog = null
+        val macros = loadMacros()
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(8), dp(18), dp(8))
+        }
+        if (macros.length() == 0) {
+            box.addView(TextView(this).apply {
+                text = getString(R.string.macros_empty)
+                textSize = 14f
+                setPadding(0, dp(8), 0, dp(8))
+            })
+        } else {
+            for (i in 0 until macros.length()) {
+                val item = macros.optJSONObject(i) ?: continue
+                val nome = item.optString("n", getString(R.string.macros))
+                val linha = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+                val executar = macroButton(nome)
+                executar.layoutParams = LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+                )
+                executar.setOnClickListener { runMacro(item) }
+                val editar = macroButton(getString(R.string.macro_edit))
+                editar.setOnClickListener { showMacroEditor(macros, i) }
+                val excluir = macroButton(getString(R.string.macro_delete))
+                excluir.setOnClickListener {
+                    val lista = loadMacros()
+                    if (i in 0 until lista.length()) lista.remove(i)
+                    saveMacros(lista)
+                    toast(getString(R.string.macro_deleted))
+                    showMacrosDialog()
+                }
+                linha.addView(executar)
+                linha.addView(editar)
+                linha.addView(excluir)
+                box.addView(linha)
+            }
+        }
+        val rolagem = ScrollView(this).apply { addView(box) }
+        macroDialog = AlertDialog.Builder(this)
+            .setTitle(getString(R.string.macros))
+            .setView(rolagem)
+            .setPositiveButton(getString(R.string.macro_new)) { _, _ ->
+                showMacroEditor(loadMacros(), -1)
+            }
+            .setNegativeButton(getString(R.string.macro_close), null)
+            .show()
+    }
+
+    private fun runMacro(item: JSONObject) {
+        val passos = item.optJSONArray("s")
+        if (passos == null || passos.length() == 0) return
+        val c = client
+        if (c == null || !connected) {
+            toast("Sem conexão com o PC")
+            return
+        }
+        if (uacInputBlocked()) {
+            toast(getString(R.string.macro_blocked))
+            return
+        }
+        c.macro(passos)
+    }
+
+    private fun showMacroEditor(macros: JSONArray, index: Int) {
+        macroDialog?.dismiss()
+        macroDialog = null
+        val atual = if (index in 0 until macros.length()) macros.optJSONObject(index) else null
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(8), dp(18), dp(8))
+        }
+        val nome = EditText(this).apply {
+            hint = getString(R.string.macro_name)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            setText(atual?.optString("n", "") ?: "")
+        }
+        val passos = EditText(this).apply {
+            hint = getString(R.string.macro_hint)
+            inputType = InputType.TYPE_CLASS_TEXT or
+                InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+                InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            gravity = Gravity.TOP
+            minLines = 5
+            setText(stepsToText(atual?.optJSONArray("s")))
+        }
+        box.addView(nome)
+        box.addView(passos)
+        macroDialog = AlertDialog.Builder(this)
+            .setTitle(if (atual == null) getString(R.string.macro_new) else getString(R.string.macro_edit))
+            .setView(box)
+            .setPositiveButton(getString(R.string.macro_save)) { _, _ ->
+                val lista = loadMacros()
+                val titulo = nome.text.toString().trim().take(40)
+                val sequencia = parseMacroText(passos.text.toString())
+                if (titulo.isEmpty() || sequencia.length() == 0) {
+                    toast(getString(R.string.macro_invalid))
+                    return@setPositiveButton
+                }
+                if (sequencia.length() > MACRO_MAX_STEPS) {
+                    toast("Máximo de $MACRO_MAX_STEPS passos")
+                    return@setPositiveButton
+                }
+                val novo = JSONObject().put("n", titulo).put("s", sequencia)
+                if (index in 0 until lista.length()) {
+                    lista.put(index, novo)
+                } else {
+                    lista.put(novo)
+                }
+                saveMacros(lista)
+                toast(getString(R.string.macro_saved))
+                showMacrosDialog()
+            }
+            .setNegativeButton(android.R.string.cancel) { _, _ ->
+                showMacrosDialog()
+            }
+            .show()
+    }
+
+    /**
+     * Converte o texto do editor em passos para o PC.
+     *
+     * Uma linha por passo: `ctrl+shift+esc` (tecla com modificadores),
+     * `text: oi` (texto digitado), `wait: 300` (espera em ms) e `#` (comentario).
+     */
+    private fun parseMacroText(texto: String): JSONArray {
+        val passos = JSONArray()
+        for (linha in texto.lines()) {
+            val l = linha.trim()
+            if (l.isEmpty() || l.startsWith("#")) continue
+            val minuscula = l.lowercase(Locale.ROOT)
+            when {
+                minuscula.startsWith("wait:") || minuscula.startsWith("espera:") -> {
+                    val ms = minuscula.substringAfter(":").trim().toIntOrNull() ?: continue
+                    passos.put(JSONObject().put("delay", ms.coerceIn(10, 1000)))
+                }
+                minuscula.startsWith("text:") || minuscula.startsWith("texto:") -> {
+                    val valor = l.substringAfter(":").trim()
+                    if (valor.isNotEmpty()) passos.put(JSONObject().put("kt", valor.take(200)))
+                }
+                else -> {
+                    val partes = l.split("+")
+                        .map { it.trim().lowercase(Locale.ROOT) }
+                        .filter { it.isNotEmpty() }
+                    if (partes.isEmpty()) continue
+                    val tecla = partes.last()
+                    val mods = partes.dropLast(1).filter { it in MOD_KEYS }
+                    passos.put(JSONObject().put("k", tecla).put("mods", JSONArray(mods)))
+                }
+            }
+        }
+        return passos
+    }
+
+    /** Volta os passos para o texto do editor (ao editar uma macro salva). */
+    private fun stepsToText(passos: JSONArray?): String {
+        if (passos == null) return ""
+        val linhas = mutableListOf<String>()
+        for (i in 0 until passos.length()) {
+            val passo = passos.optJSONObject(i) ?: continue
+            when {
+                passo.has("kt") -> linhas.add("text: " + passo.optString("kt"))
+                passo.has("delay") -> linhas.add("wait: " + passo.optInt("delay", 100))
+                else -> {
+                    val mods = passo.optJSONArray("mods")
+                    val prefixo = if (mods == null || mods.length() == 0) {
+                        ""
+                    } else {
+                        (0 until mods.length()).joinToString("+") { mods.optString(it) } + "+"
+                    }
+                    linhas.add(prefixo + passo.optString("k"))
+                }
+            }
+        }
+        return linhas.joinToString("\n")
     }
 
     // ------------------------------------------------------------ teclas especiais

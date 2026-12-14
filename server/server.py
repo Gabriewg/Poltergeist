@@ -171,6 +171,14 @@ CAPTURE_TIMEOUT = 2.0
 FLOW_HIGH_BYTES = 96 * 1024
 FLOW_LOW_BYTES = 32 * 1024
 
+# Macros (atalhos personalizados): a sequencia chega inteira em uma mensagem e
+# roda no PC sem jitter de rede. Os limites evitam que um app malicioso
+# segure a entrada por muito tempo.
+MACRO_MAX_STEPS = 24
+MACRO_MAX_MS = 2_000
+MACRO_MAX_TEXT = 200
+MACRO_GAP = 0.03  # s entre teclas de uma macro
+
 # Buffer de envio do kernel por conexao. Sem esse teto o Windows enfileira
 # centenas de KB antes de o nosso backlog comecar a crescer e o controle de
 # fluxo so reagiria tarde demais (latencia alta mesmo "pulando frames").
@@ -1170,6 +1178,7 @@ class Session:
     clip_hash: str = ""          # ultimo texto enviado/aplicado (anti-eco)
     audio: bool = False          # app pediu o som do PC nesta sessao
     audio_task: asyncio.Task | None = None
+    macro_running: bool = False  # uma macro de cada vez por conexao
 
 
 def _clamp_int(value: object, default: int, low: int, high: int) -> int:
@@ -1187,6 +1196,52 @@ def _offers_h264(hello: dict) -> bool:
     if not isinstance(offered, list):
         return False
     return any(str(item).strip().lower() == "h264" for item in offered)
+
+
+MOD_KEYS = ("ctrl", "alt", "shift", "win")
+
+
+def _macro_step(step: object) -> dict | None:
+    """Valida um passo de macro vindo do app.
+
+    Aceita `{"k":"esc","mods":["ctrl"]}`, `{"kt":"texto"}` e
+    `{"delay":120}`. Qualquer outra coisa devolve None (o passo e' ignorado)
+    em vez de derrubar a conexao: app novo conversa com servidor antigo e
+    vice-versa sem negociacao.
+    """
+    if not isinstance(step, dict):
+        return None
+    if "kt" in step:
+        texto = str(step.get("kt") or "")
+        # `\n`/`\t` viram Enter/Tab no `type_text`; o limite e' de tamanho.
+        if not texto:
+            return None
+        return {"kt": texto[:MACRO_MAX_TEXT]}
+    if "delay" in step:
+        try:
+            ms = int(step.get("delay"))  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            return None
+        return {"delay": max(10, min(1000, ms))}
+    tecla = str(step.get("k") or "").strip().lower()
+    if not tecla or len(tecla) > 12:
+        return None
+    mods = step.get("mods")
+    lista = mods if isinstance(mods, list) else []
+    limpos = [str(m).strip().lower() for m in lista[:4]]
+    return {"k": tecla, "mods": [m for m in limpos if m in MOD_KEYS]}
+
+
+def parse_macro(steps: object) -> list[dict]:
+    """Normaliza a sequencia inteira: no maximo `MACRO_MAX_STEPS` passos."""
+    if not isinstance(steps, list):
+        return []
+    limpos: list[dict] = []
+    for item in steps[:MACRO_MAX_STEPS]:
+        passo = _macro_step(item)
+        if passo is not None:
+            limpos.append(passo)
+    return limpos
 
 
 def default_bitrate(width: int, fps: int) -> int:
@@ -2281,6 +2336,8 @@ class Server:
                 session.rtt_ms = float(rtt)
                 session.rtt_at = time.perf_counter()
             await conn.send(MSG_PONG, json.dumps({"ts": msg.get("ts", 0)}).encode())
+        elif kind == "macro":  # atalho personalizado: sequencia de teclas/texto
+            await self.run_macro(session, msg.get("s"))
         elif kind == "audio":  # som do PC: liga/desliga a captura nesta sessao
             ligado = bool(msg.get("on"))
             if ligado and not session.audio:
@@ -2362,6 +2419,49 @@ class Server:
             self.grabber.bump()
             if kind in ("b", "c", "k", "kt"):
                 self._input_at = time.perf_counter()
+
+    async def run_macro(self, session: Session, steps: object) -> None:
+        """Executa um atalho personalizado (sequencia de teclas/texto).
+
+        A sequencia chega inteira em uma mensagem e roda aqui, sem o jitter da
+        rede entre os passos. O limite de `MACRO_MAX_MS` protege a entrada: uma
+        macro nao segura o loop por mais de dois segundos. No desktop seguro
+        (UAC) a macro e' recusada, como qualquer entrada normal.
+        """
+        passos = parse_macro(steps)
+        if not passos:
+            return
+        if session.macro_running:
+            log("macro ignorada: outra macro ainda em execucao")
+            return
+        if self.secure is not None and self.secure.video_active():
+            log("macro recusada: tela segura (UAC)")
+            return
+        session.macro_running = True
+        gasto = 0.0
+        try:
+            for passo in passos:
+                if gasto >= MACRO_MAX_MS / 1000.0:
+                    log(f"macro interrompida no limite de {MACRO_MAX_MS} ms")
+                    break
+                if "delay" in passo:
+                    espera = passo["delay"] / 1000.0
+                    await asyncio.sleep(espera)
+                    gasto += espera
+                    continue
+                if "kt" in passo:
+                    await asyncio.to_thread(self.keyboard.type_text, passo["kt"])
+                    gasto += 0.01
+                    continue
+                await asyncio.to_thread(self.keyboard.tap, passo["k"], passo["mods"])
+                # Folga entre teclas: alguns apps (menus, atalhos do Windows)
+                # perdem a segunda combinacao se ela chega no mesmo tick.
+                await asyncio.sleep(MACRO_GAP)
+                gasto += MACRO_GAP
+            self.grabber.bump()
+            self._input_at = time.perf_counter()
+        finally:
+            session.macro_running = False
 
     # -------------------------------------------------- area de transferencia
 

@@ -1,4 +1,4 @@
-<p align="center">
+﻿<p align="center">
   <img src="banner.jpg" alt="Poltergeist" width="100%">
 </p>
 
@@ -119,6 +119,10 @@ antiga. Só o link novo, `poltergeist://`, é gerado daqui em diante.
   endereço sem redigitar o IP.
 - **Teclas especiais** (Esc, Tab, Win, setas, PrtSc e **F1–F12**) em um painel
   que rola na horizontal.
+- **Macros** (atalhos personalizados): uma sequência de teclas, texto e pausas
+  que roda no PC com um toque. Fica no menu **⋯ → Macros**, salva no celular e
+  é enviada inteira em uma mensagem — o PC executa os passos em ordem, sem o
+  atraso da rede entre eles.
 - **Pareamento por QR Code** com token de uso único (2–5 min): o app lê o QR,
   fixa a chave do PC e recebe uma credencial exclusiva do aparelho — sem digitar
   PIN e sem comparar impressão digital à mão.
@@ -189,6 +193,7 @@ antiga. Só o link novo, `poltergeist://`, é gerado daqui em diante.
 │   ├── test_audio.py           # testes do áudio (formato WASAPI e Opus)
 │   ├── test_pipeline.py        # testes da thread de captura do H.264
 │   ├── test_quality.py         # testes da qualidade adaptativa (latência)
+│   ├── test_macro.py           # testes das macros (atalhos personalizados)
 │   ├── test_pair.py            # testes do pareamento por QR e da credencial
 │   ├── bench*.py               # benchmarks de captura/codificação
 │   └── requirements.txt
@@ -533,8 +538,38 @@ Dicas:
 | **MON n** | Alterna entre monitores (se houver mais de um) |
 | **Área de transferência** | Envia/pega texto e liga a sincronização automática |
 | **Som do PC** | Liga/desliga o áudio do PC no celular (vem desligado) |
+| **⋯ → Macros** | Cria, edita e executa atalhos personalizados no PC |
 
 O modo de controle é alternado pelo botão **Toque / Touchpad** e fica salvo.
+
+### Macros (atalhos personalizados)
+
+No menu **⋯ → Macros** cada macro tem um nome e uma lista de passos, um por
+linha, no editor do app:
+
+| Linha | O que faz |
+|---|---|
+| `ctrl+shift+esc` | Tecla com modificadores (`ctrl`, `alt`, `shift`, `win`) |
+| `win+r` | Abre o Executar do Windows |
+| `text: notepad` | Digita o texto (até 200 caracteres) |
+| `wait: 300` | Espera 300 ms (10–1000 ms) |
+| `# comentário` | Ignora a linha |
+
+Um exemplo de macro "Abrir o Bloco de Notas":
+
+```
+win+r
+wait: 300
+text: notepad
+enter
+```
+
+A macro é salva no celular (`SharedPreferences`) e executada com um toque. A
+sequência inteira vai em **uma** mensagem `INPUT` (`{"t":"macro","s":[…]}`) e o
+PC executa os passos em ordem, com 30 ms entre teclas — sem o atraso da rede
+entre um passo e outro. Limites: **24 passos** e **2 s** por macro, para uma
+macro nunca segurar a entrada. Durante o UAC (tela segura) a macro é recusada,
+como qualquer outra entrada; app antigo nunca manda esse tipo e continua igual.
 
 ## 5. Protocolo
 
@@ -550,7 +585,7 @@ Toda mensagem nos dois sentidos:
 | `0x02` SCREEN | servidor → app | JSON `{name, version, w, h, monitor, monitors, tls, codec, encoder, fps, bitrate, vw, vh, auto?, files_ok?, files?, clip_ok?, audio_ok?, secure_uac_input_ok?, secure_idle_minutes?}` |
 | `0x03` CURSOR | servidor → app | `[2 bytes cursorX][2 bytes cursorY]` (só o cursor) |
 | `0x10` HELLO | app → servidor | JSON `{v:4, name, width, quality, fps, bitrate, video, clip?, clip_auto?, mac}` + `pid` (QR) ou `device` (aparelho) |
-| `0x11` INPUT | app → servidor | JSON do evento |
+| `0x11` INPUT | app → servidor | JSON do evento; `{"t":"macro","s":[{k,mods}|{kt}|{delay}]}` executa um atalho no PC (até 24 passos e 2 s) |
 | `0x12` INFO | servidor → app | JSON `{warn?, on?, error?}` (aviso não fatal ou erro fatal) |
 | `0x13/0x14` PING/PONG | ambos | JSON `{ts}` e, do app novo, `{ts,rtt}` (latência medida) |
 | `0x15` CHALLENGE | servidor → app | JSON `{v, kdf, iter, salt, nonce, auth}` |
@@ -820,6 +855,14 @@ de bitrate e o ping do app guardando a medida; não usam rede nem celular):
 .venv\Scripts\python.exe test_quality.py
 ```
 
+Testes das macros (validação dos passos, ordem de execução, limite de tempo,
+recusa no desktop seguro e uma macro de cada vez; usam um teclado falso e não
+digitam no seu PC):
+
+```powershell
+.venv\Scripts\python.exe test_macro.py
+```
+
 Testes do serviço (Fases 1 e 2: enquadramento, protocolo, SDDL, identidade,
 configuração, máquina de estados, gate do `consent.exe` com backend falso,
 interruptor em tempo real, conversão do quadro e um round-trip real no named
@@ -836,10 +879,10 @@ Lint (as mesmas regras que rodam no CI):
 .venv\Scripts\python.exe -m ruff check .
 ```
 
-O CI (`.github/workflows/ci.yml`) roda o lint e os sete conjuntos de testes:
-os **98** sem celular (20 do pareamento, 22 do canal de arquivos, 5 da área de
-transferência, 10 do áudio, 9 do pipeline H.264 e 32 da qualidade adaptativa) e
-os testes do serviço (Fases 1–2), em cada PR e push na `main`.
+O CI (`.github/workflows/ci.yml`) roda o lint e os oito conjuntos de testes:
+os **119** sem celular (20 do pareamento, 22 do canal de arquivos, 5 da área de
+transferência, 10 do áudio, 9 do pipeline H.264, 32 da qualidade adaptativa e 21
+das macros) e os testes do serviço (Fases 1–2), em cada PR e push na `main`.
 
 Validação em aparelho real (Moto G86 5G, Android 16) por USB com `adb reverse`:
 envio e recebimento de pastas com subpastas nos dois sentidos, SHA-256 dos
@@ -1060,7 +1103,8 @@ aviso atual e **nunca** transmite a tela de bloqueio.
       de banda que não atrapalha o vídeo)
 - [x] Sincronização da área de transferência (copiar e colar entre PC e celular)
 - [x] Barra de teclas especiais (Esc, Tab, Win, F1–F12)
-- [ ] Atalhos personalizados e macros
+- [x] Atalhos personalizados e macros (menu **⋯ → Macros**, sequência de
+      teclas/texto/pausas executada no PC em uma mensagem)
 - [x] Acessibilidade: textos da tela em recursos (`strings.xml`), descrições e
       regiões "ao vivo" para TalkBack, fundo decorativo fora da navegação e
       botões que crescem com a fonte grande do sistema (alvos de toque e
@@ -1158,3 +1202,4 @@ cabeçalho `SPDX-License-Identifier: AGPL-3.0-or-later`.
 
 O ícone do app é gerado a partir de `icon.jpg`; se você redistribuir o projeto
 com outra identidade visual, troque essa imagem pelos seus próprios assets.
+
