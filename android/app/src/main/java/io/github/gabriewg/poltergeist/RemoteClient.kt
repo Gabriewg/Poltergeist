@@ -115,6 +115,12 @@ class RemoteClient(
 
         /** Resposta do PC a uma decisao de UAC enviada pelo app. */
         fun onUacResult(ok: Boolean, code: String, message: String) {}
+
+        /**
+         * Estado do som do PC. `on=false` com mensagem quer dizer que o PC nao
+         * conseguiu capturar (sem dispositivo) ou parou no meio.
+         */
+        fun onAudioStatus(on: Boolean, message: String) {}
     }
 
     var listener: Listener? = null
@@ -147,6 +153,12 @@ class RemoteClient(
     private var writer: Thread? = null
     private var pinger: Thread? = null
 
+    // Audio do PC (Opus -> PCM no AudioTrack). Ligado por pedido do usuario.
+    private val audioLock = Any()
+    private var audio: AudioPlayer? = null
+    @Volatile
+    private var audioOn = false
+
     private val framePending = AtomicBoolean(false)
     private var bufA: Bitmap? = null
     private var bufB: Bitmap? = null
@@ -175,6 +187,8 @@ class RemoteClient(
     fun stop() {
         running = false
         queue.clear()
+        stopAudio()
+        audioOn = false
         synchronized(videoLock) {
             videoSink = null
         }
@@ -355,6 +369,43 @@ class RemoteClient(
 
                     TYPE_VIDEO_H264 -> handleVideoH264(payload)
 
+                    TYPE_AUDIO -> {
+                        val player = synchronized(audioLock) { audio }
+                        player?.feed(payload)
+                    }
+
+                    TYPE_AUDIO_CFG -> {
+                        val cfg = try {
+                            JSONObject(String(payload, Charsets.UTF_8))
+                        } catch (_: Exception) {
+                            JSONObject()
+                        }
+                        val ok = cfg.optBoolean("ok", false)
+                        if (!ok) {
+                            stopAudio()
+                            audioOn = false
+                            val erro = cfg.optString("error", "")
+                            post {
+                                listener?.onAudioStatus(
+                                    false,
+                                    erro.ifBlank { "O PC não conseguiu capturar o som" }
+                                )
+                            }
+                        } else if (audioOn) {
+                            val taxa = cfg.optInt("rate", 48_000)
+                            val canais = cfg.optInt("ch", 2).coerceIn(1, 2)
+                            stopAudio()
+                            val player = AudioPlayer(taxa, canais) { mensagem ->
+                                stopAudio()
+                                audioOn = false
+                                post { listener?.onAudioStatus(false, mensagem) }
+                            }
+                            synchronized(audioLock) { audio = player }
+                            player.start()
+                            post { listener?.onAudioStatus(true, "") }
+                        }
+                    }
+
                     TYPE_CURSOR -> {
                         if (payload.size >= 4) {
                             val nx = (((payload[0].toInt() and 0xFF) shl 8) or
@@ -420,6 +471,8 @@ class RemoteClient(
             }
         } finally {
             running = false
+            audioOn = false
+            stopAudio()
             try {
                 s?.close()
             } catch (_: Exception) {
@@ -601,6 +654,28 @@ class RemoteClient(
     }
 
     /**
+     * Liga/desliga o som do PC nesta sessao.
+     *
+     * O audio so' comeca depois que o PC confirma a captura (`onAudioStatus`);
+     * desligar fecha a captura na hora e o servidor para de enviar pacotes.
+     */
+    fun setAudio(on: Boolean) {
+        if (on == audioOn) return
+        audioOn = on
+        sendInput(if (on) "{\"t\":\"audio\",\"on\":true}" else "{\"t\":\"audio\",\"on\":false}")
+        if (!on) stopAudio()
+    }
+
+    private fun stopAudio() {
+        val player = synchronized(audioLock) {
+            val atual = audio
+            audio = null
+            atual
+        }
+        player?.stop()
+    }
+
+    /**
      * Pede ao PC uma nova leitura do UAC (programa/editor/botoes reais).
      * O PC responde com `onUacInfo`; servidores antigos ignoram o pedido.
      */
@@ -764,6 +839,8 @@ class RemoteClient(
         const val TYPE_VIDEO_CONFIG = 0x18
         const val TYPE_CLIP = 0x1A
         const val TYPE_UAC = 0x1B
+        const val TYPE_AUDIO = 0x1C
+        const val TYPE_AUDIO_CFG = 0x1D
         const val TYPE_FILES_AVAILABLE = 0x28
 
         private const val MAX_INCOMING = 16 * 1024 * 1024

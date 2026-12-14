@@ -156,6 +156,7 @@ class MainActivity : Activity(), RemoteView.Listener {
     private lateinit var filesOpenBtn: TextView
     private lateinit var filesCloseBtn: TextView
     private lateinit var clipBtn: TextView
+    private lateinit var audioBtn: TextView
 
     // UAC semantico: programa/editor/botoes reais lidos no PC.
     private lateinit var uacPanel: View
@@ -240,6 +241,11 @@ class MainActivity : Activity(), RemoteView.Listener {
     // area de transferencia (texto) pela conexao de controle
     private var clipSupported = false
     private var clipAuto = true
+
+    // som do PC (Opus) pela conexao de controle
+    private var audioSupported = false
+    private var audioOn = false
+    private var audioStarting = false
     private val clipboardManager by lazy {
         getSystemService(ClipboardManager::class.java)
     }
@@ -412,6 +418,10 @@ class MainActivity : Activity(), RemoteView.Listener {
             closeMenus()
             showClipboardDialog()
         }
+        audioBtn.setOnClickListener {
+            closeMenus()
+            toggleAudio()
+        }
         menuScrim.setOnClickListener { closeMenus() }
         filesOpenBtn.setOnClickListener { openDownloads() }
         filesCloseBtn.setOnClickListener { hideFilesPanel() }
@@ -487,6 +497,7 @@ class MainActivity : Activity(), RemoteView.Listener {
         filesOpenBtn = findViewById(R.id.filesOpenBtn)
         filesCloseBtn = findViewById(R.id.filesCloseBtn)
         clipBtn = findViewById(R.id.clipBtn)
+        audioBtn = findViewById(R.id.audioBtn)
 
         uacPanel = findViewById(R.id.uacPanel)
         uacProgram = findViewById(R.id.uacProgram)
@@ -1220,6 +1231,14 @@ class MainActivity : Activity(), RemoteView.Listener {
                 clipSupported = info.optBoolean("clip_ok", false)
                 clipBtn.alpha = if (clipSupported) 1f else 0.45f
 
+                audioSupported = info.optBoolean("audio_ok", false)
+                if (!audioSupported) {
+                    audioOn = false
+                    audioStarting = false
+                    audioHandler.removeCallbacks(audioTimeout)
+                }
+                updateAudioLabel()
+
                 // Fase 3: aprovacao remota de UAC ligada no PC? Servidor
                 // antigo nao manda a chave; trata como desligada.
                 uacSwitchOn = info.optBoolean("secure_uac_input_ok", false)
@@ -1347,6 +1366,15 @@ class MainActivity : Activity(), RemoteView.Listener {
                         uacStatus.text = "Aprovação remota desligada no PC."
                     else -> uacStatus.text = message.ifBlank { "O PC recusou a decisão." }
                 }
+            }
+
+            override fun onAudioStatus(on: Boolean, message: String) {
+                if (client !== c) return
+                audioHandler.removeCallbacks(audioTimeout)
+                audioStarting = false
+                audioOn = on
+                updateAudioLabel()
+                if (!on && message.isNotBlank()) toast(message)
             }
 
             override fun onFilesAvailable(count: Int, from: String) {
@@ -1514,6 +1542,10 @@ class MainActivity : Activity(), RemoteView.Listener {
         uacSwitchOn = false
         resetUacPrompt()
         uacModeBanner.visibility = View.GONE
+        audioOn = false
+        audioStarting = false
+        audioHandler.removeCallbacks(audioTimeout)
+        updateAudioLabel()
         hideFilesPanel()
     }
 
@@ -2913,6 +2945,51 @@ class MainActivity : Activity(), RemoteView.Listener {
     private fun resetClipBaseline() {
         lastClipApplied = ""
         lastClipSent = clipboardText().orEmpty()
+    }
+
+    // ------------------------------------------------------------- som do PC
+
+    /** Liga/desliga o som do PC nesta sessao (desligado por padrao). */
+    private fun toggleAudio() {
+        if (!audioSupported) {
+            toast(getString(R.string.audio_unavailable))
+            return
+        }
+        val c = client ?: return
+        if (audioOn || audioStarting) {
+            c.setAudio(false)
+            audioOn = false
+            audioStarting = false
+            audioHandler.removeCallbacks(audioTimeout)
+            updateAudioLabel()
+            return
+        }
+        audioStarting = true
+        updateAudioLabel()
+        c.setAudio(true)
+        // Servidor antigo ignora o pedido: nao deixa o botao preso em "ligando".
+        audioHandler.removeCallbacks(audioTimeout)
+        audioHandler.postDelayed(audioTimeout, 5000)
+    }
+
+    private fun updateAudioLabel() {
+        audioBtn.text = when {
+            !audioSupported -> getString(R.string.audio_off)
+            audioOn -> getString(R.string.audio_on)
+            audioStarting -> getString(R.string.audio_starting)
+            else -> getString(R.string.audio_off)
+        }
+        audioBtn.alpha = if (audioSupported) 1f else 0.45f
+        audioBtn.contentDescription = getString(R.string.cd_audio)
+    }
+
+    private val audioHandler = Handler(Looper.getMainLooper())
+    private val audioTimeout = Runnable {
+        if (audioStarting && !audioOn) {
+            audioStarting = false
+            updateAudioLabel()
+            toast(getString(R.string.audio_unavailable))
+        }
     }
 
     private fun showClipboardDialog() {
