@@ -45,6 +45,11 @@ jobs:
               valor = re.search(r"StringStruct\('%s', '([^']+)'\)" % campo, info).group(1)
               if valor != tag:
                   sys.exit(f"tag {tag} != {campo} {valor} em version_info.txt")
+          # As notas da release sao esta secao; sem ela o job de publicacao
+          # falharia depois de 5 minutos de build. Melhor parar agora.
+          changelog = open("CHANGELOG.md", encoding="utf-8").read()
+          if not re.search(r"^## \[%s\]" % re.escape(tag), changelog, re.M):
+              sys.exit(f"secao [{tag}] ausente no CHANGELOG.md")
 
       - name: Gerar icones
         working-directory: server
