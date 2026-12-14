@@ -123,6 +123,10 @@ antiga. Só o link novo, `poltergeist://`, é gerado daqui em diante.
   que roda no PC com um toque. Fica no menu **⋯ → Macros**, salva no celular e
   é enviada inteira em uma mensagem — o PC executa os passos em ordem, sem o
   atraso da rede entre eles.
+- **Recentes e MagicDNS**: o app guarda os últimos 8 PCs (menu **⋯ → Recentes**)
+  e reconecta com um toque; o servidor anuncia o nome do próprio PC no Tailscale
+  como `dns` no `SCREEN`, e o app oferece **Conectar pelo nome do Tailscale**
+  quando o IP `100.x.y.z` muda. Sem Tailscale nada muda.
 - **Pareamento por QR Code** com token de uso único (2–5 min): o app lê o QR,
   fixa a chave do PC e recebe uma credencial exclusiva do aparelho — sem digitar
   PIN e sem comparar impressão digital à mão.
@@ -157,10 +161,25 @@ antiga. Só o link novo, `poltergeist://`, é gerado daqui em diante.
   **notificação** — o UAC expira sozinho em cerca de dois minutos. Tocar na
   notificação abre a confirmação de imediato; cada pedido exige nova
   autorização e o app nunca responde sozinho.
+- **Cartão semântico de UAC** (serviço do Windows opt-in): com o interruptor
+  `uac` ligado, o agente lê o `consent.exe` por UI Automation (programa, editor,
+  caminho e os botões reais) e o celular mostra um cartão com **Negar** (um
+  toque) e **Aprovar** (segurar 1 s). A decisão invoca o botão real do Windows e
+  fica amarrada ao token do pedido que o app viu — um prompt novo invalida a
+  decisão anterior.
+- **Desligamento por ociosidade**: `PoltergeistService.exe --set-idle MIN` desliga
+  o modo privilegiado após `MIN` minutos sem cliente nem mensagem no pipe; o
+  celular não consegue religar (novo uso exige o PC).
 - **Limite de tentativas** por IP e global, com atraso progressivo e bloqueio
   persistente entre reinícios.
 - Controle de fluxo: em rede ruim o servidor **descarta quadros** em vez de
   acumular atraso.
+- **Qualidade adaptativa pela latência**: o app manda o RTT medido junto do ping
+  e o servidor desce bitrate/fps com histerese (acima de 220 ms) e volta ao
+  preset depois de seis janelas abaixo de 90 ms.
+- **Acessibilidade**: textos em `strings.xml`, descrições e regiões "ao vivo"
+  para TalkBack, fundo decorativo fora da navegação e botões que crescem com a
+  fonte grande do sistema em vez de cortar o texto.
 - App praticamente sem dependências externas: ZXing (com o `androidx.core`) só
   para ler o QR Code; o resto usa APIs do Android.
 

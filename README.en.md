@@ -113,7 +113,7 @@ rendering/gesture layer. No remote-desktop framework (VNC, RDP, WebRTC) is used.
 | **Protocol design** | Length-prefixed binary framing with a type byte, JSON control messages, binary video payloads, strict 64 KB inbound limit, 5 s handshake timeout, forward-compatible optional fields |
 | **Android / Kotlin** | Custom `View` for video rendering and gestures (pinch zoom, pan, absolute/touchpad modes), `SSLSocket` with a custom `X509TrustManager` that pins the SPKI, hand-written PBKDF2 for API 24 compatibility, QR scanning with ZXing |
 | **Reliability** | Automatic GPU→GDI fallback and DXGI re-creation, connection survival through UAC/lock/login, hysteresis-based state detection, graceful degradation on capture failure |
-| **Testing** | 18 automated pairing tests, an integration suite (TLS, replay, oversized frames, handshake timeout, persistent IP blocking, no-TLS policy) and a headless client that exercises the full pipeline without a phone |
+| **Testing** | 20 automated pairing tests, dedicated suites for files, clipboard, audio (WASAPI format and float32→s16 conversion), H.264 pipeline, adaptive quality, macros, MagicDNS and the Windows service, plus an integration suite (TLS, replay, oversized frames, handshake timeout, persistent IP blocking, no-TLS policy) and a headless client that exercises the full pipeline without a phone |
 
 ## Features
 
@@ -123,8 +123,23 @@ rendering/gesture layer. No remote-desktop framework (VNC, RDP, WebRTC) is used.
 - **DXGI Desktop Duplication** capture (GPU, ~8 ms/frame) with automatic fallback
   to **GDI** (`mss`, ~33 ms).
 - Mouse (absolute and touchpad), keyboard, scrolling, right click, drag and zoom.
+- **Special keys** (Esc, Tab, Win, arrows, PrtSc and **F1–F12**) in a panel that
+  scrolls horizontally.
+- **Macros**: a named sequence of keys, text and pauses that runs on the PC with
+  one tap. Saved on the phone and sent as a single `INPUT` message, so the PC
+  executes the steps in order without the network delay between them.
 - **Multi-monitor** support.
 - **Automatic discovery** of the PC on the local network (UDP broadcast).
+- **Last PC in one tap**: the home screen remembers the name, mode and last
+  session of each profile and reconnects with one tap; **Network**/**USB** swap
+  the address without retyping the IP.
+- **Recent PCs** (up to 8, local only): **⋯ → Recent PCs** or the **Recent PCs**
+  button on the connect screen — one tap reconnects, long press removes. USB
+  sessions are not listed because the address is the same for any PC.
+- **Tailscale name (MagicDNS)**: the server reads its own `Self.DNSName` once and
+  announces it as `dns` in `SCREEN`; the app stores it and offers **Connect by
+  Tailscale name** for PCs whose `100.x.y.z` address changes. Without
+  Tailscale, the CLI or within the timeout, the field is simply absent.
 - **QR pairing** with a single-use token (2–5 min): the app scans the QR, pins the
   PC's public key and receives a device credential — no PIN typing, no manual
   fingerprint comparison.
@@ -138,6 +153,11 @@ rendering/gesture layer. No remote-desktop framework (VNC, RDP, WebRTC) is used.
   text copied on the phone, fetches the PC text and toggles automatic sync in
   both directions. The automatic path skips text that just arrived (anti-echo) and
   does not dump whatever was already copied before connecting.
+- **PC sound on the phone** (opt-in per session): the **PC sound** item captures
+  the PC output through **WASAPI loopback**, encodes **Opus 48 kHz/stereo**
+  (64 kbps, 20 ms frames) and plays it with `MediaCodec`/`AudioTrack`. It starts
+  off; late packets are dropped instead of adding latency, and with no output
+  device the session continues with video only.
 - **Per-device credential** (`devices.json`): later connections skip the PIN, and
   each device can be revoked on the PC, which drops its open session (control
   and files) immediately.
@@ -148,8 +168,27 @@ rendering/gesture layer. No remote-desktop framework (VNC, RDP, WebRTC) is used.
   appears and the log records `>>> CONEXAO ATIVA` when someone connects.
 - **Protected-screen warning**: detects UAC, lock screen, login screen and
   elevated windows and shows a banner in the app without dropping the session.
+- **Semantic UAC card** (opt-in Windows service): with the `uac` switch on, the
+  helper reads `consent.exe` through UI Automation (program, publisher, path and
+  the real buttons) and the phone shows a card with **Deny** (one tap) and
+  **Approve** (hold for 1 s). The decision invokes the real Windows button and is
+  bound to the token of the request the app saw, so a new prompt invalidates the
+  previous decision. Each prompt accepts at most 3 decisions, 1 s apart, and
+  expires after 60 s; everything is audited.
+- **Idle shutdown of the privileged mode**: `PoltergeistService.exe --set-idle MIN`
+  (0/`off` disables) writes `enabled=false` in the broker after `MIN` minutes
+  without a client or pipe traffic. The phone cannot turn it back on.
 - **Rate limiting** per IP and globally, with progressive delay and blocking that
   survives restarts.
+- **Adaptive video quality by latency**: the app sends the measured RTT with each
+  ping and the server steps down (bitrate to 70%, then 30 fps, floor 1.5 Mbps)
+  when the RTT goes above 220 ms, climbing back to the preset after six windows
+  below 90 ms. Hysteresis between 90 and 220 ms avoids oscillation; old apps
+  (without `rtt`) keep using the local backlog and never climb on their own.
+- **Accessibility**: labels and hints live in `strings.xml`, TalkBack gets
+  descriptions and live regions for the UAC banner and status, the decorative
+  background is marked as such and the buttons grow with the system font size
+  instead of clipping the text.
 - Flow control: on a slow network the server **drops frames** instead of
   accumulating latency.
 - The app is almost dependency-free: ZXing (plus `androidx.core`) only for QR
@@ -372,18 +411,21 @@ Every message in both directions:
 | Type | Direction | Payload |
 |---|---|---|
 | `0x01` VIDEO | server → app | `[2 bytes cursorX][2 bytes cursorY][JPEG]` |
-| `0x02` SCREEN | server → app | JSON `{name, version, w, h, monitor, monitors, tls, codec, encoder, fps, bitrate, vw, vh, auto?, files_ok?, files?, clip_ok?}` |
+| `0x02` SCREEN | server → app | JSON `{name, version, w, h, monitor, monitors, tls, codec, encoder, fps, bitrate, vw, vh, auto?, files_ok?, files?, clip_ok?, audio_ok?, secure_ok?, secure_uac_ok?, secure_uac_input_ok?, secure_elevated_input_ok?, secure_idle_minutes?, dns?}` |
 | `0x03` CURSOR | server → app | `[2 bytes cursorX][2 bytes cursorY]` (cursor only) |
 | `0x10` HELLO | app → server | JSON `{v:4, name, width, quality, fps, bitrate, video, clip?, clip_auto?, mac}` + `pid` (QR) or `device` |
-| `0x11` INPUT | app → server | Event JSON |
-| `0x12` INFO | server → app | JSON `{warn?, on?, error?}` (non-fatal warning or fatal error) |
-| `0x13/0x14` PING/PONG | both | JSON `{ts}` (latency) |
+| `0x11` INPUT | app → server | Event JSON (`{"t":"audio","on":bool}` and `{"t":"macro","s":[…]}` included) |
+| `0x12` INFO | server → app | JSON `{warn?, on?, control?, uac?, uac_req?, error?}` (non-fatal warning or fatal error) |
+| `0x13/0x14` PING/PONG | both | JSON `{ts[, rtt]}` (latency; the app adds its measured RTT) |
 | `0x15` CHALLENGE | server → app | JSON `{v, kdf, iter, salt, nonce, auth}` |
 | `0x16` PAIR_OK | server → app | JSON `{v, id, key, name}` (device credential, pairing only) |
 | `0x17` VIDEO_H264 | server → app | `[2 bytes cursorX][2 bytes cursorY][1 byte flags][Annex-B]` (bit0 = keyframe) |
 | `0x18` VIDEO_CONFIG | server → app | `[2 bytes width][2 bytes height][SPS/PPS Annex-B]` |
 | `0x19` FILE_READY | server → app | JSON `{ok, max, chunk, rate, dir, resume}` |
 | `0x1A` CLIP | both | JSON `{"text":...}` (text both ways), `{"pull":true}` (asks for the PC text), `{"auto":bool}` (automatic sync); answers `{"ok":true}`, `{"text":...}`, `{"empty":true}` or `{"error":...}` |
+| `0x1B` UAC | both | server → app: JSON with the `consent.exe` details (`program, publisher, path, buttons, can_decide, token`); app → server: `{"t":"decide","approve":bool,"token":...}` |
+| `0x1C` AUDIO | server → app | Opus packet (48 kHz, 20 ms, 64 kbps) |
+| `0x1D` AUDIO_CFG | server → app | JSON `{ok, rate, ch, codec}` or `{ok:false, error}` |
 | `0x20` FILE_OFFER | both | JSON `{id, name, size, mtime, batch, index, total[, rel]}` |
 | `0x21` FILE_ACCEPT | both | JSON `{id, offset}` (`offset < 0` = refused) |
 | `0x22` FILE_DATA | both | `[4 bytes id][4 bytes seq][data]` (64 KiB blocks) |
@@ -411,6 +453,19 @@ disabled.
 shows a banner, keeps gestures and the session, and hides the banner on
 `{"warn":"","on":false}`. Warnings are sent only on state changes; older servers
 omit the field and older apps ignore it. `error` remains fatal.
+
+With the Windows service running, `INFO` also carries `control`
+(`none`/`view`/`input`) and, while a UAC prompt is up, `uac:true` plus `uac_req`
+with the text read from `consent.exe` and `can_decide`. The app only offers
+**Approve/Deny** when `secure_uac_input_ok` is true and `can_decide` came back
+true; otherwise it keeps the current mirror (coordinate taps) instead of guessing
+a button.
+
+`0x1C`/`0x1D` only flow after the app asks with `{"t":"audio","on":true}` on the
+control connection, and stop on `on:false`. A server without audio omits
+`audio_ok` in `SCREEN`, so the app says the PC server must be updated instead of
+blaming the sound device; with the key present and `audio_ok:false` the message
+is about the capture device.
 
 ### H.264 video (optional, with fallback)
 
@@ -511,6 +566,78 @@ does not touch the video or the file channel.
   app → PC messages; empty, non-text and oversized content is ignored (pull
   answers `{"error":"texto grande"}`). Images are left for a future version.
 
+### PC sound (Opus, opt-in per session)
+
+The **PC sound** item (menu **⋯**) uses the control connection and starts
+**off**; nothing is captured until the user taps it.
+
+- **Capture**: WASAPI *loopback* on the default output device, inside the user
+  session — no audio driver and no administrator. The buffer is converted to
+  16-bit PCM (float, 24/32-bit or 6 channels become the first two).
+- **Codec**: Opus 48 kHz, stereo, 64 kbps, 20 ms frames, encoded by PyAV
+  (`libopus`) which already ships for H.264. The app decodes with `MediaCodec`
+  and plays through `AudioTrack` in streaming mode.
+- **Latency**: the queue is short (50 packets on the app, 40 on the PC). On a
+  congested network audio packets are **dropped**, never queued: late sound has
+  no value. The `AudioTrack` keeps ~160 ms of headroom and waits for 9 packets
+  before starting, so the stream does not crackle when it starts.
+- **Failures**: with no output device (or if it disappears) the PC answers
+  `AUDIO_CFG {"ok":false}` and the app warns; video keeps working. Turning the
+  item off stops the capture immediately (`{"t":"audio","on":false}`).
+
+### Macros (custom shortcuts)
+
+In **⋯ → Macros** each macro has a name and a list of steps, one per line, in the
+app editor:
+
+| Line | What it does |
+|---|---|
+| `ctrl+shift+esc` | Key with modifiers (`ctrl`, `alt`, `shift`, `win`) |
+| `win+r` | Opens the Windows Run dialog |
+| `text: notepad` | Types the text (up to 200 characters) |
+| `wait: 300` | Waits 300 ms (10–1000 ms) |
+| `# comment` | Ignores the line |
+
+An example "Open Notepad" macro:
+
+```
+win+r
+wait: 300
+text: notepad
+enter
+```
+
+The macro is saved on the phone (`SharedPreferences`) and runs with one tap. The
+whole sequence travels in **one** `INPUT` message (`{"t":"macro","s":[…]}`) and
+the PC executes the steps in order, with 30 ms between keys — no network delay
+between steps. Limits: **24 steps** and **2 s** per macro, so a macro never holds
+input. During UAC (secure desktop) the macro is refused like any other input; an
+old app never sends this type and keeps working.
+
+### Recent PCs and Tailscale name (MagicDNS)
+
+The app keeps the last PCs (up to 8, no repeated address+port) in **⋯ → Recent
+PCs** and in the **Recent PCs** button on the connect screen: one tap reconnects,
+long press removes. The history is local only (`SharedPreferences`), with name,
+address and when it was last used; USB sessions (`127.0.0.1`) are not listed
+because the address is the same for any PC.
+
+With Tailscale you get an address that does not change: the server reads its own
+PC name once (`tailscale status --json`, `Self.DNSName`) and announces it in
+`SCREEN` as `dns` (`<machine>.<tailnet>.ts.net`). The app stores the name and, for
+each recent PC, offers **Connect by Tailscale name** — useful when the
+`100.x.y.z` address changes. If the connection fails and the name is known, the
+hint on screen suggests that address.
+
+None of this becomes a dependency: without Tailscale, without the CLI in `PATH`
+or on timeout, `SCREEN` simply has no `dns` key and the app stays the same (an old
+server does not send it, an old app ignores it).
+
+Because the name only resolves with **Tailscale on** on the phone, connecting by
+it without the VPN fails with an invalid-address error, and the app explains that
+the phone could not resolve the name and that Tailscale (MagicDNS) must be on
+there.
+
 ### Handshake
 
 1. The app opens **TLS 1.3** and compares the server's public key (SPKI) with the
@@ -587,15 +714,19 @@ cd server
 .venv\Scripts\python.exe test_pair.py                      # 20 pairing tests
 .venv\Scripts\python.exe test_files.py                     # 22 file-channel tests
 .venv\Scripts\python.exe test_clip.py                      # 5 clipboard tests
-.venv\Scripts\python.exe test_service.py                   # service phase 1 tests
+.venv\Scripts\python.exe test_audio.py                     # WASAPI format + float32 conversion + Opus
+.venv\Scripts\python.exe test_pipeline.py                  # capture/encode pipeline
+.venv\Scripts\python.exe test_quality.py                   # adaptive quality by latency
+.venv\Scripts\python.exe test_macro.py                     # macros (steps, limits)
+.venv\Scripts\python.exe test_magicdns.py                  # Tailscale name parsing
+.venv\Scripts\python.exe test_service.py                   # service phases 1-4 (no admin needed)
 .venv\Scripts\python.exe test_client.py 127.0.0.1 8765 40 SEU_PIN
 .venv\Scripts\python.exe test_client.py 127.0.0.1 8765 120 SEU_PIN --video h264 --fps 60 --width 1280 --save-h264 frame.h264
 .venv\Scripts\python.exe test_client.py 127.0.0.1 8765 0 "" --show-fingerprint
 ```
 
-CI (`.github/workflows/ci.yml`) runs all suites above plus `ruff` on every
-PR and push to `main` (47 tests in the three original suites, plus the service
-phase 1 checks). To run the lint locally (`ruff.toml` at the repo root):
+CI (`.github/workflows/ci.yml`) runs every suite above plus `ruff` on each PR
+and push to `main`. To run the lint locally (`ruff.toml` at the repo root):
 
 ```powershell
 .venv\Scripts\python.exe -m pip install -r requirements-dev.txt
@@ -636,6 +767,17 @@ Verified scenarios:
   dialog shows the status), phone text reaches the PC, turning the switch off
   blocks both automatic directions, manual send/fetch still works, a 12,000-byte
   text goes through and a 20,000-byte one is refused both ways;
+- audio on the same phone, with a 110/440/2500 Hz mix playing on the PC: clean
+  PCM reaches the decoder (peak ≈19,100, RMS ≈8,000, no clipped samples), the
+  `AudioTrack` reports **0 underruns in 30 s** and the stream stays continuous;
+  a 48 kHz/stereo sound card that delivers `WAVEFORMATEXTENSIBLE` float32 is
+  recognized as `is_float`, with the 40 raw bytes kept as a regression test;
+- adaptive quality steps down when the RTT goes above 220 ms and returns after
+  six windows below 90 ms, without oscillating between states;
+- macros run 24 steps within 2 s, refuse longer sequences and are rejected while
+  a UAC prompt is up;
+- the service suites cover phases 1–4 without administrator: pipe ACL and image
+  hash, `consent.exe` parsing, token-bound decision, rate limit and idle switch;
 - DXGI failure falls back to GDI and recovers without dropping the session.
 
 ## Known limitations
@@ -669,6 +811,24 @@ session is what touches the UAC desktop. Clicking UAC sits behind a separate
 switch, off by default and only enableable on the PC — with a warning that the
 phone can then elevate programs.
 
+**Phases 2, 3 and 4 implemented (opt-in, off by default):** with the privileged
+mode on, UAC shows up in the app for viewing and elevated `cmd`/windows become
+controllable with the elevated-windows switch. Clicking UAC requires the `uac`
+switch on the PC and is **semantic**: the helper reads `consent.exe` through UI
+Automation (program, publisher, path and the real buttons) and the app shows a
+card with **Deny** (one tap) and **Approve** (hold 1 second). The decision
+invokes the real Windows button, bound to the token of the request the app saw —
+a new prompt invalidates the previous decision. Each prompt accepts at most 3
+decisions, 1 s apart, with a 60 s expiry; everything is audited. If the read
+fails or the buttons are not recognized, the app warns and falls back to the
+current mirror (coordinate taps), never picking a button blindly. The agent is
+created on demand and does not stay alive without a client. Without the service
+installed, the app keeps only warning that the screen is protected.
+
+`--set-idle MIN` makes the privileged mode turn itself off after `MIN` minutes
+without any client or pipe traffic; the phone cannot turn it back on — a new use
+requires the PC (opt-in). The app shows the idle policy in the banner.
+
 **Login and lock screens are out of scope**: the PC is assumed on with the
 session unlocked. The helper only attaches to the secure desktop when the
 foreground process is the UAC's `consent.exe`; `Win+L` keeps showing today's
@@ -683,30 +843,41 @@ warning and **never** transmits the lock screen.
       buttons, text) show up on the phone right away without moving the mouse.
 - [x] H.264 zoom/pan applied on the gesture itself (matrix on the `TextureView`
       with `invalidate()`), without waiting for the next `onDraw`.
-- [ ] Video pipeline on its own thread (capture and encode overlapped) to reach
-      stable 60 fps on PCs without a strong encoder. The path is serial today and
-      a modest PC delivers ~45–50 fps at 720p60; 30 fps remains guaranteed.
-- [ ] PC audio → phone
+- [x] Video pipeline on its own thread: capture and encode overlapped, keeping
+      only the newest frame so latency does not accumulate; JPEG/UAC stays
+      serial.
+- [x] PC audio → phone (WASAPI loopback + Opus, opt-in per session)
 - [x] File transfer (drag and drop)
 - [x] Clipboard sync (copy and paste between PC and phone)
-- [ ] Special-keys bar (Esc, Tab, Win, F1–F12)
-- [ ] Custom shortcuts and macros
+- [x] Special-keys bar (Esc, Tab, Win, F1–F12)
+- [x] Custom shortcuts and macros
 - [x] Automatic reconnect in the app when the network drops
-- [ ] Adaptive video quality based on measured latency
+- [x] Accessibility: screen text in `strings.xml`, TalkBack descriptions and live
+      regions, decorative background out of navigation and buttons that grow with
+      the system large font (touch targets and main descriptions adjusted; the
+      manual TalkBack pass is still pending)
+- [x] Adaptive video quality based on measured latency (ping RTT with hysteresis;
+      steps bitrate/fps down and back up when the network improves)
 - [x] Drop the session immediately when a device is revoked
 - [x] TLS 1.3 with local certificate and public-key pinning
 - [x] Challenge-response PIN + persistent rate limiting
 - [x] QR pairing with single-use token and per-device credential
 - [x] Server packaged as a `.exe` (PyInstaller), no Python required
-- [ ] Connect without typing an IP (last-address fallback, MagicDNS, LAN)
+- [x] Connect without typing an IP (last PC in one tap, Network/USB switch, UDP
+      discovery, recent PCs and MagicDNS name)
 - [x] Windows service (`SYSTEM`): RFC + STRIDE threat model + validation
       checklist ([`docs/servico-windows.md`](docs/servico-windows.md),
       [`docs/servico-windows-ameacas.md`](docs/servico-windows-ameacas.md),
       [`docs/servico-windows-validacao.md`](docs/servico-windows-validacao.md))
 - [x] Windows service - Phase 1: skeleton (install/uninstall, ACL'd pipe, flag
       off)
-- [ ] Windows service - Phase 2: read-only UAC and input into elevated windows
-- [ ] Windows service - Phase 3: opt-in UAC click and hardening
+- [x] Windows service - Phase 2: read-only UAC and input into elevated windows
+      (validated on a real PC)
+- [x] Windows service - Phase 3: opt-in UAC click and hardening
+- [x] Windows service - Phase 4: semantic UAC (UI Automation read, Deny/Approve
+      card in the app and decision through the real Windows button)
+- [x] Windows service - hardening: idle shutdown of the privileged mode
+      (`--set-idle MIN`, off by default)
 
 ## Contributing
 
