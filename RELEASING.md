@@ -28,7 +28,7 @@ Regras práticas:
 1. **`main` verde**: `gh run list --branch main --limit 1` (CI: servidor com
    `ruff` + todas as suítes, APK de debug).
 2. **Versão nos quatro lugares** (o `release.yml` compara com a tag e falha se
-   divergir):
+   divergir; o `test_version.py` roda isso no CI a cada push):
    - `server/server.py` → `VERSION = "x.y.z"`
    - `server/version_info.txt` → `FileVersion` e `ProductVersion`
    - `android/app/build.gradle.kts` → `versionName` e `versionCode` (sempre +1)
