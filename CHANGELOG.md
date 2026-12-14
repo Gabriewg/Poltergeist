@@ -56,6 +56,15 @@ O histórico detalhado de cada mudança fica no `git log`.
 
 ### Corrigido
 
+- **Som do PC "estourado"**: o WASAPI entrega o mix como **float32** dentro de
+  `WAVEFORMATEXTENSIBLE`, mas as structs do `ctypes` não eram `_pack_`, então o
+  `SubFormat` era lido 4 bytes depois do lugar certo e o `float` acabava tratado
+  como inteiro de 32 bits — o app recebia ruído no lugar do som (picos no teto,
+  descontinuidades em ~5% das amostras). Agora o formato é lido nos offsets do
+  Windows (`WAVEFORMATEX` 18 bytes, `WAVEFORMATEXTENSIBLE` 40 bytes, `SubFormat`
+  em 24) e a conversão float → s16 sai limpa. `test_audio.py` ganhou regressão
+  com os bytes reais de uma placa 48 kHz/estéreo.
+
 - **Som do PC mudo no Android**: o decodificador Opus do aparelho
   (`c2.android.opus.decoder`) espera três buffers de configuração antes dos
   pacotes — `csd-0` (OpusHead), `csd-1` (atraso do codec) e `csd-2` (pre-roll de
