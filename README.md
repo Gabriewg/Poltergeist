@@ -194,6 +194,7 @@ antiga. Só o link novo, `poltergeist://`, é gerado daqui em diante.
 │   ├── test_pipeline.py        # testes da thread de captura do H.264
 │   ├── test_quality.py         # testes da qualidade adaptativa (latência)
 │   ├── test_macro.py           # testes das macros (atalhos personalizados)
+│   ├── test_magicdns.py        # testes do nome MagicDNS do Tailscale
 │   ├── test_pair.py            # testes do pareamento por QR e da credencial
 │   ├── bench*.py               # benchmarks de captura/codificação
 │   └── requirements.txt
@@ -539,6 +540,7 @@ Dicas:
 | **Área de transferência** | Envia/pega texto e liga a sincronização automática |
 | **Som do PC** | Liga/desliga o áudio do PC no celular (vem desligado) |
 | **⋯ → Macros** | Cria, edita e executa atalhos personalizados no PC |
+| **⋯ → Recentes** | PCs por onde você já passou: um toque reconecta |
 
 O modo de controle é alternado pelo botão **Toque / Touchpad** e fica salvo.
 
@@ -571,6 +573,23 @@ entre um passo e outro. Limites: **24 passos** e **2 s** por macro, para uma
 macro nunca segurar a entrada. Durante o UAC (tela segura) a macro é recusada,
 como qualquer outra entrada; app antigo nunca manda esse tipo e continua igual.
 
+### Recentes e nome do Tailscale (MagicDNS)
+
+O app guarda os últimos PCs (até 8, sem repetir endereço+porta) em **⋯ →
+Recentes**: um toque reconecta, toque longo remove. O histórico é só local
+(`SharedPreferences`), com nome, endereço e quando foi a última conexão.
+
+Quem usa Tailscale ganha um endereço que não muda: o servidor lê o nome do
+próprio PC uma vez (`tailscale status --json`, campo `Self.DNSName`) e anuncia
+no `SCREEN` como `dns` (`<máquina>.<tailnet>.ts.net`). O app guarda o nome e,
+em cada PC recente, oferece **Conectar pelo nome do Tailscale** — útil quando o
+IP `100.x.y.z` muda. Se a conexão falhar e o nome for conhecido, a dica na
+tela já sugere esse endereço.
+
+Nada disso vira dependência: sem Tailscale, sem CLI no `PATH` ou com timeout, o
+`SCREEN` simplesmente não leva a chave `dns` e o app segue igual (servidor
+antigo também não manda, e app antigo ignora).
+
 ## 5. Protocolo
 
 Toda mensagem nos dois sentidos:
@@ -582,7 +601,7 @@ Toda mensagem nos dois sentidos:
 | Tipo | Direção | Payload |
 |---|---|---|
 | `0x01` VIDEO | servidor → app | `[2 bytes cursorX][2 bytes cursorY][JPEG]` |
-| `0x02` SCREEN | servidor → app | JSON `{name, version, w, h, monitor, monitors, tls, codec, encoder, fps, bitrate, vw, vh, auto?, files_ok?, files?, clip_ok?, audio_ok?, secure_uac_input_ok?, secure_idle_minutes?}` |
+| `0x02` SCREEN | servidor → app | JSON `{name, version, w, h, monitor, monitors, tls, codec, encoder, fps, bitrate, vw, vh, auto?, files_ok?, files?, clip_ok?, audio_ok?, secure_uac_input_ok?, secure_idle_minutes?, dns?}` |
 | `0x03` CURSOR | servidor → app | `[2 bytes cursorX][2 bytes cursorY]` (só o cursor) |
 | `0x10` HELLO | app → servidor | JSON `{v:4, name, width, quality, fps, bitrate, video, clip?, clip_auto?, mac}` + `pid` (QR) ou `device` (aparelho) |
 | `0x11` INPUT | app → servidor | JSON do evento; `{"t":"macro","s":[{k,mods}|{kt}|{delay}]}` executa um atalho no PC (até 24 passos e 2 s) |
@@ -863,6 +882,14 @@ digitam no seu PC):
 .venv\Scripts\python.exe test_macro.py
 ```
 
+Testes do MagicDNS (leitura do `tailscale status --json`, cache, CLI
+ausente/erro/timeout e o nome anunciado no `SCREEN`; não chamam o Tailscale de
+verdade):
+
+```powershell
+.venv\Scripts\python.exe test_magicdns.py
+```
+
 Testes do serviço (Fases 1 e 2: enquadramento, protocolo, SDDL, identidade,
 configuração, máquina de estados, gate do `consent.exe` com backend falso,
 interruptor em tempo real, conversão do quadro e um round-trip real no named
@@ -879,10 +906,11 @@ Lint (as mesmas regras que rodam no CI):
 .venv\Scripts\python.exe -m ruff check .
 ```
 
-O CI (`.github/workflows/ci.yml`) roda o lint e os oito conjuntos de testes:
-os **119** sem celular (20 do pareamento, 22 do canal de arquivos, 5 da área de
-transferência, 10 do áudio, 9 do pipeline H.264, 32 da qualidade adaptativa e 21
-das macros) e os testes do serviço (Fases 1–2), em cada PR e push na `main`.
+O CI (`.github/workflows/ci.yml`) roda o lint e os nove conjuntos de testes:
+os **157** sem celular (20 do pareamento, 22 do canal de arquivos, 5 da área de
+transferência, 10 do áudio, 9 do pipeline H.264, 32 da qualidade adaptativa, 21
+das macros e 38 do MagicDNS) e os testes do serviço (Fases 1–2), em cada PR e
+push na `main`.
 
 Validação em aparelho real (Moto G86 5G, Android 16) por USB com `adb reverse`:
 envio e recebimento de pastas com subpastas nos dois sentidos, SHA-256 dos
@@ -1110,6 +1138,8 @@ aviso atual e **nunca** transmite a tela de bloqueio.
       botões que crescem com a fonte grande do sistema (alvos de toque e
       descrições principais já ajustados; falta o teste manual com TalkBack)
 - [x] Reconexão automática no app quando a rede cai
+- [x] Histórico de PCs recentes (até 8, um toque para conectar) e nome
+      MagicDNS do Tailscale anunciado no `SCREEN` para um endereço estável
 - [x] Qualidade de vídeo adaptativa pela latência medida (RTT do ping; desce
       bitrate/fps com histerese e volta ao preset quando a rede melhora)
 - [x] Derrubar a sessão na hora ao revogar um aparelho

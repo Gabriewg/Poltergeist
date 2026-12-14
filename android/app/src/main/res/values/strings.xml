@@ -89,4 +89,8 @@
     <string name="macro_saved">Macro salva</string>
     <string name="macro_deleted">Macro excluída</string>
     <string name="macro_blocked">Indisponível durante o UAC</string>
+    <string name="recentes">Recentes</string>
+    <string name="recentes_empty">Nenhum PC ainda. Conecte uma vez e ele aparece aqui.</string>
+    <string name="recent_removed">Removido dos recentes</string>
+    <string name="recent_use_dns">Conectar pelo nome do Tailscale</string>
 </resources>

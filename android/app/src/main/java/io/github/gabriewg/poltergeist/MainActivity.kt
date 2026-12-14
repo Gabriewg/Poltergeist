@@ -79,6 +79,8 @@ class MainActivity : Activity(), RemoteView.Listener {
         const val UAC_RESULT_TIMEOUT_MS = 9000L
         // Macros: mesmo teto do servidor (passos por atalho).
         const val MACRO_MAX_STEPS = 24
+        // Historico de PCs recentes (um toque para reconectar).
+        const val RECENTES_MAX = 8
     }
 
     // Modificadores aceitos no formulario de macro (o servidor filtra de novo).
@@ -165,7 +167,9 @@ class MainActivity : Activity(), RemoteView.Listener {
     private lateinit var clipBtn: TextView
     private lateinit var audioBtn: TextView
     private lateinit var macrosBtn: TextView
+    private lateinit var recentesBtn: TextView
     private var macroDialog: AlertDialog? = null
+    private var recentesDialog: AlertDialog? = null
 
     // UAC semantico: programa/editor/botoes reais lidos no PC.
     private lateinit var uacPanel: View
@@ -435,6 +439,10 @@ class MainActivity : Activity(), RemoteView.Listener {
             closeMenus()
             showMacrosDialog()
         }
+        recentesBtn.setOnClickListener {
+            closeMenus()
+            showRecentesDialog()
+        }
         menuScrim.setOnClickListener { closeMenus() }
         filesOpenBtn.setOnClickListener { openDownloads() }
         filesCloseBtn.setOnClickListener { hideFilesPanel() }
@@ -512,6 +520,7 @@ class MainActivity : Activity(), RemoteView.Listener {
         clipBtn = findViewById(R.id.clipBtn)
         audioBtn = findViewById(R.id.audioBtn)
         macrosBtn = findViewById(R.id.macrosBtn)
+        recentesBtn = findViewById(R.id.recentesBtn)
 
         uacPanel = findViewById(R.id.uacPanel)
         uacProgram = findViewById(R.id.uacProgram)
@@ -613,6 +622,10 @@ class MainActivity : Activity(), RemoteView.Listener {
         clipDialog?.dismiss()
         clipDialog = null
         clipStatus = null
+        macroDialog?.dismiss()
+        macroDialog = null
+        recentesDialog?.dismiss()
+        recentesDialog = null
         client?.stop()
         client = null
         decoder?.stop()
@@ -1023,6 +1036,137 @@ class MainActivity : Activity(), RemoteView.Listener {
         lastPcCard.visibility = View.VISIBLE
     }
 
+    // --------------------------------------------------- recentes (historico)
+
+    /** Guarda o PC desta sessao no historico: um toque volta para ele. */
+    private fun rememberRecent(host: String, port: String, nome: String, dns: String) {
+        if (host.isEmpty()) return
+        val lista = loadRecentes()
+        val novo = JSONObject()
+            .put("h", host)
+            .put("p", port)
+            .put("n", nome)
+            .put("d", dns)
+            .put("t", System.currentTimeMillis())
+        val final = JSONArray().put(novo)
+        for (i in 0 until lista.length()) {
+            if (final.length() >= RECENTES_MAX) break
+            val item = lista.optJSONObject(i) ?: continue
+            if (item.optString("h") == host && item.optString("p") == port) continue
+            final.put(item)
+        }
+        prefs.edit().putString("recentes", final.toString()).apply()
+    }
+
+    private fun loadRecentes(): JSONArray = try {
+        JSONArray(prefs.getString("recentes", "[]") ?: "[]")
+    } catch (_: Exception) {
+        JSONArray()
+    }
+
+    /** Historico de PCs: um toque conecta, toque longo remove. */
+    private fun showRecentesDialog() {
+        recentesDialog?.dismiss()
+        val lista = loadRecentes()
+        val agora = System.currentTimeMillis()
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(8), dp(18), dp(8))
+        }
+        if (lista.length() == 0) {
+            box.addView(TextView(this).apply {
+                text = getString(R.string.recentes_empty)
+                textSize = 14f
+                setPadding(0, dp(8), 0, dp(8))
+            })
+        } else {
+            for (i in 0 until lista.length()) {
+                val item = lista.optJSONObject(i) ?: continue
+                val host = item.optString("h")
+                val porta = item.optString("p", "8765")
+                val nome = item.optString("n")
+                val dns = item.optString("d")
+                val quando = item.optLong("t", 0L)
+                val linha = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(4), dp(10), dp(4), dp(10))
+                }
+                linha.addView(TextView(this).apply {
+                    text = nome.ifEmpty { host }
+                    textSize = 15f
+                })
+                linha.addView(TextView(this).apply {
+                    text = buildString {
+                        if (dns.isNotEmpty()) append(dns).append("  ·  ")
+                        append(host).append(':').append(porta)
+                        if (quando > 0) {
+                            append("  ·  ")
+                            append(
+                                android.text.format.DateUtils.getRelativeTimeSpanString(
+                                    quando,
+                                    agora,
+                                    android.text.format.DateUtils.MINUTE_IN_MILLIS,
+                                    android.text.format.DateUtils.FORMAT_ABBREV_RELATIVE
+                                )
+                            )
+                        }
+                    }
+                    textSize = 12f
+                    alpha = 0.7f
+                })
+                linha.setOnClickListener {
+                    recentesDialog?.dismiss()
+                    hostInput.setText(host)
+                    portInput.setText(porta)
+                    // Loopback e' USB; o resto e' rede (como no link do QR).
+                    prefs.edit()
+                        .putBoolean("modo_usb_" + profileKeys[profile], host.startsWith("127."))
+                        .apply()
+                    syncLinkChips()
+                    doConnect()
+                }
+                if (dns.isNotEmpty() && !host.equals(dns, ignoreCase = true)) {
+                    // Segundo caminho: o nome estavel do Tailscale, que nao
+                    // muda quando o IP do PC muda.
+                    linha.addView(plainButton(getString(R.string.recent_use_dns)).apply {
+                        textSize = 13f
+                        setPadding(dp(4), dp(8), dp(4), dp(4))
+                        contentDescription = getString(R.string.recent_use_dns) + ": " + dns
+                        setOnClickListener {
+                            recentesDialog?.dismiss()
+                            hostInput.setText(dns)
+                            portInput.setText(porta)
+                            prefs.edit()
+                                .putBoolean("modo_usb_" + profileKeys[profile], false)
+                                .apply()
+                            syncLinkChips()
+                            doConnect()
+                        }
+                    })
+                }
+                linha.setOnLongClickListener {
+                    val atual = loadRecentes()
+                    val resto = JSONArray()
+                    for (j in 0 until atual.length()) {
+                        val outro = atual.optJSONObject(j) ?: continue
+                        if (outro.optString("h") == host && outro.optString("p") == porta) continue
+                        resto.put(outro)
+                    }
+                    prefs.edit().putString("recentes", resto.toString()).apply()
+                    toast(getString(R.string.recent_removed))
+                    showRecentesDialog()
+                    true
+                }
+                box.addView(linha)
+            }
+        }
+        recentesDialog = AlertDialog.Builder(this)
+            .setTitle(getString(R.string.recentes))
+            .setView(ScrollView(this).apply { addView(box) })
+            .setNegativeButton(getString(R.string.macro_close), null)
+            .show()
+    }
+
     // ------------------------------------------------------------ conexao
 
     /** Impressao digital da chave publica salva para o perfil ativo. */
@@ -1231,6 +1375,22 @@ class MainActivity : Activity(), RemoteView.Listener {
                         .putString("nome_" + profileKeys[profile], deviceName)
                         .apply()
                 }
+                // MagicDNS do Tailscale: nome estavel do PC, se o servidor tiver.
+                // Servidor antigo nao manda a chave; guarda o que ja' existia.
+                val dns = info.optString("dns", "")
+                if (dns.isNotEmpty()) {
+                    prefs.edit()
+                        .putString("dns_" + profileKeys[profile], dns)
+                        .apply()
+                }
+                rememberRecent(
+                    hostInput.text.toString().trim(),
+                    portInput.text.toString().trim().ifEmpty { "8765" },
+                    deviceName,
+                    dns.ifEmpty {
+                        prefs.getString("dns_" + profileKeys[profile], "").orEmpty()
+                    }
+                )
                 monitorCount = info.optInt("monitors", 1)
                 monitorIndex = info.optInt("monitor", 1)
                 monitorBtn.visibility = if (monitorCount > 1) View.VISIBLE else View.GONE
@@ -1625,6 +1785,13 @@ class MainActivity : Activity(), RemoteView.Listener {
         val host = hostInput.text.toString().trim()
         val porta = portInput.text.toString().trim().ifEmpty { "8765" }
         val viaTailscale = host.startsWith("100.")
+        // Nome MagicDNS anunciado pelo PC: endereco que nao muda com o IP.
+        val dns = prefs.getString("dns_" + profileKeys[profile], "").orEmpty()
+        val dicaDns = if (dns.isNotEmpty() && !host.equals(dns, ignoreCase = true)) {
+            "No Tailscale este PC é $dns — tente conectar por esse nome."
+        } else {
+            null
+        }
 
         return when {
             message.contains("muitas tentativas", ignoreCase = true) ->
@@ -1646,14 +1813,14 @@ class MainActivity : Activity(), RemoteView.Listener {
 
             message.contains("recusada", ignoreCase = true) ||
                 message.contains("tempo esgotado", ignoreCase = true) ->
-                if (viaTailscale)
+                dicaDns ?: if (viaTailscale)
                     "Ligue o Tailscale no celular (sem economia de bateria) e confira se o PC aparece online."
                 else
                     "No PC: o servidor esta rodando e o firewall liberado? Teste $host:$porta"
 
             message.contains("alcancavel", ignoreCase = true) ||
                 message.contains("invalido", ignoreCase = true) ->
-                if (viaTailscale)
+                dicaDns ?: if (viaTailscale)
                     "O IP 100.x so responde com o Tailscale ligado nos dois aparelhos."
                 else
                     "O celular precisa estar no mesmo Wi-Fi do PC, ou use 127.0.0.1 no USB."
@@ -2798,8 +2965,8 @@ class MainActivity : Activity(), RemoteView.Listener {
         prefs.edit().putString("macros", lista.toString()).apply()
     }
 
-    /** Botao de texto simples para os dialogos de macro. */
-    private fun macroButton(texto: String): TextView {
+    /** Botao de texto simples dos dialogos (macros e recentes). */
+    private fun plainButton(texto: String): TextView {
         val view = TextView(this)
         view.text = texto
         view.textSize = 15f
@@ -2829,14 +2996,14 @@ class MainActivity : Activity(), RemoteView.Listener {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
                 }
-                val executar = macroButton(nome)
+                val executar = plainButton(nome)
                 executar.layoutParams = LinearLayout.LayoutParams(
                     0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
                 )
                 executar.setOnClickListener { runMacro(item) }
-                val editar = macroButton(getString(R.string.macro_edit))
+                val editar = plainButton(getString(R.string.macro_edit))
                 editar.setOnClickListener { showMacroEditor(macros, i) }
-                val excluir = macroButton(getString(R.string.macro_delete))
+                val excluir = plainButton(getString(R.string.macro_delete))
                 excluir.setOnClickListener {
                     val lista = loadMacros()
                     if (i in 0 until lista.length()) lista.remove(i)

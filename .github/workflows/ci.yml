@@ -82,6 +82,10 @@ jobs:
         working-directory: server
         run: python test_macro.py
 
+      - name: Testes do MagicDNS (nome do Tailscale)
+        working-directory: server
+        run: python test_magicdns.py
+
       - name: Testes do servico (Fases 1 e 2)
         working-directory: server
         run: python test_service.py

@@ -93,6 +93,7 @@ from PIL import Image
 import security
 import wininput
 import clipboard
+import magicdns
 import quality
 from files import FileService, MSG_FILES_AVAILABLE
 
@@ -1297,6 +1298,9 @@ class Server:
         # Instante da ultima entrada: usado so' para medir a latencia da
         # resposta do video (diagnostico, ver `_stream_h264`).
         self._input_at = 0.0
+        # Nome MagicDNS do Tailscale, se houver: preenchido uma vez no `run()`
+        # e anunciado no `SCREEN` para o app oferecer um endereco estavel.
+        self.dns_name = ""
 
         self.tokens = tokens or security.PairingTokens(
             getattr(args, "pair_ttl", security.PAIR_TTL)
@@ -1698,7 +1702,22 @@ class Server:
         }
         if auto:
             payload["auto"] = True
+        if self.dns_name:
+            # Nome estavel no Tailscale (`<maquina>.<tailnet>.ts.net`). App novo
+            # guarda e oferece para conectar; app antigo ignora a chave.
+            payload["dns"] = self.dns_name
         return payload
+
+    def _detect_dns(self) -> str:
+        """Nome MagicDNS do PC, ou "" (nunca derruba o boot)."""
+        try:
+            nome = magicdns.detect()
+        except Exception as exc:  # noqa: BLE001 - consulta e' opcional
+            log(f"aviso: MagicDNS indisponivel ({exc!r})")
+            return ""
+        if nome:
+            log(f"MagicDNS: {nome}")
+        return nome
 
     @staticmethod
     def _cursor_norm(bbox: tuple[int, int, int, int]) -> tuple[int, int]:
@@ -2957,6 +2976,11 @@ class Server:
     async def run(self, ssl_ctx=None) -> None:
         self.loop = asyncio.get_running_loop()
         self._stop_event = asyncio.Event()
+
+        # Nome MagicDNS do Tailscale (opcional): consultado uma vez, fora do
+        # loop, para o app poder oferecer um endereco que nao muda. Sem
+        # Tailscale, a consulta devolve "" e nada muda.
+        self.dns_name = await asyncio.to_thread(self._detect_dns)
 
         # Detecta UAC/bloqueio/login e janelas elevadas desde o inicio, para que
         # um app que conecte no meio do aviso ja receba o estado atual.
