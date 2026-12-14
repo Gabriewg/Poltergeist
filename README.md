@@ -187,6 +187,7 @@ antiga. Só o link novo, `poltergeist://`, é gerado daqui em diante.
 │   ├── test_files.py           # testes do canal de arquivos (sem celular)
 │   ├── test_clip.py            # testes da área de transferência (sem celular)
 │   ├── test_audio.py           # testes do áudio (formato WASAPI e Opus)
+│   ├── test_pipeline.py        # testes da thread de captura do H.264
 │   ├── test_pair.py            # testes do pareamento por QR e da credencial
 │   ├── bench*.py               # benchmarks de captura/codificação
 │   └── requirements.txt
@@ -608,15 +609,26 @@ para JPEG (`0x01`) sem derrubar a sessão. O app também pode pedir um keyframe
 (IDR) com `{"t":"key"}` — usado ao abrir o decoder ou depois de um resync.
 
 Presets com 60 fps são **opcionais** e o padrão continua 30 fps. O preset
-`Fluida 60` (720p60) é o alvo em máquinas com encoder forte; em PCs modestos
-ele entrega o que a máquina consegue (por exemplo, ~45–50 fps numa Intel UHD
-620). O app mostra o **fps real/fps pedido** no status (ex.: `47/60 fps`), então
-dá para ver na hora quando o PC não acompanha. `60 exp.` (1600×900) e `1080p60`
-são experimentais. Se o trabalho de captura+encode não couber no intervalo por
-duas janelas de 2 s, o servidor reduz sozinho para 720p60 e depois 720p30 e
-avisa o app pelo `SCREEN` com `auto: true`.
+`Fluida 60` (720p60) é o alvo em máquinas com encoder forte. O servidor usa um
+**pipeline de duas threads**: uma thread captura continuamente e guarda apenas o
+quadro mais novo; a outra codifica o quadro anterior. Assim captura e encode
+ficam sobrepostos, e se o encoder atrasar o quadro velho é substituído (nunca
+enfileirado) — o atraso não acumula e a taxa passa a ser limitada pelo mais
+lento dos dois, não pela soma. O app mostra o **fps
+real/fps pedido** no status (ex.: `58/60 fps`), então dá para ver na hora quando
+o PC não acompanha. Medido numa Intel UHD 620 de notebook (i5-8265U, QSV, tela
+de 1080p): captura ~1–4 ms e encode 720p60 em 7–14 ms, com picos de 30 ms sob
+carga — o suficiente para chegar perto de 60 fps num PC livre, mas o encoder é
+quem manda nessa classe de máquina. Onde ele não cabe em 16,7 ms por quadro o
+vídeo fica no limite e o adaptativo entra em ação. `60 exp.` (1600×900) e
+`1080p60` são experimentais. Se o
+maior custo entre captura e encode não couber no intervalo por duas janelas de
+2 s, o servidor reduz sozinho para 720p60 e depois 720p30 e avisa o app pelo
+`SCREEN` com `auto: true`. Ao trocar de codec, monitor ou entrar/sair do UAC, a
+thread de captura é encerrada e a câmera/mss é recriada pelo próximo caminho —
+os objetos DXGI/mss só são tocados pela thread que os criou.
 
-Trocar o preset em tempo real reancore o encoder: o servidor força um keyframe e
+Trocar o preset em tempo real reancora o encoder: o servidor força um keyframe e
 reenvia o SPS/PPS, e o app reconfigura o decoder e refaz o enquadramento. Isso
 evita o quadro congelado e o vídeo "com zoom"/cortado ao mudar de resolução.
 
@@ -780,6 +792,14 @@ Testes do áudio (formato do WASAPI, conversão para PCM 16-bit e encoder Opus d
 .venv\Scripts\python.exe test_audio.py
 ```
 
+Testes do pipeline H.264 (thread de captura entregando quadros, sobreposição
+com um encode lento e encerramento limpando câmera/mss; usam um grabber falso,
+sem abrir a tela):
+
+```powershell
+.venv\Scripts\python.exe test_pipeline.py
+```
+
 Testes do serviço (Fases 1 e 2: enquadramento, protocolo, SDDL, identidade,
 configuração, máquina de estados, gate do `consent.exe` com backend falso,
 interruptor em tempo real, conversão do quadro e um round-trip real no named
@@ -796,10 +816,10 @@ Lint (as mesmas regras que rodam no CI):
 .venv\Scripts\python.exe -m ruff check .
 ```
 
-O CI (`.github/workflows/ci.yml`) roda o lint e os cinco conjuntos de testes:
-os **57** sem celular (20 do pareamento, 22 do canal de arquivos, 5 da área de
-transferência e 10 do áudio) e os testes do serviço (Fases 1–2), em cada PR e
-push na `main`.
+O CI (`.github/workflows/ci.yml`) roda o lint e os seis conjuntos de testes:
+os **66** sem celular (20 do pareamento, 22 do canal de arquivos, 5 da área de
+transferência, 10 do áudio e 9 do pipeline H.264) e os testes do serviço
+(Fases 1–2), em cada PR e push na `main`.
 
 Validação em aparelho real (Moto G86 5G, Android 16) por USB com `adb reverse`:
 envio e recebimento de pastas com subpastas nos dois sentidos, SHA-256 dos
@@ -1009,9 +1029,12 @@ aviso atual e **nunca** transmite a tela de bloqueio.
       (menus, botões, texto) aparecem no celular na hora, sem mexer o mouse.
 - [x] Zoom/pan do H.264 aplicado no próprio gesto (matriz no `TextureView` com
       `invalidate()`), sem esperar o próximo `onDraw`.
-- [ ] Pipeline de vídeo em thread própria (captura e encode sobrepostos) para
-      chegar a 60 fps estáveis em PCs sem encoder forte. Hoje o caminho é serial
-      e um PC modesto entrega ~45–50 fps em 720p60; 30 fps segue garantido.
+- [x] Pipeline de vídeo em thread própria: a captura roda em uma thread e só
+      guarda o quadro mais novo, enquanto o encode (QSV/x264) processa o
+      anterior. Captura e encode ficam sobrepostos e, se o encoder atrasar, o
+      quadro velho é descartado em vez de enfileirado — o atraso não acumula e
+      a taxa passa a ser limitada pelo mais lento dos dois. O caminho JPEG/UAC
+      continua serial como antes.
 - [x] Som do PC → celular (WASAPI loopback + Opus, opt-in por sessão)
 - [x] Transferência de arquivos (PC ↔ celular, sem nuvem, com retomada e limite
       de banda que não atrapalha o vídeo)
