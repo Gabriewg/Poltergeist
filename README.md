@@ -647,6 +647,9 @@ O `0x1C`/`0x1D` só aparecem depois que o app pede `{"t":"audio","on":true}` em
 `INPUT`; o servidor responde `AUDIO_CFG` e começa a capturar. O `SCREEN` anuncia
 `audio_ok` para o app mostrar o item **Som do PC**; servidores antigos não
 mandam a chave, e o app não envia pedido nenhum (o áudio nunca liga sozinho).
+Como a ausência da chave é diferente de “PC sem dispositivo de som”, o app
+mostra **Som do PC: atualize o servidor** nesse caso e só usa “Este PC não
+conseguiu capturar o som” quando o servidor responde `audio_ok:false`.
 
 O `INFO` com `{"warn":"secure_desktop","on":true}` (UAC/bloqueio/login) ou
 `{"warn":"admin_window","on":true}` (janela elevada) é **não fatal**: o app
