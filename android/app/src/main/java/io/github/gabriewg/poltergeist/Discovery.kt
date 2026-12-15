@@ -42,8 +42,10 @@ object Discovery {
                     socket.receive(packet)
                     val json = JSONObject(String(packet.data, 0, packet.length, Charsets.UTF_8))
                     val host = packet.address?.hostAddress ?: continue
-                    val name = json.optString("name", host)
-                    found[host] = Device(name, host, json.optInt("port", 8765))
+                    val porta = json.optInt("port", 8765)
+                    if (porta !in 1..65535) continue
+                    val name = json.optString("name", host).take(64).ifBlank { host }
+                    found[host] = Device(name, host, porta)
                 } catch (_: SocketTimeoutException) {
                 } catch (_: Exception) {
                 }

@@ -185,6 +185,15 @@ async def main() -> int:
     check(query["t"][0] == "token-de-teste", "token no link")
     check(query["n"][0] == "PC do Gabriel", "nome do PC no link")
 
+    print("== nome de aparelho sanitizado ==")
+    check("quebra de linha removida", security.clean_device_name("Moto\nFAKE") == "MotoFAKE")
+    check("escape removido", security.clean_device_name("PC\x1b[31m") == "PC[31m")
+    check("bidi removido", security.clean_device_name("Moto\u202e") == "Moto")
+    check("acentos preservados", security.clean_device_name("Celular do João") == "Celular do João")
+    check("tamanho limitado a 32", len(security.clean_device_name("x" * 80)) == 32)
+    check("vazio vira celular", security.clean_device_name(" \n ") == "celular")
+    check("nao-string vira celular", security.clean_device_name(None) == "celular")
+
     print("== servidor de teste ==")
     tmp = Path(tempfile.mkdtemp(prefix="lc-pair-"))
     pin_path = tmp / "pin.txt"
@@ -257,6 +266,12 @@ async def main() -> int:
         check(len(device_key) == 32, "chave do aparelho com 32 bytes")
         check(devices.get(device_id) is not None, "aparelho salvo em devices.json")
         check((tmp / "devices.json").exists(), "devices.json gravado")
+        sujo = devices.add("aparelho\nfalso")
+        check(
+            "devices.json guarda nome sanitizado",
+            sujo.name == "aparelhofalso" and devices.get(sujo.id).name == "aparelhofalso",
+        )
+        devices.remove(sujo.id)
 
         mtype, data = await pair(port, client_ctx, token.token)
         check(mtype == MSG_INFO, "token reaproveitado recusado")

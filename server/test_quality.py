@@ -74,6 +74,99 @@ async def _ping_tests() -> None:
     check("sessao nasce no preset", (sessao.preset_fps, sessao.preset_bitrate) == (30, 4_000_000))
     check("degrau inicial 0", sessao.gov.step == 0)
 
+    print("11) campos malformados do app nao derrubam a sessao")
+    check("float invalido vira 0", server._float_field("x") == 0.0)
+    check("NaN rejeitado", server._float_field("nan") == 0.0)
+    check("inf rejeitado", server._float_field(float("inf")) == 0.0)
+    check("bool rejeitado", server._float_field(True, 7.5) == 7.5)
+    check("mods nao-lista vira vazia", server._mod_list("ctrl") == [])
+    check(
+        "mods limitados a 4 validos",
+        server._mod_list(["CTRL", "alt", "shift", "win", "hyper", "ctrl"]) == ["ctrl", "alt", "shift", "win"],
+    )
+    check("clamp aceita lixo", server._clamp_int("x", 42, 1, 99) == 42)
+    check("clamp limita", server._clamp_int(999, 1, 1, 99) == 99)
+
+    class FakeMouse:
+        def __init__(self) -> None:
+            self.acoes: list[tuple] = []
+
+        def set_bbox(self, bbox) -> None:
+            pass
+
+        def move_abs(self, x: float, y: float) -> None:
+            self.acoes.append(("abs", x, y))
+
+        def move_rel(self, dx: float, dy: float) -> None:
+            self.acoes.append(("rel", dx, dy))
+
+        def button(self, btn: str, down: bool) -> None:
+            self.acoes.append(("btn", btn, down))
+
+        def click(self, btn: str = "left") -> None:
+            self.acoes.append(("click", btn))
+
+        def double_click(self, btn: str = "left") -> None:
+            self.acoes.append(("double", btn))
+
+        def scroll(self, dy: float, dx: float = 0.0) -> None:
+            self.acoes.append(("scroll", dy, dx))
+
+    class FakeKeyboard:
+        def __init__(self) -> None:
+            self.acoes: list[tuple] = []
+
+        def tap(self, key: str, mods: list[str] | None = None) -> None:
+            self.acoes.append((key, list(mods or [])))
+
+        def type_text(self, text: str) -> None:
+            self.acoes.append(("texto", text))
+
+    class FakeGrabber:
+        bbox = (0, 0, 100, 100)
+
+        def bump(self) -> None:
+            pass
+
+        def monitors(self) -> list[dict]:
+            return [{"left": 0, "top": 0, "width": 100, "height": 100}]
+
+        def monitors_cached(self) -> list[dict]:
+            return self.monitors()
+
+    class FakeServer:
+        def __init__(self) -> None:
+            self.mouse = FakeMouse()
+            self.keyboard = FakeKeyboard()
+            self.grabber = FakeGrabber()
+            self.secure = None
+            self._input_at = 0.0
+
+    fake = FakeServer()
+    sessao = server.Session()
+    for msg in (
+        {"t": "m", "x": "nan", "y": {}},
+        {"t": "mr", "dx": "x", "dy": None},
+        {"t": "c", "count": "x"},
+        {"t": "c", "count": 2},
+        {"t": "s", "dy": "inf", "dx": "x"},
+        {"t": "k", "key": "a", "mods": "ctrl"},
+        {"t": "k", "key": "a", "mods": ["ctrl", "hyper"]},
+        {"t": "mon", "i": "x"},
+    ):
+        await server.Server.handle_input(  # type: ignore[arg-type]
+            fake, conn, sessao, msg
+        )
+    check(
+        "clique invalido nao derruba",
+        ("click", "left") in fake.mouse.acoes and ("double", "left") in fake.mouse.acoes,
+    )
+    check("scroll invalido vira 0", ("scroll", 0.0, 0.0) in fake.mouse.acoes)
+    check(
+        "mods validados",
+        fake.keyboard.acoes == [("a", []), ("a", ["ctrl"])],
+    )
+
 
 def main() -> int:
     print("1) app antigo: sem rtt mantem o degrau")

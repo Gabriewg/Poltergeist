@@ -570,8 +570,19 @@ class MainActivity : Activity(), RemoteView.Listener {
                 }
                 try {
                     if (conn.responseCode == 200) {
-                        val texto = conn.inputStream.bufferedReader().use { it.readText() }
-                        tag = JSONObject(texto).optString("tag_name").ifBlank { null }
+                        // Resposta pequena (uma release); o teto evita ler um
+                        // corpo arbitrario caso a API seja trocada/sequestrada.
+                        val limite = 64 * 1024
+                        val sb = StringBuilder()
+                        val buf = CharArray(4096)
+                        conn.inputStream.bufferedReader().use { reader ->
+                            while (sb.length < limite) {
+                                val n = reader.read(buf, 0, minOf(buf.size, limite - sb.length))
+                                if (n < 0) break
+                                sb.append(buf, 0, n)
+                            }
+                        }
+                        tag = JSONObject(sb.toString()).optString("tag_name").ifBlank { null }
                     }
                 } finally {
                     conn.disconnect()

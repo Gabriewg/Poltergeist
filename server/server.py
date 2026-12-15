@@ -63,6 +63,7 @@ import io
 import ipaddress
 import json
 import logging
+import math
 import os
 import socket
 import struct
@@ -1369,6 +1370,43 @@ def _clamp_int(value: object, default: int, low: int, high: int) -> int:
     return max(low, min(high, number))
 
 
+def _float_field(
+    value: object,
+    default: float = 0.0,
+    low: float | None = None,
+    high: float | None = None,
+) -> float:
+    """Converte campo numerico do app sem aceitar NaN/inf nem derrubar a conexao."""
+    if isinstance(value, bool):
+        return default
+    try:
+        number = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError, OverflowError):
+        return default
+    if not math.isfinite(number):
+        return default
+    if low is not None:
+        number = max(low, number)
+    if high is not None:
+        number = min(high, number)
+    return number
+
+
+def _mod_list(value: object) -> list[str]:
+    """Lista de modificadores validos (no maximo 4), ignorando o resto."""
+    if not isinstance(value, list):
+        return []
+    limpos: list[str] = []
+    for item in value[:16]:
+        if len(limpos) >= 4:
+            break
+        if isinstance(item, str):
+            chave = item.strip().lower()
+            if chave in MOD_KEYS:
+                limpos.append(chave)
+    return limpos
+
+
 def _offers_h264(hello: dict) -> bool:
     """O app anunciou suporte a H.264? (apps antigos nao mandam `video`)."""
     offered = hello.get("video")
@@ -2559,7 +2597,9 @@ class Server:
                 continue
             try:
                 msg = json.loads(payload)
-            except json.JSONDecodeError:
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                continue
+            if not isinstance(msg, dict):
                 continue
             await self.handle_input(conn, session, msg)
 
@@ -2616,6 +2656,8 @@ class Server:
         self._secure_updated()
 
     async def handle_input(self, conn: Conn, session: Session, msg: dict) -> None:
+        if not isinstance(msg, dict):
+            return
         kind = msg.get("t")
 
         # Fase 2: UAC e janelas elevadas. O agente confirma o desktop antes de
@@ -2647,22 +2689,31 @@ class Server:
 
         if kind == "m":  # movimento absoluto (toque na tela)
             self.mouse.set_bbox(self.grabber.bbox)
-            self.mouse.move_abs(float(msg.get("x", 0)), float(msg.get("y", 0)))
+            self.mouse.move_abs(
+                _float_field(msg.get("x"), low=0.0, high=1.0),
+                _float_field(msg.get("y"), low=0.0, high=1.0),
+            )
         elif kind == "mr":  # movimento relativo (touchpad)
-            self.mouse.move_rel(float(msg.get("dx", 0)), float(msg.get("dy", 0)))
+            self.mouse.move_rel(
+                _float_field(msg.get("dx"), low=-100_000.0, high=100_000.0),
+                _float_field(msg.get("dy"), low=-100_000.0, high=100_000.0),
+            )
         elif kind == "b":  # botao pressionado/solto
             self.mouse.button(str(msg.get("btn", "left")), bool(msg.get("down")))
         elif kind == "c":  # clique
             btn = str(msg.get("btn", "left"))
-            count = int(msg.get("count", 1))
+            count = _clamp_int(msg.get("count"), 1, 1, 2)
             if count >= 2:
                 self.mouse.double_click(btn)
             else:
                 self.mouse.click(btn)
         elif kind == "s":  # rolagem
-            self.mouse.scroll(float(msg.get("dy", 0)), float(msg.get("dx", 0)))
+            self.mouse.scroll(
+                _float_field(msg.get("dy"), low=-100_000.0, high=100_000.0),
+                _float_field(msg.get("dx"), low=-100_000.0, high=100_000.0),
+            )
         elif kind == "k":  # tecla (com modificadores)
-            self.keyboard.tap(str(msg.get("key", "")), list(msg.get("mods") or []))
+            self.keyboard.tap(str(msg.get("key", "")), _mod_list(msg.get("mods")))
         elif kind == "kt":  # texto digitado
             self.keyboard.type_text(str(msg.get("text", "")))
         elif kind == "ping":  # latencia (o app manda junto dos eventos)
@@ -2691,14 +2742,16 @@ class Server:
                     tarefa.cancel()
         elif kind == "r":  # reconfigurar qualidade/tamanho/fps/bitrate/codec
             if "width" in msg:
-                session.width = max(320, min(2560, int(msg["width"])))
+                session.width = _clamp_int(msg["width"], session.width, 320, 2560)
             if "quality" in msg:
-                session.quality = max(20, min(95, int(msg["quality"])))
+                session.quality = _clamp_int(msg["quality"], session.quality, 20, 95)
             if "fps" in msg:
-                session.fps = max(5, min(60, int(msg["fps"])))
+                session.fps = _clamp_int(msg["fps"], session.fps, 5, 60)
                 session.preset_fps = session.fps
             if "bitrate" in msg:
-                session.bitrate = max(500_000, min(20_000_000, int(msg["bitrate"])))
+                session.bitrate = _clamp_int(
+                    msg["bitrate"], session.bitrate, 500_000, 20_000_000
+                )
                 session.preset_bitrate = session.bitrate
             novo_video = None
             if "video" in msg:
@@ -2740,7 +2793,7 @@ class Server:
         elif kind == "key":  # pede um keyframe (IDR) ao encoder H.264
             session.key_request = True
         elif kind == "mon":  # trocar de monitor
-            index = int(msg.get("i", 1))
+            index = _clamp_int(msg.get("i"), 1, 1, 16)
             try:
                 monitors = await asyncio.wait_for(
                     asyncio.to_thread(self.grabber.monitors), timeout=8.0
@@ -3037,7 +3090,7 @@ class Server:
             ):
                 await self._reject_auth(conn, ip, "pareamento invalido ou expirado")
                 return False
-            nome = str(hello.get("name", "celular"))[:32]
+            nome = security.clean_device_name(hello.get("name", "celular"))
             rec = self.devices.add(nome)
             conn.device_id = rec.id
             await conn.send_json(
@@ -3062,7 +3115,8 @@ class Server:
                 return False
             rec = self.devices.get(device_id)
             conn.device_id = device_id
-            log(f"aparelho pareado autenticado: {rec.name if rec else device_id} ({ip})")
+            rotulo = rec.name if rec else security.clean_device_name(device_id)
+            log(f"aparelho pareado autenticado: {rotulo} ({ip})")
             self.limiter.success(ip)
             return True
 
@@ -3159,11 +3213,13 @@ class Server:
             self._live.add(conn)
 
             if is_files:
-                await self.files.serve(conn, ip, str(hello.get("name", "celular"))[:32])
+                await self.files.serve(
+                    conn, ip, security.clean_device_name(hello.get("name", "celular"))
+                )
                 return
 
             session = Session(
-                name=str(hello.get("name", "celular"))[:32],
+                name=security.clean_device_name(hello.get("name", "celular")),
                 ip=ip,
                 width=_clamp_int(hello.get("width"), self.args.width, 320, 2560),
                 quality=_clamp_int(hello.get("quality"), self.args.quality, 20, 95),

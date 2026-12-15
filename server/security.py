@@ -59,6 +59,25 @@ def format_fingerprint(fingerprint: str) -> str:
     return " ".join(limpo[i : i + 4] for i in range(0, len(limpo), 4))
 
 
+_BIDI_CONTROLS = {
+    "\u200e", "\u200f", "\u202a", "\u202b", "\u202c", "\u202d", "\u202e",
+    "\u2066", "\u2067", "\u2068", "\u2069", "\ufeff",
+}
+
+
+def clean_device_name(raw: object, limit: int = 32) -> str:
+    """Nome de aparelho seguro para log/arquivo: sem controles nem bidi.
+
+    O nome vem do HELLO (cliente nao confiavel); quebra de linha ou controle
+    permitiria forjar linhas no log. Preserva acentos e espacos comuns.
+    """
+    texto = "".join(
+        ch for ch in str(raw or "")
+        if ch.isprintable() and ch not in _BIDI_CONTROLS
+    ).strip()
+    return texto[:limit] or "celular"
+
+
 # ------------------------------------------------------------------ PIN / KDF
 
 
@@ -330,7 +349,7 @@ class DeviceStore:
                     continue
                 self._items[str(did)] = DeviceRecord(
                     id=str(did),
-                    name=str(entry.get("name", "celular"))[:32],
+                    name=clean_device_name(entry.get("name", "celular")),
                     key=key,
                     created=int(entry.get("created", 0)),
                     last_seen=int(entry.get("last_seen", 0)),
@@ -367,7 +386,7 @@ class DeviceStore:
         agora = int(time.time())
         rec = DeviceRecord(
             id=secrets.token_hex(DEVICE_ID_BYTES),
-            name=(name or "celular")[:32],
+            name=clean_device_name(name),
             key=secrets.token_bytes(DEVICE_KEY_BYTES),
             created=agora,
             last_seen=agora,
