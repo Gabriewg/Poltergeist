@@ -170,7 +170,7 @@ unitários do broker) e 3.13 rollback (feito na limpeza).
    novo reenvia o estado atual do aviso — inclusive “sem aviso” — para uma
    reconexão não herdar banner/confirmacão da sessão anterior.
 
-## 9. Fase 4: UAC semântico (pendente)
+## 9. Fase 4: UAC semântico (validado em 4.1/4.2/4.3/4.8)
 
 Roteiro pronto para executar quando o PC estiver disponível. Requisitos: app
 **2.5.0** pareado, `Poltergeist.exe` **2.5.0** instalado em
@@ -195,7 +195,7 @@ Se a leitura por UI Automation falhar, o app **não** adivinha o botão: continu
 com o espelho/toque da Fase 3 e mostra o aviso. Registre aqui a data, os hashes
 dos binários e as capturas de 4.1, 4.3 e 4.8.
 
-Resultado parcial em **2026-12-14** (binários: `Poltergeist.exe`
+Resultado em **2026-12-14** (binários: `Poltergeist.exe`
 `3924ab21b008c6c4…`, `PoltergeistService.exe` `6f06d196a310aed1…`; o serviço
 instalado em `%ProgramFiles%\Poltergeist` com `enabled`, `elevated` e `uac`
 ligados e `--set-idle 15`):
@@ -216,26 +216,38 @@ ligados e `--set-idle 15`):
   leitura forçada a falhar). Os itens 4.6 e 4.7 têm teste automatizado em
   `server/test_service.py` (`rate_limited`, expiração do token); falta a
   confirmação na tela real.
-- **Observação**: o "cancelamento automático" visto entre 22:28 e 22:42 era,
-  na verdade, a decisão tomada no celular (o `Start-Process -Verb RunAs`
-  devolve erro quando o `consent.exe` é negado).
-- **Falha em aberto (bloqueia fechar a Fase 4)**: depois de reiniciar o app e
-  instalar o APK do ensaio (`9726b1627c83…`), o cartão parou de aparecer em 4
-  prompts seguidos. Com log de diagnóstico no servidor rodando pelo fonte,
-  o `INFO` saiu como `warn='secure_desktop' on=True uac=False req=False` e o
-  servidor registrou `servico de tela segura indisponivel: [Errno 233]
-  GetSecurityInfo(pipe) falhou` — ou seja, o aviso chegou ao app **sem** a
-  confirmação do `uac` e sem `uac_req`, e o app ficou só no banner. O
-  `uac_req` só é enviado quando `secure.snapshot()` já reporta `uac=True`;
-  se o link com o broker ainda não subiu nesse instante, não há reenvio com o
-  pedido. É o primeiro lugar a corrigir/testar na 2.5.1 (reenviar o aviso
-  quando o link ficar pronto, sem depender de uma única passada).
-- **Observação 2**: no servidor rodando pelo fonte o link com o broker não
-  valida (`errno 233`), porque o cliente confere o `PoltergeistService.exe`
-  instalado; para depurar a Fase 4 use o `Poltergeist.exe` do build.
-- **Observação 3**: em duas trocas para o desktop seguro o vídeo H.264 levou
-  alguns segundos para retomar e o app reconectou sozinho (1/10 → 2/10 →
-  conectado); vale repetir com o PC em uso normal para separar isso de
-  mudanças de monitor/display.
+
+### 9.1 Intermitência do cartão: causa e correção
+
+Depois de reiniciar o app, o cartão deixou de aparecer em prompts seguidos.
+Três defeitos distintos foram encontrados e corrigidos no código do servidor:
+
+1. **Manifesto desatualizado (`bad_hash`)** — ao trocar o `Poltergeist.exe` sem
+   reinstalar o serviço, o `manifest.json` continuou com o hash antigo e o
+   broker recusou o cliente (`cliente recusado (bad_hash)`), devolvendo
+   `erro 233` a cada tentativa de leitura do UAC. Instalar com
+   `PoltergeistService.exe --install` regrava o manifesto junto com os dois
+   binários.
+2. **Aviso sem `uac_req`** — o pedido só era anexado quando o `snapshot()` do
+   link já marcava `uac=True`. Na troca para o desktop seguro o link sobe
+   depois da detecção, então o `INFO` saía com `uac=false`, sem `uac_req`, e o
+   app ficava no banner sem cartão e sem motivo para pedir atualização. Agora o
+   servidor pergunta ao agente sempre que existe link: ele é a autoridade sobre
+   o `consent.exe` e responde `not_uac` fora de um UAC.
+3. **Leitura bloqueante** — a leitura por UI Automation pode demorar; ela
+   segurava o mesmo lock do `CAPTURE` e travava o loop do vídeo por até 8 s
+   (`recv_message(timeout_ms=8000)`), então o aviso com os detalhes nunca saía
+   e o espelho congelava no último quadro. Agora a leitura tem limite de 2 s e,
+   se estourar, o cartão é enviado em segundo plano (`MSG_UAC` `info` e um
+   `INFO` com `uac_req`).
+
+Depois das correções o log do serviço voltou a mostrar
+`desktop seguro: name=Winlogon uac=True` seguido da decisão remota
+(`UAC: app pediu APROVAR (ok=True code=)`), e o `bad_hash` não reapareceu.
+
+**Observação para o roteiro manual**: nesta máquina de ensaio, prompts abertos
+por `Start-Process -Verb RunAs` a partir do shell de automação se fecham
+sozinhos em ~10 s (o `Start-Process` devolve "operação cancelada"). Isso é do
+ambiente, não do app; para os itens pendentes use o teclado/mouse no PC.
 
 

@@ -88,6 +88,19 @@ O histórico detalhado de cada mudança fica no `git log`.
   toque explica que é a versão do Poltergeist no PC que precisa ser atualizada;
   com a chave e `audio_ok:false`, continua a mensagem de captura indisponível.
 
+- **Cartão de UAC intermitente**: três defeitos explicavam o cartão que sumia.
+  (1) Trocar o `Poltergeist.exe` sem reinstalar o serviço deixava o
+  `manifest.json` com o hash antigo, e o broker recusava o cliente
+  (`bad_hash`), devolvendo `erro 233` a cada leitura do UAC. (2) O `uac_req`
+  só era anexado ao aviso quando o `snapshot()` do link já marcava `uac=True`;
+  como o link sobe depois da detecção do desktop seguro, o aviso saía com
+  `uac=false` e o app ficava no banner sem cartão. Agora o servidor pergunta
+  ao agente sempre que há link — ele é a autoridade sobre o `consent.exe`.
+  (3) A leitura por UI Automation segurava o lock do `CAPTURE` e travava o
+  loop do vídeo por até 8 s, então o aviso com os detalhes nunca saía e o
+  espelho congelava. A leitura agora tem limite de 2 s e, se estourar, o
+  cartão é enviado em segundo plano (`MSG_UAC` `info` e `INFO` com `uac_req`).
+
 ### Hardening
 
 - **Desligamento por ociosidade**: `PoltergeistService.exe --set-idle MIN`

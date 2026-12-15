@@ -1756,20 +1756,88 @@ class Server:
             payload["control"] = control
             if warn == "secure_desktop":
                 payload["uac"] = uac
-                if uac and self.secure is not None:
-                    # Fase 4: o agente le o consent.exe por UI Automation. Se a
-                    # leitura falhar, `uac_req` vem com can_decide=false e o app
-                    # continua no espelho/toque atual.
+                # Fase 4: o agente e' a autoridade sobre o `consent.exe`; o
+                # snapshot do link pode chegar atrasado (ou faltar) na troca
+                # para o desktop seguro. Perguntar sempre que houver link
+                # evita o aviso sair sem `uac_req` e o app ficar preso no
+                # banner sem o cartao. O agente responde `not_uac` fora do
+                # UAC e o aviso continua como estava.
+                if self.secure is not None:
                     try:
-                        pedido = await asyncio.to_thread(self.secure.uac_info)
+                        # A leitura do `consent.exe` (UI Automation no desktop
+                        # seguro) pode demorar e travar o aviso junto com o
+                        # video. Limite curto: o cartao chega em segundo plano.
+                        pedido = await asyncio.wait_for(
+                            asyncio.to_thread(self.secure.uac_info), timeout=2.0
+                        )
+                    except asyncio.TimeoutError:
+                        log("leitura do UAC demorou; detalhes seguem em segundo plano")
+                        self._push_uac_later(conn)
                     except Exception as exc:  # noqa: BLE001
-                        log(f"detalhes do UAC indisponiveis: {exc}")
+                        if "nao ha UAC" not in str(exc):
+                            log(f"detalhes do UAC indisponiveis: {exc}")
                     else:
                         if pedido:
                             payload["uac_req"] = pedido
+                            if pedido.get("token") and pedido.get("can_decide"):
+                                payload["uac"] = True
+                                payload["control"] = (
+                                    "input"
+                                    if self.secure.input_allowed()
+                                    else "view"
+                                )
         drain = conn.backlog() < FLOW_LOW_BYTES
         await conn.send_json(MSG_INFO, payload, drain=drain)
         return seq, warn is not None
+
+    def _push_uac_later(self, conn: Conn) -> None:
+        """Envia o cartao do UAC assim que a leitura do `consent.exe` terminar.
+
+        A leitura pode passar do limite do aviso. Nesse caso o app ja' sabe que
+        ha um UAC (INFO com `uac`), mas so' mostra o cartao quando chegam os
+        detalhes. Empurrar aqui evita depender de o app pedir `refresh`.
+        """
+        if self.secure is None:
+            return
+
+        async def _late() -> None:
+            try:
+                info = await asyncio.to_thread(self.secure.uac_info)
+            except Exception:  # noqa: BLE001
+                return
+            if not info:
+                return
+            token = info.get("token")
+            decide = bool(info.get("can_decide")) and bool(token)
+            if decide:
+                try:
+                    control = (
+                        "input" if self.secure.input_allowed() else "view"
+                    )
+                    await conn.send_json(
+                        MSG_INFO,
+                        {
+                            "warn": "secure_desktop",
+                            "on": True,
+                            "uac": True,
+                            "control": control,
+                            "uac_req": info,
+                        },
+                        drain=False,
+                    )
+                except Exception:  # noqa: BLE001
+                    return
+            try:
+                await conn.send_json(
+                    MSG_UAC, {"t": "info", "info": info}, drain=False
+                )
+            except Exception:  # noqa: BLE001
+                pass
+
+        try:
+            asyncio.get_running_loop().create_task(_late())
+        except RuntimeError:
+            pass
 
     async def stream(self, conn: Conn, session: Session) -> None:
         """Escolhe H.264 ou JPEG e mantem o video ate' a conexao cair.

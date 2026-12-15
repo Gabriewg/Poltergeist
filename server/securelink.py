@@ -405,17 +405,21 @@ class SecureManager:
         """
         with self._lock:
             link = self._link
-            info = self._info
-            if link is None or not info or not info.get("uac"):
+            if link is None:
                 return {}
             agora = time.monotonic()
             if not force and self._uac and agora - self._uac_at < self._uac_ttl:
                 return dict(self._uac)
+        # Sem gate no `_info`: o agente confirma o `consent.exe` sozinho e
+        # responde `not_uac` fora dele. O snapshot do desktop pode estar
+        # atrasado bem na troca para a tela segura, e era isso que deixava o
+        # app sem o cartao (aviso com `uac` falso e sem `uac_req`).
         with self._io:
             dados = link.uac_info()
         with self._lock:
-            self._uac = dict(dados)
-            self._uac_at = time.monotonic()
+            if dados:
+                self._uac = dict(dados)
+                self._uac_at = time.monotonic()
         return dados
 
     def uac_decide(self, token: str, approve: bool) -> dict[str, Any]:
