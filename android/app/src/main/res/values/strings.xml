@@ -23,12 +23,12 @@
 
     <!-- Barra remota -->
     <string name="exit">Sair</string>
-    <string name="uac_mode_banner">⚠ Aprovação remota de UAC ativa neste PC</string>
+    <string name="uac_mode_banner">⚠ UAC remoto ativo  ✕</string>
 
     <!-- Cartão de UAC -->
     <string name="uac_panel_title">PEDIDO DE ADMINISTRADOR</string>
     <string name="uac_program_placeholder">Programa</string>
-    <string name="uac_question">Permitir que este programa faça alterações no PC?</string>
+    <string name="uac_question">Permitir esta alteração no PC?</string>
     <string name="uac_refresh">Atualizar pedido</string>
     <string name="uac_deny">Negar</string>
     <string name="uac_approve">Segure p/ aprovar</string>

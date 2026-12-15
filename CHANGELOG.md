@@ -5,6 +5,13 @@ O histórico detalhado de cada mudança fica no `git log`.
 
 ## [2.5.1] - 2026-12-15
 
+### Alterado
+
+- Avisos do UAC remoto mais curtos ("⚠ UAC remoto ativo ✕", "Expira em 30s.",
+  "Segure 1 s para aprovar.") e o cartão pergunta "Permitir esta alteração no
+  PC?". Tocar no aviso do modo UAC o oculta até a próxima conexão, mesmo com o
+  modo ativo.
+
 ### Removido
 
 - Suporte a **TalkBack**: o app não traz mais descrições de acessibilidade

@@ -200,6 +200,9 @@ class MainActivity : Activity(), RemoteView.Listener {
     // confirmacao por prompt antes de liberar qualquer toque/tecla.
     private var uacSwitchOn = false
     private var uacIdleMinutes = 0
+    // Banner do UAC remoto: o usuario pode ocultar mesmo com o modo ativo.
+    // Volta a aparecer na proxima conexao (ou quando o modo e' religado).
+    private var uacBannerHidden = false
     private var uacPromptActive = false
     private var uacControl = ""
     private var uacGranted = false
@@ -492,6 +495,11 @@ class MainActivity : Activity(), RemoteView.Listener {
         statusText = findViewById(R.id.statusText)
         warningBanner = findViewById(R.id.warningBanner)
         uacModeBanner = findViewById(R.id.uacModeBanner)
+        uacModeBanner.setOnClickListener {
+            uacBannerHidden = true
+            updateUacModeBanner()
+            toast("Aviso do UAC oculto ate' a proxima conexao")
+        }
         warningBanner.setOnClickListener {
             if (uacPromptActive && uacControl == "input" && !uacGranted) {
                 askUacPermission()
@@ -1344,6 +1352,8 @@ class MainActivity : Activity(), RemoteView.Listener {
                 retryAttempt = 0
                 connectBtn.isEnabled = true
                 connectStatus.text = ""
+                // Aviso do UAC remoto volta a aparecer em cada conexao nova.
+                uacBannerHidden = false
                 // Lembra a hora da ultima conexao deste perfil (cartao de um toque).
                 prefs.edit()
                     .putLong("ultimo_" + profileKeys[profile], System.currentTimeMillis())
@@ -1426,7 +1436,9 @@ class MainActivity : Activity(), RemoteView.Listener {
 
                 // Fase 3: aprovacao remota de UAC ligada no PC? Servidor
                 // antigo nao manda a chave; trata como desligada.
-                uacSwitchOn = info.optBoolean("secure_uac_input_ok", false)
+                val uacLigadoAgora = info.optBoolean("secure_uac_input_ok", false)
+                if (uacLigadoAgora && !uacSwitchOn) uacBannerHidden = false
+                uacSwitchOn = uacLigadoAgora
                 uacIdleMinutes = info.optInt("secure_idle_minutes", 0)
                 updateUacModeBanner()
 
@@ -1725,6 +1737,7 @@ class MainActivity : Activity(), RemoteView.Listener {
         keysBtn.setBackgroundResource(R.drawable.bg_btn)
         warningBanner.visibility = View.GONE
         uacSwitchOn = false
+        uacBannerHidden = false
         resetUacPrompt()
         uacModeBanner.visibility = View.GONE
         audioOn = false
@@ -1895,23 +1908,21 @@ class MainActivity : Activity(), RemoteView.Listener {
         val texto = when (kind) {
             "secure_desktop" -> when {
                 uac && uacSemantic ->
-                    "UAC: confira o programa no cartão abaixo. Aprovar exige segurar o botão."
+                    "UAC: confira o programa abaixo. Aprovar: segure."
                 uac && control == "input" && uacGranted ->
-                    "UAC: aprovação remota ATIVA. Toque em Sim/Não no vídeo. " +
-                        "Cada comando fica registrado no PC."
+                    "UAC: toque em Sim/Não no vídeo."
                 uac && control == "input" ->
-                    "UAC: toque aqui para permitir o controle desta solicitação."
+                    "UAC: toque para liberar o controle."
                 uac ->
-                    "UAC: somente visualização. A aprovação remota está desligada no PC."
+                    "UAC: somente visualização."
                 else ->
-                    "Tela protegida pelo Windows (bloqueio ou login). " +
-                        "O controle remoto não funciona aqui."
+                    "Tela protegida: controle indisponível."
             }
             "admin_window" ->
                 if (control == "input")
-                    "Janela de administrador: controle remoto ativo."
+                    "Janela de administrador: controle ativo."
                 else
-                    "Janela de administrador: o Windows está ignorando seus cliques e teclas."
+                    "Janela de administrador: cliques ignorados."
             else -> return
         }
         warningBanner.text = texto
@@ -1985,7 +1996,7 @@ class MainActivity : Activity(), RemoteView.Listener {
         uacPath.visibility = if (caminho.isNotEmpty()) View.VISIBLE else View.GONE
 
         if (pode) {
-            uacQuestion.text = "Permitir que este programa faça alterações no PC?"
+            uacQuestion.text = "Permitir esta alteração no PC?"
             uacStatus.text = ""
             val restante = info.optInt("expires_in", 0).coerceIn(5, 600)
             uacExpiresAt = SystemClock.elapsedRealtime() + restante * 1000L
@@ -2039,11 +2050,11 @@ class MainActivity : Activity(), RemoteView.Listener {
         val restante = ((uacExpiresAt - SystemClock.elapsedRealtime()) / 1000).toInt()
         if (restante <= 0) {
             setUacActions(false)
-            uacStatus.text = "Este pedido expirou. Atualize se o PC ainda estiver pedindo."
+            uacStatus.text = "Expirou. Atualize se o PC ainda pedir."
             return
         }
         if (!uacBusy) {
-            uacStatus.text = "Expira em ${restante}s. A decisão vale só para este pedido."
+            uacStatus.text = "Expira em ${restante}s."
         }
         uacHandler.postDelayed(uacTick, 1000)
     }
@@ -2053,7 +2064,7 @@ class MainActivity : Activity(), RemoteView.Listener {
         uacHold.visibility = View.VISIBLE
         uacHold.progress = 0
         uacApproveBtn.text = getString(R.string.uac_holding)
-        uacStatus.text = "Continue segurando para aprovar."
+        uacStatus.text = "Continue segurando…"
         val anim = ValueAnimator.ofInt(0, 100).setDuration(UAC_HOLD_MS)
         anim.addUpdateListener { uacHold.progress = it.animatedValue as Int }
         anim.addListener(object : AnimatorListenerAdapter() {
@@ -2076,7 +2087,7 @@ class MainActivity : Activity(), RemoteView.Listener {
             anim.cancel()
             if (!uacBusy) {
                 uacApproveBtn.text = getString(R.string.uac_approve)
-                if (uacSemantic) uacStatus.text = "Segure 1 segundo para aprovar."
+                if (uacSemantic) uacStatus.text = "Segure 1 s para aprovar."
             }
         }
     }
@@ -2160,11 +2171,11 @@ class MainActivity : Activity(), RemoteView.Listener {
         // Fica no mesmo lugar do aviso de tela protegida: quando ha' um aviso
         // mais especifico na tela, o aviso tem prioridade (sem sobreposicao).
         val mostrar = connected && uacSwitchOn && !uacPromptActive &&
-            warningBanner.visibility != View.VISIBLE
+            !uacBannerHidden && warningBanner.visibility != View.VISIBLE
         uacModeBanner.text = if (uacIdleMinutes > 0)
-            "⚠ Aprovação de UAC ativa. Desliga sozinha após $uacIdleMinutes min sem uso."
+            "⚠ UAC remoto · desliga em $uacIdleMinutes min  ✕"
         else
-            "⚠ Aprovação remota de UAC ativa neste PC"
+            "⚠ UAC remoto ativo  ✕"
         uacModeBanner.visibility = if (mostrar) View.VISIBLE else View.GONE
     }
 
