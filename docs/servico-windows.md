@@ -511,7 +511,7 @@ Comportamento nesta fase:
 | 1 | Linguagem/host do serviço | **decidido (D5):** Python + `ctypes` | — |
 | 2 | Expiração do modo privilegiado | **decidido:** manual + `--set-idle MIN` (0 = manual), grava `enabled=false` no broker | Hardening |
 | 3 | Multi-monitor na tela de UAC | tela virtual inteira vs monitor primário | Fase 2 |
-| 4 | Assinatura Authenticode | certificado próprio vs só SHA-256 | Release |
+| 4 | Assinatura Authenticode | **decidido:** só SHA-256 — os `.exe` continuam sem assinatura e cada release publica o hash nos `.sha256` e nas notas; certificado próprio fica para quando houver volume de downloads | — |
 | 5 | `Ctrl+Alt+Del` | `SendSAS` + política vs fora de escopo | Futuro |
 
 ## 14. Rollback

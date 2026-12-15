@@ -170,10 +170,10 @@ unitários do broker) e 3.13 rollback (feito na limpeza).
    novo reenvia o estado atual do aviso — inclusive “sem aviso” — para uma
    reconexão não herdar banner/confirmacão da sessão anterior.
 
-## 9. Fase 4: UAC semântico (validado em 4.1/4.2/4.3/4.8)
+## 9. Fase 4: UAC semântico (validado em 4.1–4.3, 4.5, 4.6, 4.8, 4.10 e 4.11)
 
 Roteiro pronto para executar quando o PC estiver disponível. Requisitos: app
-**2.5.0** pareado, `Poltergeist.exe` **2.5.0** instalado em
+**2.5.1** pareado, `Poltergeist.exe` **2.5.1** instalado em
 `%ProgramFiles%\Poltergeist` e os três interruptores ligados no PC
 (`enabled`, `elevated` e `uac`).
 
@@ -211,11 +211,49 @@ ligados e `--set-idle 15`):
   `mmc` elevado abrindo em seguida.
 - **4.8 OK**: ao fechar/expirar o prompt, o app voltou ao espelho normal sem
   cartão preso (`tela normalizada` no log do servidor).
-- **Pendentes**: 4.5 (segurar/toque curto < 1 s), 4.6 (expiração de 60 s),
-  4.7 (`rate_limited`), 4.9 (`Win+L`) e 4.10/4.11 (interruptor `uac` off e
-  leitura forçada a falhar). Os itens 4.6 e 4.7 têm teste automatizado em
-  `server/test_service.py` (`rate_limited`, expiração do token); falta a
-  confirmação na tela real.
+- **Pendentes em 2026-12-14**: 4.5 (segurar/toque curto < 1 s), 4.6 (expiração
+  de 60 s), 4.7 (`rate_limited`), 4.9 (`Win+L`) e 4.10/4.11 (interruptor `uac`
+  off e leitura forçada a falhar). Os itens 4.6 e 4.7 têm teste automatizado em
+  `server/test_service.py` (`rate_limited`, expiração do token). A rodada de
+  **2026-12-15** abaixo fechou 4.5, 4.6, 4.10 e 4.11.
+
+Resultado em **2026-12-15** (build 2.5.1 do commit `fa364b9`, workflow
+`49508931175`; `Poltergeist.exe` `91a5801feba0bea87e9aad5c722c185da640ffea86b63a6d084741a07096126e`,
+`PoltergeistService.exe` `0bd5c06eb029cb2a09073a91f0ecc64581f02303d8ced5c6d1e733d12174550d`,
+APK `07fcabe43af29c041ddc1b4673136e8d925265080bfa5ef0db5cabd5e431f9f1`;
+serviço reinstalado com `--install`, `enabled`, `elevated`, `uac` e
+`--set-idle 15`, manifesto regravado):
+
+- **4.1 OK**: o cartão mostrou *Windows PowerShell*, 3 botões e
+  `can_decide=true`; o serviço registrou
+  `UAC: pedido lido pid=3500 programa='Windows PowerShell' ... decisao=True`.
+- **4.2 OK**: tocar **Negar** fechou o prompt sem elevar e o log registrou
+  `UAC: NEGADO remoto do celular (programa='Windows PowerShell' pid=3500)`.
+- **4.3 OK**: segurar **Aprovar** por 1,6 s abriu a janela elevada e o log
+  registrou `UAC: app pediu APROVAR (ok=True code=)`.
+- **4.5 OK**: toque curto no **Aprovar** não decidiu nada — o cartão continuou
+  aberto, o contador seguiu e nenhum `APROVADO` apareceu no log.
+- **4.6 OK**: após 60 s o cartão trocou para `Expirou. Atualize se o PC ainda
+  pedir.`, escondeu Negar/Aprovar e deixou só **Atualizar pedido**; o prompt do
+  Windows continuou aberto.
+- **4.8 OK**: ao fechar/expirar o prompt o app voltou ao espelho
+  (`tela normalizada; video e controle remoto de volta`), sem cartão preso.
+- **4.10 OK**: com `--set-uac off`, o mesmo pedido real não gerou cartão: o
+  agente respondeu `not_uac`, o app mostrou só o espelho e o vídeo voltou.
+- **4.11 OK**: depois de expirar e tocar **Atualizar pedido** com a leitura
+  falhando, o cartão mostrou *Não foi possível ler este pedido no PC.* e
+  `botoes do UAC nao reconhecidos ou pedido expirado`, sem escolher botão por
+  conta própria (o espelho continuou).
+- **4.7**: segue coberto pelo teste automatizado `rate_limited` em
+  `server/test_service.py`; não repetido na tela.
+- **4.9 (`Win+L`)**: não executado nesta rodada (exige bloquear a sessão com um
+  UAC aberto e desbloquear depois).
+- **Achado**: em três ocasiões o log mostrou
+  `thread de captura H.264 nao encerrou a tempo` ao entrar/sair do desktop
+  seguro; numa delas a sessão voltou com 0 fps até reiniciar o `Poltergeist.exe`.
+  `prepare_h264_capture()` reaproveita a thread antiga se ela ainda parecer
+  viva, então uma thread travada pode sobreviver. Candidato a watchdog.
+
 
 ### 9.1 Intermitência do cartão: causa e correção
 

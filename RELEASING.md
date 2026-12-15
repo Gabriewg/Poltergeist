@@ -65,13 +65,14 @@ Regras práticas:
 
 ## Portões de validação
 
-| Portão | Como validar | Situação em 2.5.0 |
+| Portão | Como validar | Situação em 2.5.1 |
 |---|---|---|
 | Pareamento, arquivos, área de transferência, áudio, pipeline, qualidade, macros, MagicDNS, serviço | `python test_*.py` (roda no CI) | automatizado |
-| UAC semântico (Fase 4) | roteiro de `docs/servico-windows-validacao.md` num PC real: cartão com programa/editor/caminho, **Negar** e **Aprovar**, pedido novo invalidando o anterior | **validado** em 4.1/4.2/4.3/4.8; 4.5–4.7 e 4.9–4.11 ficam para a 2.5.1 (as três causas do cartão intermitente foram corrigidas — ver seção 9.1) |
+| UAC semântico (Fase 4) | roteiro de `docs/servico-windows-validacao.md` num PC real: cartão com programa/editor/caminho, **Negar** e **Aprovar**, pedido novo invalidando o anterior | **validado** em 4.1–4.3, 4.5, 4.6, 4.8, 4.10 e 4.11 (2026-12-15, binários 2.5.1); 4.4 e 4.7 cobertos por `test_service.py`; 4.9 (`Win+L`) fica pendente por exigir bloquear/desbloquear a sessão |
 | Fases 2 e 3 do serviço | itens 2.x e 3.x do mesmo documento | registrado em 2026-12-12 |
 | Som do PC | ouvir um mix no PC pelo celular e conferir `underruns`/`pcm` limpos | validado no Moto G86 em 2026-12-14 |
-| Authenticode | decidir entre certificado próprio e só SHA-256 (`docs/servico-windows.md`, §13 item 4) | **pendente** |
+| Remoção do TalkBack | abrir o app e conferir que nenhum controle expõe `contentDescription`/`liveRegion` | validado no Moto G86 em 2026-12-15 (2.5.1, `uiautomator` sem `content-desc`) |
+| Authenticode | decisão registrada em `docs/servico-windows.md`, §13 item 4 | **só SHA-256** — binários sem assinatura; confira o hash publicado antes de executar |
 
 Os portões pendentes não impedem o ensaio, mas devem estar resolvidos ou
 registrados nas notas da release antes de anunciá-la.
