@@ -843,58 +843,49 @@ Verified scenarios:
 
 ## Known limitations
 
-The server runs as a regular program inside the user session. Windows isolates
-certain screens and windows, and an unelevated process cannot capture or control
-them:
-
-- **UAC, lock screen, login screen and Ctrl+Alt+Del** run on the secure desktop
-  (`Winlogon`). The image pauses (black or still) and the app shows *"Tela
-  protegida pelo Windows…"*; capture is paused during the secure screen. The
-  banner clears and video resumes on its own when you return to the normal
-  desktop.
-- **Programs running as administrator** are visible, but Windows ignores input
-  from a non-elevated process (UIPI). The app shows a warning; controlling that
-  window would require an elevated server, which greatly increases risk.
-- **Ctrl+Alt+Del** cannot be sent by software.
+- **Login and lock screens (`Win+L`).** The project assumes the PC is on with
+  the session unlocked: lock and login screens are never transmitted or
+  controlled.
+- **Ctrl+Alt+Del** cannot be sent by software. Use the PC's physical keyboard or
+  the Windows security button.
 - **Fully black screens for other reasons** (DRM/content protection, monitor off,
-  video driver) may also trigger the banner. It is only a warning: the session
-  stays alive and video returns when the screen does.
+  video driver) may trigger the protected-screen warning in the app. It is only a
+  warning: the session stays alive and video returns when the screen does.
+- If you will be away from home: leave the PC on, unlocked and awake (this reduces
+  physical security: anyone near the PC has access to the session).
 
-The fix for UAC and elevated windows is an **opt-in** Windows `SYSTEM`
-service. The design and threat model are in
+### UAC and elevated windows (optional service)
+
+UAC and elevated windows work through an **opt-in** Windows `SYSTEM` service
+(`PoltergeistService.exe --install`; see
 [`docs/servico-windows.md`](docs/servico-windows.md) and
-[`docs/servico-windows-ameacas.md`](docs/servico-windows-ameacas.md); the manual
-validation checklist is in
-[`docs/servico-windows-validacao.md`](docs/servico-windows-validacao.md).
+[`docs/servico-windows-ameacas.md`](docs/servico-windows-ameacas.md), with the
+manual validation checklist in
+[`docs/servico-windows-validacao.md`](docs/servico-windows-validacao.md)). The
+network stays unprivileged: the server runs as the user and talks over a local
+pipe to a minimal broker; a helper in the active session is what touches the
+secure desktop. The service is off by default, the switches (`enabled`,
+`elevated`, `uac`) can only be enabled on the PC, and `uac` warns that the phone
+can then elevate programs.
 
-The design keeps the network unprivileged: the current server keeps running as
-the user and talks over a local pipe to a minimal broker; a helper in the active
-session is what touches the UAC desktop. Clicking UAC sits behind a separate
-switch, off by default and only enableable on the PC — with a warning that the
-phone can then elevate programs.
+With the privileged mode on, UAC shows up in the app for viewing and elevated
+`cmd`/windows become controllable with the elevated-windows switch. Clicking UAC
+is **semantic**: the helper reads `consent.exe` through UI Automation (program,
+publisher, path and the real buttons) and the app shows a card with **Deny**
+(one tap) and **Approve** (hold 1 second). The decision invokes the real Windows
+button, bound to the token of the request the app saw — a new prompt invalidates
+the previous decision. Each prompt accepts at most 3 decisions, 1 s apart, with a
+60 s expiry; everything is audited. If the read fails or the buttons are not
+recognized, the app warns and falls back to the current mirror (coordinate
+taps), never picking a button blindly. The agent is created on demand and does
+not stay alive without a client.
 
-**Phases 2, 3 and 4 implemented (opt-in, off by default):** with the privileged
-mode on, UAC shows up in the app for viewing and elevated `cmd`/windows become
-controllable with the elevated-windows switch. Clicking UAC requires the `uac`
-switch on the PC and is **semantic**: the helper reads `consent.exe` through UI
-Automation (program, publisher, path and the real buttons) and the app shows a
-card with **Deny** (one tap) and **Approve** (hold 1 second). The decision
-invokes the real Windows button, bound to the token of the request the app saw —
-a new prompt invalidates the previous decision. Each prompt accepts at most 3
-decisions, 1 s apart, with a 60 s expiry; everything is audited. If the read
-fails or the buttons are not recognized, the app warns and falls back to the
-current mirror (coordinate taps), never picking a button blindly. The agent is
-created on demand and does not stay alive without a client. Without the service
-installed, the app keeps only warning that the screen is protected.
-
-`--set-idle MIN` makes the privileged mode turn itself off after `MIN` minutes
-without any client or pipe traffic; the phone cannot turn it back on — a new use
-requires the PC (opt-in). The app shows the idle policy in the banner.
-
-**Login and lock screens are out of scope**: the PC is assumed on with the
-session unlocked. The helper only attaches to the secure desktop when the
-foreground process is the UAC's `consent.exe`; `Win+L` keeps showing today's
-warning and **never** transmits the lock screen.
+Without the service installed, UAC shows the protected-screen warning and video
+returns on its own when the prompt closes; capture pauses on the secure screen
+and elevated windows are view-only (Windows ignores clicks and keys from a
+non-elevated process, UIPI). Idle shutdown (`PoltergeistService.exe --set-idle
+MIN`) turns the privileged mode off after `MIN` minutes without use; the phone
+cannot turn it back on.
 
 ## Roadmap
 

@@ -1140,66 +1140,49 @@ serve para publicar. A chave usada na 2.0.0 foi aposentada.
 
 ## Limitações conhecidas
 
-O servidor roda como um programa comum na sessão do usuário. Por segurança, o
-Windows isola certas telas e janelas, e um processo sem privilégios não consegue
-capturá-las nem controlá-las:
-
-- **UAC, tela de bloqueio, tela de login e Ctrl+Alt+Del.** Essas telas rodam na
-  "área de trabalho segura" (`Winlogon`). A imagem pausa (preta ou parada) e o
-  app mostra o aviso *"Tela protegida pelo Windows (UAC, bloqueio ou login)…"*;
-  a captura é pausada durante a tela segura. O aviso some e o vídeo volta
-  sozinho quando você retorna à área de trabalho normal.
-- **Programas executados como administrador.** A imagem aparece, mas o Windows
-  ignora cliques e teclas enviados por um processo não elevado (UIPI). O app
-  mostra *"Janela de administrador: o Windows está ignorando seus cliques e
-  teclas."* Para controlar essa janela, o servidor também precisaria estar
-  elevado — e isso aumenta bastante o risco.
+- **Tela de login e de bloqueio (`Win+L`).** O projeto assume o PC ligado e com
+  a sessão aberta: a tela de bloqueio e a de login nunca são transmitidas nem
+  controladas.
 - **Ctrl+Alt+Del** não pode ser enviado por software. Use o teclado físico do PC
   ou o botão de segurança do Windows.
 - **Tela toda preta por outros motivos** (proteção de conteúdo/DRM, monitor
-  desligado ou driver de vídeo) também pode acionar o aviso. Ele é apenas um
-  aviso: a conexão continua e o vídeo volta quando a tela volta ao normal.
+  desligado ou driver de vídeo) pode acionar o aviso de tela protegida no app.
+  É só um aviso: a sessão continua e o vídeo volta quando a tela volta ao normal.
+- Para quem vai ficar fora de casa: deixe o PC ligado, desbloqueado e sem dormir
+  (isso reduz a segurança física: quem estiver perto do PC tem acesso à sessão).
 
-Dicas para quem vai ficar fora de casa:
+### UAC e janelas elevadas (serviço opcional)
 
-- deixe o PC **ligado, desbloqueado e sem dormir**. Isso reduz a segurança
-  física: quem estiver perto do PC tem acesso à sessão;
-- evite abrir remotamente instaladores e programas que peçam UAC;
-- se precisar controlar um programa elevado, abra-o antes de sair ou use o
-  teclado e o mouse físicos;
-- o aviso é uma limitação conhecida do Windows, **não um bug** do Poltergeist.
-
-A solução para UAC e janelas elevadas é um serviço do Windows `SYSTEM`
-**opt-in**. O projeto e o modelo de ameaça estão em
+O UAC e as janelas elevadas funcionam por um serviço do Windows `SYSTEM`
+**opt-in** (`PoltergeistService.exe --install`; veja
 [`docs/servico-windows.md`](docs/servico-windows.md) e
-[`docs/servico-windows-ameacas.md`](docs/servico-windows-ameacas.md); a
-validação manual está em
-[`docs/servico-windows-validacao.md`](docs/servico-windows-validacao.md).
+[`docs/servico-windows-ameacas.md`](docs/servico-windows-ameacas.md), com a
+validação manual em
+[`docs/servico-windows-validacao.md`](docs/servico-windows-validacao.md)). A
+rede continua sem privilégio: o servidor roda como o usuário e conversa por um
+pipe local com um broker mínimo; quem toca no desktop seguro é um agente na
+sessão ativa. O serviço fica desligado por padrão, os interruptores (`enabled`,
+`elevated`, `uac`) só são habilitáveis no PC e o `uac` avisa que o celular passa
+a poder elevar programas.
 
-O desenho mantém a rede sem privilégio: o servidor atual continua rodando como
-o usuário e conversa por um pipe local com um broker mínimo; quem toca no
-desktop do UAC é um agente na sessão ativa. O clique no UAC fica atrás de um
-interruptor separado, desligado por padrão e só habilitável no PC — com aviso de
-que o celular passa a poder elevar programas.
+Com o modo privilegiado ligado, o UAC aparece no app para leitura e `cmd`/janelas
+elevadas ficam controláveis com o interruptor de janelas elevadas. O clique no
+UAC é **semântico**: o agente lê o `consent.exe` por UI Automation (programa,
+editor, caminho e os botões reais) e o app mostra um cartão com **Negar** (um
+toque) e **Aprovar** (segurar 1 segundo). A decisão invoca o botão real do
+Windows, amarrada ao token do pedido que o app viu — um prompt novo invalida a
+decisão anterior. Cada pedido aceita no máximo 3 decisões, com 1 s de intervalo
+e validade de 60 s; tudo fica na auditoria. Se a leitura falhar ou os botões não
+forem reconhecidos, o app avisa e volta ao espelho atual (toque por coordenada),
+sempre com o aviso vibrando e a notificação de alta prioridade. O agente é criado
+sob demanda e não fica vivo sem cliente.
 
-**Fases 2, 3 e 4 implementadas (opt-in, desligadas por padrão):** com o modo
-privilegiado ligado, o UAC aparece no app para leitura e `cmd`/janelas elevadas
-ficam controláveis com o interruptor de janelas elevadas. O clique no UAC exige
-o interruptor `uac` ligado no PC e é **semântico**: o agente lê o `consent.exe`
-por UI Automation (programa, editor, caminho e os botões reais) e o app mostra um
-cartão com **Negar** (um toque) e **Aprovar** (segurar 1 segundo). A decisão
-invoca o botão real do Windows, amarrada ao token do pedido que o app viu — um
-prompt novo invalida a decisão anterior. Cada pedido aceita no máximo 3 decisões,
-com 1 s de intervalo e validade de 60 s; tudo fica na auditoria. Se a leitura
-falhar ou os botões não forem reconhecidos, o app avisa e volta ao espelho atual
-(toque por coordenada), sempre com o aviso vibrando e a notificação de alta
-prioridade. O agente é criado sob demanda e não fica vivo sem cliente. Sem o
-serviço instalado, o app continua apenas avisando que a tela é protegida.
-
-**Tela de login e de bloqueio ficam de fora**, por decisão de escopo: o PC é
-assumido ligado e com a sessão aberta. O agente só se conecta ao desktop seguro
-quando o primeiro plano é o `consent.exe` do UAC; `Win+L` continua mostrando o
-aviso atual e **nunca** transmite a tela de bloqueio.
+Sem o serviço instalado, o UAC mostra o aviso de tela protegida e o vídeo volta
+sozinho ao normal quando o prompt fecha; a captura é pausada na tela segura e
+janelas elevadas ficam só para visualização (o Windows ignora cliques e teclas
+de um processo não elevado, UIPI). O desligamento por ociosidade
+(`PoltergeistService.exe --set-idle MIN`) desliga o modo privilegiado depois de
+`MIN` minutos sem uso; o celular não consegue religá-lo.
 
 ## 9. Roadmap
 
