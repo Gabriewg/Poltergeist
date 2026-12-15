@@ -139,7 +139,7 @@ O histórico detalhado de cada mudança fica no `git log`.
   nova do protocolo é opcional e o campo ausente vale como "recurso desligado".
   O Som do PC e o cartão de UAC pedem o `.exe` desta versão no PC; sem ele o app
   avisa em vez de mostrar o recurso.
-- **Assinatura**: o `.exe` não tem Authenticode, então o Windows pode avisar
+- **Assinatura**: os `.exe` não têm Authenticode, então o Windows pode avisar
   "editor desconhecido" ou SmartScreen. Confira o SHA-256 publicado na release
   com `Get-FileHash` antes de abrir.
 - **Serviço do Windows (UAC)**: continua opcional, desligado por padrão e só é
