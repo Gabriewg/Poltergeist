@@ -51,6 +51,8 @@ Screenshot_*.png
 *.apk.sha256
 /Poltergeist.exe
 /Poltergeist.exe.sha256
+/PoltergeistService.exe
+/PoltergeistService.exe.sha256
 
 # ------------------------------------------------------------------ rascunhos locais (prévia da página, capturas)
 .tmp/
