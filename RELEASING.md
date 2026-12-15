@@ -68,7 +68,7 @@ Regras práticas:
 | Portão | Como validar | Situação em 2.5.0 |
 |---|---|---|
 | Pareamento, arquivos, área de transferência, áudio, pipeline, qualidade, macros, MagicDNS, serviço | `python test_*.py` (roda no CI) | automatizado |
-| UAC semântico (Fase 4) | roteiro de `docs/servico-windows-validacao.md` num PC real: cartão com programa/editor/caminho, **Negar** e **Aprovar**, pedido novo invalidando o anterior | **bloqueado** (4.1/4.2/4.3/4.8 OK; cartão não aparece quando o aviso sai sem `uac_req` — ver seção 9) |
+| UAC semântico (Fase 4) | roteiro de `docs/servico-windows-validacao.md` num PC real: cartão com programa/editor/caminho, **Negar** e **Aprovar**, pedido novo invalidando o anterior | **validado** em 4.1/4.2/4.3/4.8; 4.5–4.7 e 4.9–4.11 ficam para a 2.5.1 (as três causas do cartão intermitente foram corrigidas — ver seção 9.1) |
 | Fases 2 e 3 do serviço | itens 2.x e 3.x do mesmo documento | registrado em 2026-12-12 |
 | Som do PC | ouvir um mix no PC pelo celular e conferir `underruns`/`pcm` limpos | validado no Moto G86 em 2026-12-14 |
 | Acessibilidade | TalkBack (inclusive aprovando o UAC pelo diálogo) e fonte grande do sistema na tela principal, barra e cartão de UAC | **pendente** |
