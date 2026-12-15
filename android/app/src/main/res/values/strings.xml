@@ -16,6 +16,8 @@
     <string name="profile_where">ONDE VOCÊ ESTÁ</string>
     <string name="profile_home">Casa</string>
     <string name="profile_away">Fora</string>
+    <string name="profile_home_hint">Mesma rede Wi-Fi</string>
+    <string name="profile_away_hint">Tailscale</string>
     <string name="pc_address">ENDEREÇO DO PC</string>
     <string name="net">Rede</string>
     <string name="usb">USB</string>
@@ -82,4 +84,20 @@
     <string name="recentes_empty">Nenhum PC ainda. Conecte uma vez e ele aparece aqui.</string>
     <string name="recent_removed">Removido dos recentes</string>
     <string name="recent_use_dns">Conectar pelo nome do Tailscale</string>
+
+    <!-- Fantasminhas personalizáveis (um por perfil: Casa e Fora) -->
+    <string name="fantasma_personalizar">Personalizar fantasminha</string>
+    <string name="fantasma_dialog_title">Fantasminha do perfil %1$s</string>
+    <string name="fantasma_dialog_hint">Escolha o fantasminha do perfil %1$s. Ele vira a capa do menu e o avatar do PC recente.</string>
+    <string name="fantasma_popup_label">PERFIL %1$s</string>
+    <string name="fantasma_classico">Clássico</string>
+    <string name="fantasma_cafe">Cafezeiro</string>
+    <string name="fantasma_caveira">Caveira</string>
+    <string name="fantasma_cowboy">Cowboy</string>
+    <string name="fantasma_energetico">Energético</string>
+    <string name="fantasma_feliz">Feliz</string>
+    <string name="fantasma_fones">DJ</string>
+    <string name="fantasma_oculos">Estiloso</string>
+    <string name="fantasma_oculos2">Nerd</string>
+    <string name="fantasma_raivoso">Raivoso</string>
 </resources>

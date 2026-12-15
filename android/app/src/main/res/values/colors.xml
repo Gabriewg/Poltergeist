@@ -22,4 +22,7 @@
     <color name="warn">#E5B45A</color>
     <color name="warn_soft">#33280F</color>
     <color name="icon_bg">#0B0C15</color>
+    <!-- Pill de personalizar o fantasminha. -->
+    <color name="pill_start">#263A63</color>
+    <color name="pill_end">#17243F</color>
 </resources>

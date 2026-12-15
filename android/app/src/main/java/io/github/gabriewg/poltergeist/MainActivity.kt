@@ -8,6 +8,7 @@ import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.Dialog
 import android.app.DownloadManager
 import android.app.Notification
 import android.app.NotificationChannel
@@ -21,9 +22,11 @@ import android.content.SharedPreferences
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.SurfaceTexture
 import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -41,17 +44,19 @@ import android.view.MotionEvent
 import android.view.TextureView
 import android.view.View
 import android.view.ViewGroup
+import android.view.Window
 import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
 import android.view.animation.AnimationUtils
+import android.view.animation.DecelerateInterpolator
 import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.Switch
+import android.widget.FrameLayout
 import android.widget.TextView
-import android.widget.Toast
 import com.google.zxing.integration.android.IntentIntegrator
 import org.json.JSONArray
 import org.json.JSONObject
@@ -94,6 +99,14 @@ class MainActivity : Activity(), RemoteView.Listener {
         val bitrate: Int
     )
 
+    // Fantasminha de capa: cada perfil (Casa/Fora) guarda o seu. O primeiro e'
+    // o padrao de quem ainda nao escolheu nenhum dos 9 personalizados.
+    private data class Fantasma(
+        val id: String,
+        val nomeRes: Int,
+        val imgRes: Int
+    )
+
     // 30 fps e' o padrao (bateria/calor). Os presets de 60 fps sao opcionais:
     // "Fluida 60" e' o alvo garantido (720p60); os dois ultimos sao experimentais
     // e o servidor cai automaticamente para 720p60/720p30 se nao acompanhar.
@@ -107,12 +120,32 @@ class MainActivity : Activity(), RemoteView.Listener {
         Preset("1080p60", 1920, 80, 60, 12_000_000)
     )
 
+    private val fantasmas = listOf(
+        Fantasma("classico", R.string.fantasma_classico, R.drawable.fantasma),
+        Fantasma("cafe", R.string.fantasma_cafe, R.drawable.fantasma_cafe),
+        Fantasma("caveira", R.string.fantasma_caveira, R.drawable.fantasma_caveira),
+        Fantasma("cowboy", R.string.fantasma_cowboy, R.drawable.fantasma_cowboy),
+        Fantasma("energetico", R.string.fantasma_energetico, R.drawable.fantasma_energetico),
+        Fantasma("feliz", R.string.fantasma_feliz, R.drawable.fantasma_feliz),
+        Fantasma("fones", R.string.fantasma_fones, R.drawable.fantasma_fones),
+        Fantasma("oculos", R.string.fantasma_oculos, R.drawable.fantasma_oculos),
+        Fantasma("oculos2", R.string.fantasma_oculos2, R.drawable.fantasma_oculos2),
+        Fantasma("raivoso", R.string.fantasma_raivoso, R.drawable.fantasma_raivoso)
+    )
+
     private lateinit var prefs: SharedPreferences
 
     private lateinit var connectRoot: View
     private lateinit var remoteRoot: View
     private lateinit var starfield: View
     private lateinit var ghost: ImageView
+    private lateinit var personalizarBtn: TextView
+    private var bubbleDialog: Dialog? = null
+    private lateinit var bubbleView: LinearLayout
+    private lateinit var bubbleIcon: ImageView
+    private lateinit var bubbleLabel: TextView
+    private lateinit var bubbleText: TextView
+    private lateinit var bubbleSpark: ImageView
     private lateinit var hostInput: EditText
     private lateinit var portInput: EditText
     private lateinit var pinInput: EditText
@@ -122,6 +155,7 @@ class MainActivity : Activity(), RemoteView.Listener {
     private lateinit var forgetBtn: TextView
     private lateinit var connectStatus: TextView
     private lateinit var lastPcCard: View
+    private lateinit var lastPcAvatar: ImageView
     private lateinit var lastPcName: TextView
     private lateinit var lastPcChip: TextView
     private lateinit var lastPcInfo: TextView
@@ -364,6 +398,7 @@ class MainActivity : Activity(), RemoteView.Listener {
         portInput.setText(prefs.getString("port_" + profileKeys[profile], "8765"))
         pinInput.setText(prefs.getString("pin", ""))
         updateProfileButtons()
+        aplicarFantasma()
         syncLinkChips()
         updateLastPcCard()
         presetIndex = prefs.getInt("preset", 1).coerceIn(0, presets.size - 1)
@@ -408,6 +443,7 @@ class MainActivity : Activity(), RemoteView.Listener {
         forgetBtn.setOnClickListener { forgetPc() }
         profileHomeBtn.setOnClickListener { switchProfile(0) }
         profileAwayBtn.setOnClickListener { switchProfile(1) }
+        personalizarBtn.setOnClickListener { showFantasmaDialog() }
         netBtn.setOnClickListener { setLinkMode(usb = false) }
         usbBtn.setOnClickListener { setLinkMode(usb = true) }
         lastPcBtn.setOnClickListener { connectLastPc() }
@@ -468,6 +504,7 @@ class MainActivity : Activity(), RemoteView.Listener {
         remoteRoot = findViewById(R.id.remoteRoot)
         starfield = findViewById(R.id.starfield)
         ghost = findViewById(R.id.ghost)
+        personalizarBtn = findViewById(R.id.personalizarBtn)
         hostInput = findViewById(R.id.hostInput)
         portInput = findViewById(R.id.portInput)
         pinInput = findViewById(R.id.pinInput)
@@ -477,6 +514,7 @@ class MainActivity : Activity(), RemoteView.Listener {
         forgetBtn = findViewById(R.id.forgetBtn)
         connectStatus = findViewById(R.id.connectStatus)
         lastPcCard = findViewById(R.id.lastPcCard)
+        lastPcAvatar = findViewById(R.id.lastPcAvatar)
         lastPcName = findViewById(R.id.lastPcName)
         lastPcChip = findViewById(R.id.lastPcChip)
         lastPcInfo = findViewById(R.id.lastPcInfo)
@@ -638,6 +676,10 @@ class MainActivity : Activity(), RemoteView.Listener {
     }
 
     override fun onDestroy() {
+        ui.removeCallbacks(bubbleHide)
+        bubbleView.animate().cancel()
+        bubbleDialog?.dismiss()
+        bubbleDialog = null
         cancelRetry()
         stopFiles()
         clipHandler.removeCallbacks(clipPoll)
@@ -803,6 +845,7 @@ class MainActivity : Activity(), RemoteView.Listener {
             profile = novo
             prefs.edit().putInt("perfil", novo).apply()
             updateProfileButtons()
+            aplicarFantasma(animar = true)
         }
 
         hostInput.setText(info.host)
@@ -942,9 +985,19 @@ class MainActivity : Activity(), RemoteView.Listener {
         hostInput.setText(prefs.getString("host_" + profileKeys[novo], ""))
         portInput.setText(prefs.getString("port_" + profileKeys[novo], "8765"))
         updateProfileButtons()
+        aplicarFantasma(animar = true)
         syncLinkChips()
         updateLastPcCard()
-        toast(if (novo == 0) "Perfil Casa (mesma rede Wi-Fi)" else "Perfil Fora (Tailscale)")
+        val nomePerfil = getString(if (novo == 0) R.string.profile_home else R.string.profile_away)
+        mostrarAviso(
+            mensagem = getString(if (novo == 0) R.string.profile_home_hint else R.string.profile_away_hint),
+            label = getString(
+                R.string.fantasma_popup_label,
+                nomePerfil.uppercase(Locale.getDefault())
+            ),
+            fantasma = fantasmaAtual(),
+            destaque = true
+        )
     }
 
     private fun updateProfileButtons() {
@@ -954,6 +1007,293 @@ class MainActivity : Activity(), RemoteView.Listener {
         profileAwayBtn.setBackgroundResource(
             if (profile == 1) R.drawable.bg_btn_on else R.drawable.bg_btn
         )
+    }
+
+    // ------------------------------------------------- fantasminhas (perfis)
+
+    private fun fantasmaKey(chave: String = profileKeys[profile]): String = "fantasma_$chave"
+
+    /** Fantasminha salvo no perfil (Casa/Fora); sem escolha salva, o classico. */
+    private fun fantasmaAtual(chave: String = profileKeys[profile]): Fantasma {
+        val id = prefs.getString(fantasmaKey(chave), "").orEmpty()
+        return fantasmas.firstOrNull { it.id == id } ?: fantasmas[0]
+    }
+
+    private fun aplicarFantasmaNaImagem(view: ImageView, f: Fantasma, padraoDp: Int, classicoDp: Int) {
+        val p = dp(if (f.id == "classico") classicoDp else padraoDp)
+        view.setPadding(p, p, p, p)
+        view.setImageResource(f.imgRes)
+    }
+
+    /** Aplica o fantasminha do perfil ativo na capa e no avatar do PC recente. */
+    private fun aplicarFantasma(animar: Boolean = false) {
+        val f = fantasmaAtual()
+        aplicarFantasmaNaImagem(lastPcAvatar, f, 0, 4)
+        if (animar) {
+            ghost.animate().cancel()
+            ghost.animate().alpha(0f).setDuration(90).withEndAction {
+                aplicarFantasmaNaImagem(ghost, f, 0, 20)
+                ghost.animate().alpha(1f).setDuration(170).start()
+            }.start()
+        } else {
+            aplicarFantasmaNaImagem(ghost, f, 0, 20)
+        }
+    }
+
+    private val bubbleHide = Runnable {
+        val d = bubbleDialog ?: return@Runnable
+        bubbleView.animate()
+            .alpha(0f)
+            .translationY(dp(14).toFloat())
+            .setDuration(200)
+            .withEndAction { if (d.isShowing) runCatching { d.dismiss() } }
+            .start()
+    }
+
+    /** Bolha de aviso do app: criada uma vez e exibida por cima de telas e dialogos. */
+    private fun bubble(): Dialog {
+        bubbleDialog?.let { return it }
+        bubbleView = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundResource(R.drawable.bg_popup)
+            elevation = dp(12).toFloat()
+            setPadding(dp(16), dp(10), dp(18), dp(10))
+        }
+        bubbleIcon = ImageView(this).apply {
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            scaleType = ImageView.ScaleType.FIT_CENTER
+        }
+        bubbleView.addView(bubbleIcon, LinearLayout.LayoutParams(dp(40), dp(40)))
+
+        val coluna = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { marginStart = dp(12) }
+        }
+        bubbleLabel = TextView(this).apply {
+            typeface = resources.getFont(R.font.pixelify_sans)
+            letterSpacing = 0.12f
+            setTextColor(getColor(R.color.accent))
+            textSize = 11f
+        }
+        bubbleText = TextView(this).apply {
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(getColor(R.color.text))
+            textSize = 14f
+            setLineSpacing(0f, 1.05f)
+        }
+        coluna.addView(bubbleLabel)
+        coluna.addView(bubbleText)
+        bubbleView.addView(coluna)
+
+        bubbleSpark = ImageView(this).apply {
+            setImageResource(R.drawable.ic_brilhos)
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            layoutParams = LinearLayout.LayoutParams(dp(16), dp(16)).apply { marginStart = dp(12) }
+        }
+        bubbleView.addView(bubbleSpark)
+
+        val raiz = FrameLayout(this).apply {
+            clipChildren = false
+            clipToPadding = false
+            setPadding(dp(20), 0, dp(20), dp(72))
+            addView(
+                bubbleView,
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+                )
+            )
+        }
+        val d = Dialog(this, android.R.style.Theme_Translucent_NoTitleBar)
+        d.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        d.setContentView(raiz)
+        d.setCancelable(false)
+        d.setCanceledOnTouchOutside(false)
+        d.window?.apply {
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            addFlags(
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+            )
+            setGravity(Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
+            setLayout(
+                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.WRAP_CONTENT
+            )
+            setWindowAnimations(0)
+        }
+        bubbleDialog = d
+        return d
+    }
+
+    /**
+     * Aviso flutuante no visual do app. Sem fantasma: bolha compacta com brilhos
+     * (substitui todos os Toasts brancos). Com fantasma: icone + rotulo + nome.
+     */
+    private fun mostrarAviso(
+        mensagem: String,
+        label: String? = null,
+        fantasma: Fantasma? = null,
+        destaque: Boolean = false,
+        duracao: Long = 1900L
+    ) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            ui.post { mostrarAviso(mensagem, label, fantasma, destaque, duracao) }
+            return
+        }
+        if (isFinishing || isDestroyed) return
+        val d = bubble()
+        if (label.isNullOrEmpty()) {
+            bubbleLabel.visibility = View.GONE
+        } else {
+            bubbleLabel.visibility = View.VISIBLE
+            bubbleLabel.text = label
+        }
+        bubbleText.text = mensagem.trim()
+        bubbleText.maxWidth = dp(250)
+        if (fantasma != null) {
+            bubbleIcon.layoutParams = LinearLayout.LayoutParams(dp(40), dp(40))
+            aplicarFantasmaNaImagem(bubbleIcon, fantasma, 0, 4)
+            bubbleSpark.visibility = View.VISIBLE
+        } else {
+            bubbleIcon.layoutParams = LinearLayout.LayoutParams(dp(22), dp(22))
+            bubbleIcon.setImageResource(R.drawable.ic_brilhos)
+            bubbleSpark.visibility = View.GONE
+        }
+        if (destaque) {
+            bubbleText.typeface = resources.getFont(R.font.pixelify_sans)
+            bubbleText.setTextColor(getColor(R.color.fantasma_forte))
+            bubbleText.textSize = 19f
+            bubbleText.letterSpacing = 0.02f
+        } else {
+            bubbleText.typeface = Typeface.DEFAULT_BOLD
+            bubbleText.setTextColor(getColor(R.color.text))
+            bubbleText.textSize = 14f
+            bubbleText.letterSpacing = 0f
+        }
+
+        ui.removeCallbacks(bubbleHide)
+        bubbleView.animate().cancel()
+        bubbleView.alpha = 0f
+        bubbleView.translationY = dp(18).toFloat()
+        bubbleView.scaleX = 0.94f
+        bubbleView.scaleY = 0.94f
+        if (!d.isShowing) runCatching { d.show() }
+        bubbleView.animate()
+            .alpha(1f)
+            .translationY(0f)
+            .scaleX(1f)
+            .scaleY(1f)
+            .setDuration(190)
+            .setInterpolator(DecelerateInterpolator())
+            .start()
+        ui.postDelayed(bubbleHide, duracao)
+    }
+
+    /** Aviso de troca de fantasminha no visual do app (substitui o Toast branco). */
+    private fun mostrarPopupFantasma(f: Fantasma) {
+        val nomePerfil = getString(if (profile == 0) R.string.profile_home else R.string.profile_away)
+        mostrarAviso(
+            mensagem = getString(f.nomeRes),
+            label = getString(
+                R.string.fantasma_popup_label,
+                nomePerfil.uppercase(Locale.getDefault())
+            ),
+            fantasma = f,
+            destaque = true
+        )
+    }
+
+    /** Caixinha para escolher o fantasminha do perfil ativo (Casa ou Fora). */
+    private fun showFantasmaDialog() {
+        val chave = profileKeys[profile]
+        val nomePerfil = getString(if (profile == 0) R.string.profile_home else R.string.profile_away)
+        val selecionado = fantasmaAtual(chave).id
+        var dialog: AlertDialog? = null
+
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(4), dp(18), dp(8))
+        }
+        box.addView(TextView(this).apply {
+            text = getString(R.string.fantasma_dialog_hint, nomePerfil)
+            textSize = 13f
+            setTextColor(getColor(R.color.muted))
+            setPadding(0, 0, 0, dp(10))
+        })
+
+        val colunas = 3
+        val linhas = (fantasmas.size + colunas - 1) / colunas
+        for (lin in 0 until linhas) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                )
+            }
+            for (col in 0 until colunas) {
+                val f = fantasmas.getOrNull(lin * colunas + col)
+                if (f == null) {
+                    row.addView(View(this).apply {
+                        layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
+                    })
+                    continue
+                }
+                val ativo = f.id == selecionado
+                val tile = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    gravity = Gravity.CENTER_HORIZONTAL
+                    setPadding(dp(4), dp(6), dp(4), dp(6))
+                    layoutParams = LinearLayout.LayoutParams(
+                        0,
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        1f
+                    ).apply { setMargins(dp(3), dp(3), dp(3), dp(3)) }
+                    setBackgroundResource(if (ativo) R.drawable.bg_btn_on else R.drawable.bg_btn)
+                    isClickable = true
+                    isFocusable = true
+                }
+                tile.addView(ImageView(this).apply {
+                    layoutParams = LinearLayout.LayoutParams(dp(62), dp(62))
+                    scaleType = ImageView.ScaleType.FIT_CENTER
+                    val p = dp(if (f.id == "classico") 8 else 0)
+                    setPadding(p, p, p, p)
+                    setImageResource(f.imgRes)
+                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                })
+                tile.addView(TextView(this).apply {
+                    text = getString(f.nomeRes)
+                    textSize = 11f
+                    gravity = Gravity.CENTER
+                    maxLines = 1
+                    setTextColor(getColor(if (ativo) R.color.accent else R.color.text))
+                    setPadding(0, dp(5), 0, 0)
+                })
+                tile.contentDescription = getString(f.nomeRes) +
+                    if (ativo) " (selecionado)" else ""
+                tile.setOnClickListener {
+                    prefs.edit().putString(fantasmaKey(chave), f.id).apply()
+                    aplicarFantasma(animar = true)
+                    dialog?.dismiss()
+                    mostrarPopupFantasma(f)
+                }
+                row.addView(tile)
+            }
+            box.addView(row)
+        }
+
+        dialog = AlertDialog.Builder(this)
+            .setTitle(getString(R.string.fantasma_dialog_title, nomePerfil))
+            .setView(ScrollView(this).apply { addView(box) })
+            .setNegativeButton(getString(R.string.macro_close), null)
+            .show()
     }
 
     // -------------------------------------------------- ultimo PC e rede/USB
@@ -1030,6 +1370,7 @@ class MainActivity : Activity(), RemoteView.Listener {
         val port = prefs.getString("port_" + chave, "8765")
         val nome = prefs.getString("nome_" + chave, "").orEmpty()
         val usb = host.startsWith("127.")
+        aplicarFantasmaNaImagem(lastPcAvatar, fantasmaAtual(chave), 0, 4)
         lastPcName.text = nome.ifEmpty { if (usb) "PC via USB" else host }
         lastPcChip.text = when {
             pareado -> "pareado"
@@ -3513,11 +3854,9 @@ class MainActivity : Activity(), RemoteView.Listener {
         return row
     }
 
-    private var lastToast: Toast? = null
-
+    /** Todos os avisos do app usam a bolha tematica (nada de Toast branco do sistema). */
     private fun toast(message: String) {
-        lastToast?.cancel()
-        lastToast = Toast.makeText(this, message, Toast.LENGTH_SHORT).also { it.show() }
+        mostrarAviso(message)
     }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
