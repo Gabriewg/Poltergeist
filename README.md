@@ -124,6 +124,9 @@ antiga. Só o link novo, `poltergeist://`, é gerado daqui em diante.
   em uma tela só, com tema preto e vinho.
 
 - Vídeo da tela em JPEG com qualidade, resolução e FPS ajustáveis em tempo real.
+- Vídeo **H.264** (MediaCodec no app; QSV/NVENC/AMF/libx264 no PC) quando
+  disponível, com queda automática para JPEG (veja
+  [Vídeo H.264](#vídeo-h264-opcional-com-fallback)).
 - Captura por **DXGI Desktop Duplication** (GPU, ~8 ms/quadro) com fallback
   automático para **GDI** (`mss`, ~33 ms).
 - Mouse (absoluto e touchpad), teclado, rolagem, clique direito, arrastar e zoom.
@@ -171,9 +174,11 @@ antiga. Só o link novo, `poltergeist://`, é gerado daqui em diante.
 - **Aviso de conexão ativa no PC**: ícone de bandeja verde/vermelho, notificação
   e log `>>> CONEXAO ATIVA` quando alguém conecta.
 - **Aviso de tela protegida**: detecta UAC, bloqueio, login e janelas elevadas e
-  mostra um banner no app, sem derrubar a conexão. Um pedido de administrador
-  também **vibra no celular** e, com o app fora da tela, deixa uma
-  **notificação** — o UAC expira sozinho em cerca de dois minutos. Tocar na
+  mostra um banner no app, sem derrubar a conexão. Durante a tela segura a
+  captura é pausada e volta sozinha ao normal; se uma chamada nativa travar por
+  mais de 4 s, um vigia registra as pilhas no log e reinicia a captura. Um pedido
+  de administrador também **vibra no celular** e, com o app fora da tela, deixa
+  uma **notificação** — o UAC expira sozinho em cerca de dois minutos. Tocar na
   notificação abre a confirmação de imediato; cada pedido exige nova
   autorização e o app nunca responde sozinho.
 - **Cartão semântico de UAC** (serviço do Windows opt-in): com o interruptor
@@ -181,7 +186,8 @@ antiga. Só o link novo, `poltergeist://`, é gerado daqui em diante.
   caminho e os botões reais) e o celular mostra um cartão com **Negar** (um
   toque) e **Aprovar** (segurar 1 s). A decisão invoca o botão real do Windows e
   fica amarrada ao token do pedido que o app viu — um prompt novo invalida a
-  decisão anterior.
+  decisão anterior. O banner do modo UAC pode ser ocultado com um toque; ele
+  volta na próxima conexão ou quando o modo é religado.
 - **Desligamento por ociosidade**: `PoltergeistService.exe --set-idle MIN` desliga
   o modo privilegiado após `MIN` minutos sem cliente nem mensagem no pipe; o
   celular não consegue religar (novo uso exige o PC).
@@ -203,10 +209,16 @@ antiga. Só o link novo, `poltergeist://`, é gerado daqui em diante.
 │   ├── app.py                  # janela desktop (Poltergeist.exe)
 │   ├── desktop/                # tema, widgets, host, bandeja e diálogos
 │   ├── server.py               # TCP/TLS, captura, protocolo, descoberta e pareamento
+│   ├── h264.py                 # codificação H.264 (PyAV: QSV/NVENC/AMF/libx264)
+│   ├── quality.py              # qualidade adaptativa pela latência do app
 │   ├── files.py                # canal de arquivos (protocolo, .part, SHA-256, banda)
 │   ├── clipboard.py            # área de transferência do Windows (ctypes, só texto)
 │   ├── audio.py                # som do PC (WASAPI loopback + Opus via PyAV)
+│   ├── magicdns.py             # nome do PC no Tailscale (MagicDNS)
 │   ├── security.py             # PIN (PBKDF2), desafio HMAC, tokens, aparelhos e TLS
+│   ├── securelink.py           # cliente do serviço de tela segura (pipe local)
+│   ├── stallwatch.py           # vigia de travamento (pilhas + geração nova de captura)
+│   ├── service/                # serviço SYSTEM: broker, agente UAC, configuração e pipe
 │   ├── tray.py                 # ícone de bandeja do modo console
 │   ├── wininput.py             # injeção de mouse/teclado via SendInput
 │   ├── iniciar.bat             # abre a janela (--console para o modo antigo)
@@ -216,23 +228,28 @@ antiga. Só o link novo, `poltergeist://`, é gerado daqui em diante.
 │   ├── instalar-autostart.bat  # atalho na pasta Inicializar (legado)
 │   ├── liberar-firewall.ps1    # libera as portas 8765/TCP e 8766/UDP
 │   ├── build-exe.bat           # gera dist/Poltergeist.exe + SHA-256
-│   ├── Poltergeist.spec        # receita do PyInstaller
+│   ├── build-service.bat       # gera o PoltergeistService.exe + SHA-256
+│   ├── Poltergeist.spec        # receita do PyInstaller (app)
+│   ├── PoltergeistService.spec # receita do PyInstaller (serviço)
 │   ├── gerar_icone_exe.py      # gera .ico e brand.png a partir do icon.jpg
 │   ├── test_client.py          # cliente de teste (sem celular)
 │   ├── test_files.py           # testes do canal de arquivos (sem celular)
 │   ├── test_clip.py            # testes da área de transferência (sem celular)
 │   ├── test_audio.py           # testes do áudio (formato WASAPI e Opus)
-│   ├── test_pipeline.py        # testes da thread de captura do H.264
+│   ├── test_pipeline.py        # testes do pipeline H.264 (pausa segura, vigia, câmera)
 │   ├── test_quality.py         # testes da qualidade adaptativa (latência)
 │   ├── test_macro.py           # testes das macros (atalhos personalizados)
 │   ├── test_magicdns.py        # testes do nome MagicDNS do Tailscale
 │   ├── test_pair.py            # testes do pareamento por QR e da credencial
+│   ├── test_service.py         # testes do serviço do Windows (Fases 1 a 4)
+│   ├── test_version.py         # versão coerente entre servidor, exes, app e changelog
 │   ├── bench*.py               # benchmarks de captura/codificação
 │   └── requirements.txt
 ├── android/                    # app Android (Kotlin)
 │   ├── app/src/main/java/io/github/gabriewg/poltergeist/
 │   │   ├── MainActivity.kt     # interface, perfis e pareamento/MITM
 │   │   ├── RemoteClient.kt     # TLS, handshake e recebimento do vídeo
+│   │   ├── H264Decoder.kt      # decodificação H.264 via MediaCodec
 │   │   ├── AudioPlayer.kt      # decodifica Opus (MediaCodec) e toca no AudioTrack
 │   │   ├── FileClient.kt       # canal de arquivos (envio/recebimento e retomada)
 │   │   ├── FileTransferService.kt # foreground service + notificação de progresso
@@ -240,11 +257,13 @@ antiga. Só o link novo, `poltergeist://`, é gerado daqui em diante.
 │   │   ├── LocalCrypto.kt      # PBKDF2, HMAC e impressão digital SPKI
 │   │   ├── PinningTrustManager.kt # confia só na chave pública pareada
 │   │   ├── RemoteView.kt       # desenho do vídeo e gestos
+│   │   ├── StarfieldView.kt    # fundo animado da tela inicial
 │   │   └── Discovery.kt        # descoberta UDP do servidor
 │   ├── gerar_icone.py          # gera os ícones a partir de icon.jpg
 │   ├── build-apk.bat           # compila o APK debug
 │   ├── instalar-apk.bat        # instala no celular via adb
 │   └── gradlew(.bat)           # Gradle Wrapper (versão fixa do projeto)
+├── docs/                       # site estático e docs do serviço do Windows
 ├── .github/dependabot.yml      # atualizações automáticas de pip e Gradle
 ├── .github/workflows/release.yml # gera o exe, o APK e os SHA-256
 ├── icon.jpg                    # imagem de origem do ícone do app
@@ -287,7 +306,7 @@ shell). O servidor mostra a versão, os IPs e a impressão digital da chave
 pública:
 
 ```
-[2026-01-01 12:00:00] versao 2.3.0
+[2026-01-01 12:00:00] versao 2.5.2
 [2026-01-01 12:00:00] TLS 1.3 ativo (certificado ECDSA P-256).
 [2026-01-01 12:00:00] impressao digital da chave publica (confira no app):
 [2026-01-01 12:00:00]   nkIw NS/a dvHD L5Fg ipLe G0/t /KuQ B7Lm 7bgt TohR vYc=
@@ -638,11 +657,11 @@ Toda mensagem nos dois sentidos:
 | Tipo | Direção | Payload |
 |---|---|---|
 | `0x01` VIDEO | servidor → app | `[2 bytes cursorX][2 bytes cursorY][JPEG]` |
-| `0x02` SCREEN | servidor → app | JSON `{name, version, w, h, monitor, monitors, tls, codec, encoder, fps, bitrate, vw, vh, auto?, files_ok?, files?, clip_ok?, audio_ok?, secure_uac_input_ok?, secure_idle_minutes?, dns?}` |
+| `0x02` SCREEN | servidor → app | JSON `{name, version, w, h, monitor, monitors, tls, codec, encoder, fps, bitrate, vw, vh, auto?, files_ok?, files?, clip_ok?, audio_ok?, secure_ok?, secure_uac_ok?, secure_uac_input_ok?, secure_elevated_input_ok?, secure_idle_minutes?, dns?}` |
 | `0x03` CURSOR | servidor → app | `[2 bytes cursorX][2 bytes cursorY]` (só o cursor) |
 | `0x10` HELLO | app → servidor | JSON `{v:4, name, width, quality, fps, bitrate, video, clip?, clip_auto?, mac}` + `pid` (QR) ou `device` (aparelho) |
-| `0x11` INPUT | app → servidor | JSON do evento; `{"t":"macro","s":[{k,mods}|{kt}|{delay}]}` executa um atalho no PC (até 24 passos e 2 s) |
-| `0x12` INFO | servidor → app | JSON `{warn?, on?, error?}` (aviso não fatal ou erro fatal) |
+| `0x11` INPUT | app → servidor | JSON do evento; `{"t":"audio","on":bool}` liga/desliga o som; `{"t":"macro","s":[{k,mods}|{kt}|{delay}]}` executa um atalho no PC (até 24 passos e 2 s) |
+| `0x12` INFO | servidor → app | JSON `{warn?, on?, control?, uac?, uac_req?, error?}` (aviso não fatal ou erro fatal) |
 | `0x13/0x14` PING/PONG | ambos | JSON `{ts}` e, do app novo, `{ts,rtt}` (latência medida) |
 | `0x15` CHALLENGE | servidor → app | JSON `{v, kdf, iter, salt, nonce, auth}` |
 | `0x16` PAIR_OK | servidor → app | JSON `{v, id, key, name}` (credencial do aparelho, só no pareamento) |
@@ -650,7 +669,7 @@ Toda mensagem nos dois sentidos:
 | `0x18` VIDEO_CONFIG | servidor → app | `[2 bytes largura][2 bytes altura][SPS/PPS Annex-B]` |
 | `0x19` FILE_READY | servidor → app | JSON `{ok, max, chunk, rate, dir, resume}` |
 | `0x1A` CLIP | ambos | JSON `{"text":...}` (texto nos dois sentidos), `{"pull":true}` (pede o texto do PC), `{"auto":bool}` (sincronização automática); respostas `{"ok":true}`, `{"text":...}`, `{"empty":true}` ou `{"error":...}` |
-| `0x1B` UAC | ambos | JSON do PC com `programa`, `editor`, `caminho`, `botoes` e `expires_in`; do app `{"t":"refresh"}` ou `{"t":"decide","approve":bool,"token":...}` |
+| `0x1B` UAC | ambos | servidor → app: `{"t":"info","info":{...}}` com os dados do `consent.exe` (`token, pid, title, program, publisher, path, texts, buttons, can_decide, approve, deny, expires_in, reason`) ou `{"t":"result", ok, code, msg}`; app → servidor: `{"t":"refresh"}` ou `{"t":"decide","approve":bool,"token":...}` |
 | `0x1C` AUDIO | servidor → app | pacote **Opus** (48 kHz, 20 ms) do som do PC |
 | `0x1D` AUDIO_CFG | servidor → app | JSON `{"ok":true,"codec":"opus","rate":48000,"ch":2,"frame_ms":20}` ou `{"ok":false,"error":...}` |
 | `0x20` FILE_OFFER | ambos | JSON `{id, name, size, mtime, batch, index, total[, rel]}` |
@@ -689,6 +708,16 @@ mostra um banner, mantém os gestos e a conexão, e esconde o banner quando cheg
 antigos não mandam esse campo e apps antigos o ignoram. O campo `error`
 continua sendo fatal, como antes.
 
+Com o serviço do Windows rodando, o `INFO` também leva `control`
+(`none`/`view`/`input`) e, enquanto há um UAC aberto, `uac:true` mais `uac_req`
+com os dados lidos do `consent.exe` (`token, title, program, publisher, path,
+texts, buttons, can_decide, expires_in`). O app só oferece **Negar/Aprovar**
+quando `secure_uac_input_ok` é verdadeiro, `uac_req.token` veio preenchido e
+`can_decide` é verdadeiro; senão continua com o espelho atual (toque por
+coordenada), sem adivinhar botão. Se a leitura do `consent.exe` passar de 2 s,
+o `INFO` avisa primeiro que há UAC e os detalhes chegam depois pelo `0x1B` (e
+por um novo `INFO` com `uac_req`).
+
 ### Vídeo H.264 (opcional, com fallback)
 
 O app anuncia em `HELLO` os codecs que aceita (`video: ["h264","jpeg"]`) e o
@@ -719,9 +748,14 @@ vídeo fica no limite e o adaptativo entra em ação. `60 exp.` (1600×900) e
 `1080p60` são experimentais. Se o
 maior custo entre captura e encode não couber no intervalo por duas janelas de
 2 s, o servidor reduz sozinho para 720p60 e depois 720p30 e avisa o app pelo
-`SCREEN` com `auto: true`. Ao trocar de codec, monitor ou entrar/sair do UAC, a
-thread de captura é encerrada e a câmera/mss é recriada pelo próximo caminho —
-os objetos DXGI/mss só são tocados pela thread que os criou.
+`SCREEN` com `auto: true`. Ao trocar de codec ou monitor, ou entrar/sair do UAC,
+a captura é pausada e retomada numa geração nova — os objetos DXGI/mss só são
+tocados pela thread que os criou. Na tela segura (UAC/bloqueio/login) a thread
+não chama `dxcam`/`mss`: ela fica pausada e reabre o duplicador quando a área de
+trabalho normal volta. Se uma chamada nativa travar por mais de 4 s, o vigia
+(`stallwatch.py`) despeja as pilhas de todas as threads no log e reinicia a
+captura numa geração nova, abandonando a thread presa sem tocar na câmera
+atual.
 
 Além do custo de captura/encode, a qualidade reage à **latência medida no app**.
 O app já pinga o PC a cada ~2,2 s para mostrar o ping; agora manda o RTT medido
@@ -900,8 +934,9 @@ Testes do áudio (formato do WASAPI, conversão para PCM 16-bit e encoder Opus d
 ```
 
 Testes do pipeline H.264 (thread de captura entregando quadros, sobreposição
-com um encode lento e encerramento limpando câmera/mss; usam um grabber falso,
-sem abrir a tela):
+com um encode lento, encerramento limpando câmera/mss, pausa/retomada na tela
+segura, vigia que reinicia uma captura travada e câmera exclusiva da thread
+H.264; usam um grabber falso, sem abrir a tela):
 
 ```powershell
 .venv\Scripts\python.exe test_pipeline.py
@@ -930,10 +965,11 @@ verdade):
 .venv\Scripts\python.exe test_magicdns.py
 ```
 
-Testes do serviço (Fases 1 e 2: enquadramento, protocolo, SDDL, identidade,
+Testes do serviço (Fases 1 a 4: enquadramento, protocolo, SDDL, identidade,
 configuração, máquina de estados, gate do `consent.exe` com backend falso,
-interruptor em tempo real, conversão do quadro e um round-trip real no named
-pipe; não instalam nada e não precisam de admin):
+interruptor em tempo real, conversão do quadro, hash da imagem, decisão
+amarrada ao token, limite de taxa, desligamento por ociosidade e um round-trip
+real no named pipe; não instalam nada e não precisam de admin):
 
 ```powershell
 .venv\Scripts\python.exe test_service.py
@@ -946,11 +982,12 @@ Lint (as mesmas regras que rodam no CI):
 .venv\Scripts\python.exe -m ruff check .
 ```
 
-O CI (`.github/workflows/ci.yml`) roda o lint e os nove conjuntos de testes:
-os **157** sem celular (20 do pareamento, 22 do canal de arquivos, 5 da área de
-transferência, 10 do áudio, 9 do pipeline H.264, 32 da qualidade adaptativa, 21
-das macros e 38 do MagicDNS) e os testes do serviço (Fases 1–2), em cada PR e
-push na `main`.
+O CI (`.github/workflows/ci.yml`) roda o lint, a checagem de sintaxe, os
+imports, o `test_version.py` e os nove conjuntos de testes: os **171** sem
+celular (20 do pareamento, 22 do canal de arquivos, 5 da área de
+transferência, 14 do áudio, 19 do pipeline H.264, 32 da qualidade adaptativa,
+21 das macros e 38 do MagicDNS) e os testes do serviço (Fases 1–4), em cada PR
+e push na `main`.
 
 Validação em aparelho real (Moto G86 5G, Android 16) por USB com `adb reverse`:
 envio e recebimento de pastas com subpastas nos dois sentidos, SHA-256 dos
@@ -960,7 +997,10 @@ validada no aparelho: texto do PC chega automaticamente ao celular (e o botão
 **Clip** mostra o status), texto copiado no celular chega ao PC, o switch
 desligado bloqueia os dois sentidos automáticos, o envio/pegada manual continua
 funcionando, texto de 12.000 bytes passa e o de 20.000 é recusado nos dois
-sentidos.
+sentidos. No mesmo aparelho e PC, a 2.5.2 passou por quatro ciclos seguidos de
+UAC (Negar/Aprovar/Negar/Aprovar): o vídeo voltou sozinho em ~1 s em todos, sem
+"Reconectando…" nem 0 fps (detalhes em
+[`docs/servico-windows-validacao.md`](docs/servico-windows-validacao.md)).
 
 As dependências de runtime ficam em `requirements.in` (faixas) e o
 `requirements.txt` é o lock pinado. Para atualizar o lock:
@@ -1105,9 +1145,10 @@ Windows isola certas telas e janelas, e um processo sem privilégios não conseg
 capturá-las nem controlá-las:
 
 - **UAC, tela de bloqueio, tela de login e Ctrl+Alt+Del.** Essas telas rodam na
-  "área de trabalho segura" (`Winlogon`). A imagem fica preta ou congelada e o
-  app mostra o aviso *"Tela protegida pelo Windows (UAC, bloqueio ou login)…"*.
-  O aviso some sozinho quando você volta para a área de trabalho normal.
+  "área de trabalho segura" (`Winlogon`). A imagem pausa (preta ou parada) e o
+  app mostra o aviso *"Tela protegida pelo Windows (UAC, bloqueio ou login)…"*;
+  a captura é pausada durante a tela segura. O aviso some e o vídeo volta
+  sozinho quando você retorna à área de trabalho normal.
 - **Programas executados como administrador.** A imagem aparece, mas o Windows
   ignora cliques e teclas enviados por um processo não elevado (UIPI). O app
   mostra *"Janela de administrador: o Windows está ignorando seus cliques e
@@ -1173,8 +1214,11 @@ aviso atual e **nunca** transmite a tela de bloqueio.
       guarda o quadro mais novo, enquanto o encode (QSV/x264) processa o
       anterior. Captura e encode ficam sobrepostos e, se o encoder atrasar, o
       quadro velho é descartado em vez de enfileirado — o atraso não acumula e
-      a taxa passa a ser limitada pelo mais lento dos dois. O caminho JPEG/UAC
+      a taxa passa a ser limitada pelo mais lento dos dois. O caminho JPEG
       continua serial como antes.
+- [x] Vigia de captura: a captura nativa pausa na tela segura e volta sozinha;
+      se uma chamada nativa travar, o vigia grava as pilhas de todas as threads
+      no log e reinicia a captura numa geração nova sem derrubar a sessão.
 - [x] Som do PC → celular (WASAPI loopback + Opus, opt-in por sessão)
 - [x] Transferência de arquivos (PC ↔ celular, sem nuvem, com retomada e limite
       de banda que não atrapalha o vídeo)

@@ -127,14 +127,17 @@ rendering/gesture layer. No remote-desktop framework (VNC, RDP, WebRTC) is used.
 | **Applied cryptography** | TLS 1.3 with ECDSA P-256, SPKI pinning, PBKDF2-HMAC-SHA256 PIN storage, HMAC challenge-response (the PIN never travels), single-use QR pairing tokens, per-device 32-byte credentials, constant-time comparison |
 | **Protocol design** | Length-prefixed binary framing with a type byte, JSON control messages, binary video payloads, strict 64 KB inbound limit, 5 s handshake timeout, forward-compatible optional fields |
 | **Android / Kotlin** | Custom `View` for video rendering and gestures (pinch zoom, pan, absolute/touchpad modes), `SSLSocket` with a custom `X509TrustManager` that pins the SPKI, hand-written PBKDF2 for API 24 compatibility, QR scanning with ZXing |
-| **Reliability** | Automatic GPU→GDI fallback and DXGI re-creation, connection survival through UAC/lock/login, hysteresis-based state detection, graceful degradation on capture failure |
-| **Testing** | 20 automated pairing tests, dedicated suites for files, clipboard, audio (WASAPI format and float32→s16 conversion), H.264 pipeline, adaptive quality, macros, MagicDNS and the Windows service, plus an integration suite (TLS, replay, oversized frames, handshake timeout, persistent IP blocking, no-TLS policy) and a headless client that exercises the full pipeline without a phone |
+| **Reliability** | Automatic GPU→GDI fallback and DXGI re-creation, capture paused on secure screens, watchdog that restarts a stuck capture in a new generation, connection survival through UAC/lock/login, hysteresis-based state detection, graceful degradation on capture failure |
+| **Testing** | 20 automated pairing tests, dedicated suites for files, clipboard, audio (WASAPI format and float32→s16 conversion), H.264 pipeline (secure-screen pause, watchdog, exclusive camera), adaptive quality, macros, MagicDNS and the Windows service, plus an integration suite (TLS, replay, oversized frames, handshake timeout, persistent IP blocking, no-TLS policy) and a headless client that exercises the full pipeline without a phone |
 
 ## Features
 
 - **Desktop app (`Poltergeist.exe`)**: server switch, pairing QR, PIN, paired
   devices and live sessions in one dark window.
 - JPEG screen streaming with quality, resolution and FPS adjustable in real time.
+- **H.264** video (MediaCodec on the phone; QSV/NVENC/AMF/libx264 on the PC)
+  when available, with automatic fallback to JPEG (see
+  [H.264 video](#h264-video-optional-with-fallback)).
 - **DXGI Desktop Duplication** capture (GPU, ~8 ms/frame) with automatic fallback
   to **GDI** (`mss`, ~33 ms).
 - Mouse (absolute and touchpad), keyboard, scrolling, right click, drag and zoom.
@@ -183,13 +186,21 @@ rendering/gesture layer. No remote-desktop framework (VNC, RDP, WebRTC) is used.
   appears and the log records `>>> CONEXAO ATIVA` when someone connects.
 - **Protected-screen warning**: detects UAC, lock screen, login screen and
   elevated windows and shows a banner in the app without dropping the session.
+  Capture pauses during the secure screen and resumes on its own; if a native
+  call hangs for more than 4 s, a watchdog dumps the thread stacks to the log
+  and restarts capture. An admin request also vibrates the phone and, when the
+  app is in the background, posts a notification; tapping it opens the
+  confirmation right away, each request needs a new decision and the app never
+  answers on its own.
 - **Semantic UAC card** (opt-in Windows service): with the `uac` switch on, the
   helper reads `consent.exe` through UI Automation (program, publisher, path and
   the real buttons) and the phone shows a card with **Deny** (one tap) and
   **Approve** (hold for 1 s). The decision invokes the real Windows button and is
   bound to the token of the request the app saw, so a new prompt invalidates the
   previous decision. Each prompt accepts at most 3 decisions, 1 s apart, and
-  expires after 60 s; everything is audited.
+  expires after 60 s; everything is audited. The UAC-mode banner can be dismissed
+  with a tap; it returns on the next connection or when the mode is toggled back
+  on.
 - **Idle shutdown of the privileged mode**: `PoltergeistService.exe --set-idle MIN`
   (0/`off` disables) writes `enabled=false` in the broker after `MIN` minutes
   without a client or pipe traffic. The phone cannot turn it back on.
@@ -236,9 +247,16 @@ rendering/gesture layer. No remote-desktop framework (VNC, RDP, WebRTC) is used.
 │   ├── app.py                  # desktop window (Poltergeist.exe)
 │   ├── desktop/                # theme, widgets, host, tray and dialogs
 │   ├── server.py               # TCP/TLS, capture, protocol, discovery, pairing
+│   ├── h264.py                 # H.264 encoding (PyAV: QSV/NVENC/AMF/libx264)
+│   ├── quality.py              # adaptive quality from app latency
 │   ├── files.py                # file channel (protocol, .part, SHA-256, bandwidth)
 │   ├── clipboard.py            # Windows clipboard (ctypes, text only)
+│   ├── audio.py                # PC sound (WASAPI loopback + Opus via PyAV)
+│   ├── magicdns.py             # PC name on Tailscale (MagicDNS)
 │   ├── security.py             # PIN (PBKDF2), HMAC challenge, tokens, devices, TLS
+│   ├── securelink.py           # secure-screen service client (local pipe)
+│   ├── stallwatch.py           # stall watchdog (thread stacks + new capture generation)
+│   ├── service/                # SYSTEM service: broker, UAC agent, config and pipe
 │   ├── tray.py                 # console-mode system tray icon
 │   ├── wininput.py             # mouse/keyboard injection via SendInput
 │   ├── iniciar.bat             # opens the window (--console for the old mode)
@@ -248,27 +266,42 @@ rendering/gesture layer. No remote-desktop framework (VNC, RDP, WebRTC) is used.
 │   ├── instalar-autostart.bat  # shortcut in the Windows Startup folder (legacy)
 │   ├── liberar-firewall.ps1    # opens ports 8765/TCP and 8766/UDP
 │   ├── build-exe.bat           # builds dist/Poltergeist.exe + SHA-256
-│   ├── Poltergeist.spec        # PyInstaller recipe
+│   ├── build-service.bat       # builds PoltergeistService.exe + SHA-256
+│   ├── Poltergeist.spec        # PyInstaller recipe (app)
+│   ├── PoltergeistService.spec # PyInstaller recipe (service)
 │   ├── gerar_icone_exe.py      # builds .ico and brand.png from icon.jpg
 │   ├── test_client.py          # headless test client (no phone needed)
 │   ├── test_files.py           # file-channel tests (no phone needed)
 │   ├── test_clip.py            # clipboard tests (no phone needed)
+│   ├── test_audio.py           # audio tests (WASAPI format and Opus)
+│   ├── test_pipeline.py        # H.264 pipeline tests (secure pause, watchdog, camera)
+│   ├── test_quality.py         # adaptive quality tests (latency)
+│   ├── test_macro.py           # macro tests (custom shortcuts)
+│   ├── test_magicdns.py        # Tailscale MagicDNS name tests
 │   ├── test_pair.py            # QR pairing and device-credential tests
+│   ├── test_service.py         # Windows service tests (phases 1 to 4)
+│   ├── test_version.py         # version matches server, exes, app and changelog
 │   ├── bench*.py               # capture/encoding benchmarks
 │   └── requirements.txt
 ├── android/                    # Android app (Kotlin)
 │   ├── app/src/main/java/io/github/gabriewg/poltergeist/
 │   │   ├── MainActivity.kt     # UI, profiles, pairing/MITM handling
 │   │   ├── RemoteClient.kt     # TLS, handshake, video receiving
+│   │   ├── H264Decoder.kt      # H.264 decoding via MediaCodec
+│   │   ├── AudioPlayer.kt      # Opus decoder (MediaCodec) and AudioTrack output
+│   │   ├── FileClient.kt       # file channel (send/receive and resume)
+│   │   ├── FileTransferService.kt # foreground service + progress notification
 │   │   ├── Pairing.kt          # poltergeist:// link and token parser
 │   │   ├── LocalCrypto.kt      # PBKDF2, HMAC, SPKI fingerprint
 │   │   ├── PinningTrustManager.kt # trusts only the paired public key
 │   │   ├── RemoteView.kt       # video drawing and gestures
+│   │   ├── StarfieldView.kt    # home screen animated background
 │   │   └── Discovery.kt        # UDP server discovery
 │   ├── gerar_icone.py          # generates icons from icon.jpg
 │   ├── build-apk.bat           # builds the debug APK
 │   ├── instalar-apk.bat        # installs on the phone via adb
 │   └── gradlew(.bat)           # Gradle Wrapper (pinned version)
+├── docs/                       # static site and Windows service docs
 ├── .github/dependabot.yml      # automated pip and Gradle updates
 ├── .github/workflows/release.yml # builds the exe, the APK and the SHA-256
 ├── icon.jpg                    # source image for the app icon
@@ -312,7 +345,7 @@ history). The server prints its version, IP addresses, the public-key
 fingerprint and the pairing QR:
 
 ```
-[2026-01-01 12:00:00] versao 2.2.1
+[2026-01-01 12:00:00] versao 2.5.2
 [2026-01-01 12:00:00] TLS 1.3 ativo (certificado ECDSA P-256).
 [2026-01-01 12:00:00] impressao digital da chave publica (confira no app):
 [2026-01-01 12:00:00]   nkIw NS/a dvHD L5Fg ipLe G0/t /KuQ B7Lm 7bgt TohR vYc=
@@ -434,9 +467,9 @@ Every message in both directions:
 | `0x18` VIDEO_CONFIG | server → app | `[2 bytes width][2 bytes height][SPS/PPS Annex-B]` |
 | `0x19` FILE_READY | server → app | JSON `{ok, max, chunk, rate, dir, resume}` |
 | `0x1A` CLIP | both | JSON `{"text":...}` (text both ways), `{"pull":true}` (asks for the PC text), `{"auto":bool}` (automatic sync); answers `{"ok":true}`, `{"text":...}`, `{"empty":true}` or `{"error":...}` |
-| `0x1B` UAC | both | server → app: JSON with the `consent.exe` details (`program, publisher, path, buttons, can_decide, token`); app → server: `{"t":"decide","approve":bool,"token":...}` |
+| `0x1B` UAC | both | server → app: `{"t":"info","info":{...}}` with the `consent.exe` details (`token, pid, title, program, publisher, path, texts, buttons, can_decide, approve, deny, expires_in, reason`) or `{"t":"result", ok, code, msg}`; app → server: `{"t":"refresh"}` or `{"t":"decide","approve":bool,"token":...}` |
 | `0x1C` AUDIO | server → app | Opus packet (48 kHz, 20 ms, 64 kbps) |
-| `0x1D` AUDIO_CFG | server → app | JSON `{ok, rate, ch, codec}` or `{ok:false, error}` |
+| `0x1D` AUDIO_CFG | server → app | JSON `{ok, rate, ch, codec, frame_ms}` or `{ok:false, error}` |
 | `0x20` FILE_OFFER | both | JSON `{id, name, size, mtime, batch, index, total[, rel]}` |
 | `0x21` FILE_ACCEPT | both | JSON `{id, offset}` (`offset < 0` = refused) |
 | `0x22` FILE_DATA | both | `[4 bytes id][4 bytes seq][data]` (64 KiB blocks) |
@@ -467,10 +500,13 @@ omit the field and older apps ignore it. `error` remains fatal.
 
 With the Windows service running, `INFO` also carries `control`
 (`none`/`view`/`input`) and, while a UAC prompt is up, `uac:true` plus `uac_req`
-with the text read from `consent.exe` and `can_decide`. The app only offers
-**Approve/Deny** when `secure_uac_input_ok` is true and `can_decide` came back
-true; otherwise it keeps the current mirror (coordinate taps) instead of guessing
-a button.
+with the details read from `consent.exe` (`token, title, program, publisher,
+path, texts, buttons, can_decide, expires_in`). The app only offers
+**Approve/Deny** when `secure_uac_input_ok` is true, `uac_req.token` is present
+and `can_decide` came back true; otherwise it keeps the current mirror
+(coordinate taps) instead of guessing a button. If the `consent.exe` read takes
+longer than 2 s, `INFO` announces the UAC first and the details arrive later in
+`0x1B` (and `INFO` again with `uac_req`).
 
 `0x1C`/`0x1D` only flow after the app asks with `{"t":"audio","on":true}` on the
 control connection, and stop on `on:false`. A server without audio omits
@@ -505,6 +541,15 @@ Changing the preset live re-anchors the encoder: the server forces a keyframe
 and resends SPS/PPS, and the app reconfigures the decoder and recomputes the
 framing. That prevents the frozen picture and the "zoomed"/cropped video when
 the resolution changes.
+
+When switching codec or monitor, or entering/leaving a UAC prompt, capture is
+paused and resumed in a new generation — DXGI/mss objects are only touched by
+the thread that created them. On the secure screen (UAC/lock/login) the capture
+thread does not call `dxcam`/`mss`: it stays paused and reopens the duplicator
+once the normal desktop is back. If a native call hangs for more than 4 s, the
+watchdog (`stallwatch.py`) dumps every thread stack to the log and restarts
+capture in a new generation, abandoning the stuck thread without touching the
+current camera.
 
 ### File transfer (PC ↔ phone)
 
@@ -726,7 +771,7 @@ cd server
 .venv\Scripts\python.exe test_files.py                     # 22 file-channel tests
 .venv\Scripts\python.exe test_clip.py                      # 5 clipboard tests
 .venv\Scripts\python.exe test_audio.py                     # WASAPI format + float32 conversion + Opus
-.venv\Scripts\python.exe test_pipeline.py                  # capture/encode pipeline
+.venv\Scripts\python.exe test_pipeline.py                  # H.264 pipeline (pause, watchdog, camera)
 .venv\Scripts\python.exe test_quality.py                   # adaptive quality by latency
 .venv\Scripts\python.exe test_macro.py                     # macros (steps, limits)
 .venv\Scripts\python.exe test_magicdns.py                  # Tailscale name parsing
@@ -790,7 +835,11 @@ Verified scenarios:
   a UAC prompt is up;
 - the service suites cover phases 1–4 without administrator: pipe ACL and image
   hash, `consent.exe` parsing, token-bound decision, rate limit and idle switch;
-- DXGI failure falls back to GDI and recovers without dropping the session.
+- DXGI failure falls back to GDI and recovers without dropping the session;
+- four consecutive UAC cycles on the 2.5.2 build (Deny/Approve/Deny/Approve) with
+  the phone connected over ADB: video resumed on its own in ~1 s every time,
+  with no reconnect and no 0 fps stall (see
+  `docs/servico-windows-validacao.md` §9.2).
 
 ## Known limitations
 
@@ -799,8 +848,9 @@ certain screens and windows, and an unelevated process cannot capture or control
 them:
 
 - **UAC, lock screen, login screen and Ctrl+Alt+Del** run on the secure desktop
-  (`Winlogon`). The image is black or frozen and the app shows *"Tela protegida
-  pelo Windows…"*. The banner clears automatically when you return to the normal
+  (`Winlogon`). The image pauses (black or still) and the app shows *"Tela
+  protegida pelo Windows…"*; capture is paused during the secure screen. The
+  banner clears and video resumes on its own when you return to the normal
   desktop.
 - **Programs running as administrator** are visible, but Windows ignores input
   from a non-elevated process (UIPI). The app shows a warning; controlling that
@@ -856,8 +906,10 @@ warning and **never** transmits the lock screen.
 - [x] H.264 zoom/pan applied on the gesture itself (matrix on the `TextureView`
       with `invalidate()`), without waiting for the next `onDraw`.
 - [x] Video pipeline on its own thread: capture and encode overlapped, keeping
-      only the newest frame so latency does not accumulate; JPEG/UAC stays
-      serial.
+      only the newest frame so latency does not accumulate; JPEG stays serial.
+- [x] Capture watchdog: native capture pauses on the secure screen and resumes
+      on its own; if a native call hangs, the watchdog logs all thread stacks
+      and restarts capture in a new generation without dropping the session.
 - [x] PC audio → phone (WASAPI loopback + Opus, opt-in per session)
 - [x] File transfer (drag and drop)
 - [x] Clipboard sync (copy and paste between PC and phone)
