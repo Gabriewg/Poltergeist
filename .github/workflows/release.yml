@@ -1,7 +1,7 @@
 name: "Poltergeist: exe + APK"
 
 # Gera o executavel portatil do Windows (PyInstaller) e o APK Android, cada um
-# com o seu SHA-256. Em tags v* publica os quatro arquivos na release.
+# com o seu SHA-256. Em tags v* publica os arquivos na release.
 
 on:
   push:
@@ -45,6 +45,17 @@ jobs:
               valor = re.search(r"StringStruct\('%s', '([^']+)'\)" % campo, info).group(1)
               if valor != tag:
                   sys.exit(f"tag {tag} != {campo} {valor} em version_info.txt")
+          # O servico (PoltergeistService.exe) e' publicado junto e deve ter a
+          # mesma versao: tag, StringStructs e a tupla ffi.
+          svc = open("server/service_version_info.txt", encoding="utf-8").read()
+          for campo in ("FileVersion", "ProductVersion"):
+              valor = re.search(r"StringStruct\('%s', '([^']+)'\)" % campo, svc).group(1)
+              if valor != tag:
+                  sys.exit(f"tag {tag} != {campo} {valor} em service_version_info.txt")
+          ffi = re.search(r"filevers=\(([^)]+)\)", svc).group(1)
+          ffi = ".".join(p.strip() for p in ffi.split(",")[:3])
+          if ffi != tag:
+              sys.exit(f"tag {tag} != filevers {ffi} em service_version_info.txt")
           # As notas da release sao esta secao; sem ela o job de publicacao
           # falharia depois de 5 minutos de build. Melhor parar agora.
           changelog = open("CHANGELOG.md", encoding="utf-8").read()
@@ -59,6 +70,10 @@ jobs:
         working-directory: server
         run: python -m PyInstaller Poltergeist.spec --noconfirm --clean
 
+      - name: Empacotar o servico (UAC e janelas elevadas)
+        working-directory: server
+        run: python -m PyInstaller PoltergeistService.spec --noconfirm --clean
+
       - name: Garantir que nenhum segredo entrou no pacote
         working-directory: server
         shell: pwsh
@@ -67,15 +82,20 @@ jobs:
           foreach ($s in $segredos) {
             if (Test-Path "dist/$s") { throw "Arquivo sensivel encontrado no pacote: dist/$s" }
           }
+          foreach ($e in @("dist/Poltergeist.exe", "dist/PoltergeistService.exe")) {
+            if (-not (Test-Path $e)) { throw "Executavel ausente: $e" }
+          }
 
       - name: Checksum SHA-256
         working-directory: server
         shell: pwsh
         run: |
-          $hash = (Get-FileHash dist/Poltergeist.exe -Algorithm SHA256).Hash.ToLower()
-          "$hash  Poltergeist.exe" | Set-Content dist/Poltergeist.exe.sha256 -Encoding ascii
+          foreach ($nome in @("Poltergeist.exe", "PoltergeistService.exe")) {
+            $hash = (Get-FileHash "dist/$nome" -Algorithm SHA256).Hash.ToLower()
+            "$hash  $nome" | Set-Content "dist/$nome.sha256" -Encoding ascii
+          }
 
-      - name: Guardar o executavel e o checksum
+      - name: Guardar os executaveis e os checksums
         uses: actions/upload-artifact@v7
         with:
           name: Poltergeist-windows
@@ -83,6 +103,8 @@ jobs:
           path: |
             server/dist/Poltergeist.exe
             server/dist/Poltergeist.exe.sha256
+            server/dist/PoltergeistService.exe
+            server/dist/PoltergeistService.exe.sha256
 
   apk:
     runs-on: ubuntu-latest
@@ -202,14 +224,17 @@ jobs:
         shell: bash
         run: |
           exe=$(awk '{print $1}' dist/Poltergeist.exe.sha256)
+          svc=$(awk '{print $1}' dist/PoltergeistService.exe.sha256)
           apk=$(awk '{print $1}' dist/Poltergeist-*.apk.sha256)
           echo "exe=$exe" >> "$GITHUB_OUTPUT"
+          echo "svc=$svc" >> "$GITHUB_OUTPUT"
           echo "apk=$apk" >> "$GITHUB_OUTPUT"
 
       - name: Montar as notas da release (CHANGELOG)
         shell: bash
         env:
           EXE_SHA: ${{ steps.hashes.outputs.exe }}
+          SVC_SHA: ${{ steps.hashes.outputs.svc }}
           APK_SHA: ${{ steps.hashes.outputs.apk }}
           VERSAO: ${{ needs.apk.outputs.version }}
         run: |
@@ -234,6 +259,7 @@ jobs:
             echo "Windows 10/11 (portátil) e Android 10+ (API 29, mínimo para o TLS 1.3)."
             echo
             echo "- \`Poltergeist.exe\` — servidor e janela do PC."
+            echo "- \`PoltergeistService.exe\` — serviço opcional (UAC e janelas elevadas; instale com \`--install\` num console elevado)."
             echo "- \`Poltergeist-${VERSAO}.apk\` — app Android (sideload; instala por cima da versão anterior)."
             echo "- \`*.sha256\` — confira com \`Get-FileHash\` (Windows) ou \`sha256sum\`."
             echo
@@ -251,6 +277,7 @@ jobs:
             echo
             echo '```'
             echo "${EXE_SHA}  Poltergeist.exe"
+            echo "${SVC_SHA}  PoltergeistService.exe"
             echo "${APK_SHA}  Poltergeist-${VERSAO}.apk"
             echo '```'
           } > notas/RELEASE_NOTES.md

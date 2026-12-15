@@ -54,6 +54,19 @@ devices and live sessions — no `.bat` files and no console.
 3. Double-click it. On first run the window asks for a PIN and creates the TLS
    certificate; the server starts enabled.
 
+The release also ships **`PoltergeistService.exe`** (optional): it is the service
+that mirrors the UAC to the phone and allows controlling elevated windows. Only
+install it if you want that; in an **elevated console**, in the folder with both
+`.exe` files:
+
+```powershell
+.\PoltergeistService.exe --install
+```
+
+It copies the binaries to `C:\Program Files\Poltergeist` and registers the
+service. The switches live in
+[`docs/servico-windows.md`](docs/servico-windows.md).
+
 Closing the window minimizes it to the tray; use **Sair (Quit)** in the tray menu
 or the window footer to stop the server.
 
