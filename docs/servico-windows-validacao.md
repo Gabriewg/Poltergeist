@@ -202,17 +202,38 @@ ligados e `--set-idle 15`):
 
 - **4.1 OK**: o prompt do `mmc` foi lido como *Console de Gerenciamento
   Microsoft*, 3 botões, `can_decide=true` e token; o cartão apareceu no app.
-- **4.3 OK**: a aprovação remota acionou o botão real — o log do serviço
+- **4.2 OK**: tocar **Negar** no celular fechou o prompt sem abrir o `mmc`;
+  o log registrou `UAC: app pediu NEGAR (ok=True code=)` às 22:54:39 e o
+  servidor voltou com `tela normalizada`.
+- **4.3 OK**: tocar **Aprovar** acionou o botão real — o log do serviço
   registrou `UAC: APROVADO remoto do celular (programa='Windows PowerShell')`
-  às 22:38:49 e o processo elevado abriu.
+  às 22:38:49 e, às 22:53:54, `UAC: app pediu APROVAR (ok=True code=)` com o
+  `mmc` elevado abrindo em seguida.
 - **4.8 OK**: ao fechar/expirar o prompt, o app voltou ao espelho normal sem
   cartão preso (`tela normalizada` no log do servidor).
-- **Pendentes**: 4.2 (Negar), 4.5 (segurar < 1 s), 4.6 (expiração de 60 s),
+- **Pendentes**: 4.5 (segurar/toque curto < 1 s), 4.6 (expiração de 60 s),
   4.7 (`rate_limited`), 4.9 (`Win+L`) e 4.10/4.11 (interruptor `uac` off e
-  leitura forçada a falhar). O Windows passou a cancelar a elevação
-  automaticamente durante a sessão de teste, então esses passos precisam de
-  uma janela em que o prompt fique aberto até a decisão pelo celular.
-- **Observação**: em duas trocas para o desktop seguro o vídeo H.264 levou
+  leitura forçada a falhar). Os itens 4.6 e 4.7 têm teste automatizado em
+  `server/test_service.py` (`rate_limited`, expiração do token); falta a
+  confirmação na tela real.
+- **Observação**: o "cancelamento automático" visto entre 22:28 e 22:42 era,
+  na verdade, a decisão tomada no celular (o `Start-Process -Verb RunAs`
+  devolve erro quando o `consent.exe` é negado).
+- **Falha em aberto (bloqueia fechar a Fase 4)**: depois de reiniciar o app e
+  instalar o APK do ensaio (`9726b1627c83…`), o cartão parou de aparecer em 4
+  prompts seguidos. Com log de diagnóstico no servidor rodando pelo fonte,
+  o `INFO` saiu como `warn='secure_desktop' on=True uac=False req=False` e o
+  servidor registrou `servico de tela segura indisponivel: [Errno 233]
+  GetSecurityInfo(pipe) falhou` — ou seja, o aviso chegou ao app **sem** a
+  confirmação do `uac` e sem `uac_req`, e o app ficou só no banner. O
+  `uac_req` só é enviado quando `secure.snapshot()` já reporta `uac=True`;
+  se o link com o broker ainda não subiu nesse instante, não há reenvio com o
+  pedido. É o primeiro lugar a corrigir/testar na 2.5.1 (reenviar o aviso
+  quando o link ficar pronto, sem depender de uma única passada).
+- **Observação 2**: no servidor rodando pelo fonte o link com o broker não
+  valida (`errno 233`), porque o cliente confere o `PoltergeistService.exe`
+  instalado; para depurar a Fase 4 use o `Poltergeist.exe` do build.
+- **Observação 3**: em duas trocas para o desktop seguro o vídeo H.264 levou
   alguns segundos para retomar e o app reconectou sozinho (1/10 → 2/10 →
   conectado); vale repetir com o PC em uso normal para separar isso de
   mudanças de monitor/display.
