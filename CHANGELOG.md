@@ -14,6 +14,27 @@ O histórico detalhado de cada mudança fica no `git log`.
   acesso ao link tem limite de 3 s, e um watchdog de 8 s sem quadros solta o
   link e volta ao vídeo normal (`tela segura sem quadros; voltando ao video
   normal`). A subida da thread de captura H.264 também tem limite de 5 s.
+- **Captura nativa durante a tela segura**: a thread de captura H.264 e o pool
+  de JPEG não chamam `dxcam`/`mss` enquanto a área de entrada é segura (aviso do
+  monitor de proteção e sonda própria a cada 0,25 s). Ao normalizar, a própria
+  thread solta a câmera e reabre o duplicador; uma chamada presa na troca de
+  desktop não congela mais o vídeo.
+- **Encoder preso não derruba o resto**: o encode H.264 roda em executor
+  próprio (`_enc_pool`), separado da captura. Três timeouts de encode seguidos
+  (2 s cada) caem para JPEG em vez de esperar para sempre.
+- **Sem lock nem I/O no laço de vídeo**: `snapshot()`, `caps()`,
+  `video_active()` e `input_allowed()` do link seguro leem sem lock;
+  `installed()` consulta o SCM em thread; `refresh_caps()`, `monitors()` e
+  `invalidate_video()` rodam em thread com limite; o `SCREEN` usa capacidades em
+  cache.
+- **Watchdog de travamento (`server/stallwatch.py`)**: se o loop do servidor ou
+  a captura pararem por mais de 4 s, as pilhas de todas as threads vão para o
+  log (`vigia: loop/captura parado…`) e a thread de captura é reiniciada em uma
+  geração nova. Uma thread antiga presa em chamada nativa não publica quadros
+  nem fecha a câmera da geração atual; se não encerrar em 3 s, os objetos são
+  abandonados em vez de reaproveitados.
+- Removido o caminho antigo `Grabber.capture_h264`/`_capture_h264` (captura e
+  encode no mesmo worker), que não era mais usado.
 
 ## [2.5.1] - 2026-12-15
 

@@ -12,6 +12,7 @@ Uso:  .venv\\Scripts\\python.exe test_pipeline.py
 from __future__ import annotations
 
 import asyncio
+import threading
 import time
 
 import numpy as np
@@ -35,14 +36,14 @@ class FakeGrabber(server.Grabber):
         self.capturas = 0
         self.soltou = 0
 
-    def _acquire(self, heartbeat: bool = False):
+    def _acquire(self, heartbeat: bool = False, feeder: bool = False):
         self.capturas += 1
         self.last_capture_ms = 1.0
         self._last_arr = np.zeros((18, 32, 3), dtype=np.uint8)
         self._last_is_bgr = True
         return self._last_arr, True, True
 
-    def _release_capture_objects(self) -> None:
+    def _release_capture_objects(self, gen: int | None = None) -> None:
         self.soltou += 1
 
 
@@ -96,9 +97,53 @@ async def exercita() -> None:
         parado = g.capturas
         await asyncio.sleep(0.1)
         check("nao captura depois de parar", g.capturas == parado)
+
+        print("5) tela segura pausa a thread e ela volta sozinha")
+        await g.prepare_h264_capture()
+        g.set_feeder_fps(60)
+        await asyncio.sleep(0.1)
+        g.pause_capture(True)
+        await asyncio.sleep(0.05)
+        pausado = g.capturas
+        await asyncio.sleep(0.2)
+        check("nao captura na tela segura", g.capturas == pausado)
+        check("segue viva (vigia nao reinicia)", g.h264_capture_alive())
+        g.pause_capture(False)
+        await asyncio.sleep(0.2)
+        check("volta a capturar", g.capturas > pausado)
+
+        print("6) vigia reinicia a captura travada")
+        g._feeder_hb = time.monotonic() - server.CAPTURE_STALL - 1.0
+        check("detecta travamento", g.feeder_stalled())
+        gen_antes = g._feeder_gen
+        g.restart_capture()
+        await asyncio.sleep(0.1)
+        check("nova geracao", g._feeder_gen == gen_antes + 1)
+        check("capturando de novo", g.capturas > pausado)
     finally:
         await g.stop_h264_feeder()
         g.close()
+
+    print("7) pause/resume do pool e camera exclusiva da thread H.264")
+    so_pool = server.Grabber(use_gpu=False)
+    try:
+        so_pool.pause_capture(True)
+        check("acquire devolve vazio", so_pool._acquire() == (None, True, False))
+        so_pool.pause_capture(False)
+        check("pede reabertura ao voltar", so_pool._resume_pending)
+        # Simula a thread de captura viva: o pool (JPEG) nao pode tocar na
+        # camera/mss que pertence a ela.
+        so_pool._probe_secure = False
+        so_pool._secure_now = False
+        viva = threading.Thread(target=lambda: time.sleep(0.3), daemon=True)
+        viva.start()
+        so_pool._feeder = viva
+        so_pool._feeder_hb = time.monotonic()
+        so_pool._cap_owner = "feeder"
+        check("pool fica de fora", so_pool._acquire() == (None, True, False))
+    finally:
+        so_pool._feeder = None
+        so_pool.close()
 
 
 def main() -> int:

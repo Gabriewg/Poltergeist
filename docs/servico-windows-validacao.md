@@ -253,6 +253,7 @@ serviço reinstalado com `--install`, `enabled`, `elevated`, `uac` e
   seguro; numa delas a sessão voltou com 0 fps até reiniciar o `Poltergeist.exe`.
   `prepare_h264_capture()` reaproveita a thread antiga se ela ainda parecer
   viva, então uma thread travada pode sobreviver. Candidato a watchdog.
+  (Corrigido na 2.5.2; ver §9.2.)
 
 
 ### 9.1 Intermitência do cartão: causa e correção
@@ -287,5 +288,43 @@ Depois das correções o log do serviço voltou a mostrar
 por `Start-Process -Verb RunAs` a partir do shell de automação se fecham
 sozinhos em ~10 s (o `Start-Process` devolve "operação cancelada"). Isso é do
 ambiente, não do app; para os itens pendentes use o teclado/mouse no PC.
+
+### 9.2 Congelamento em 0 fps depois do UAC: causa e correção (2.5.2)
+
+Na validação da 2.5.2 o ciclo de UAC negado voltou a ~43 fps, mas o seguinte
+(`[07:44:09] tela protegida` / `[07:46:11] tela normalizada`) ficou sem nenhum
+`video H.264` e o app preso em "Reconectando… (10/10)", com sockets em
+`CloseWait` na porta 8765. O padrão já tinha aparecido na 2.5.0/2.5.1. O
+`Poltergeist.exe` estava elevado, então não foi possível obter pilha do
+processo; a correção foi estrutural, atacando todos os pontos que podiam prender
+o loop:
+
+- **Captura nativa fora da tela segura**: a thread `pg-captura-h264` e o pool
+  não tocam em `dxcam`/`mss` enquanto a área de entrada é segura (aviso do
+  monitor de proteção e sonda própria de 0,25 s na thread de captura). Ao
+  voltar, a própria thread solta a câmera e reabre o duplicador da área normal;
+  `dxcam`/GDI presos na troca de desktop deixam de congelar o vídeo.
+- **Encoders separados**: captura (pool) e encode H.264 (`_enc_pool`) têm
+  executores próprios; um driver QSV travado não segura mais o JPEG nem a
+  captura. Três timeouts de encode seguidos (2 s cada) derrubam para JPEG.
+- **Nenhum lock/I/O no event loop**: `snapshot()`, `caps()`, `video_active()` e
+  `input_allowed()` do `SecureManager` leem sem lock; `installed()` consulta o
+  SCM em thread; `refresh_caps()` e `monitors()`/`invalidate_video()` rodam em
+  thread com limite; `_screen_payload` usa capacidades em cache.
+- **Watchdog (`server/stallwatch.py`)**: uma thread vigia o sinal de vida do
+  loop (0,5 s) e da captura; se algo parar por mais de 4 s, despeja a pilha de
+  todas as threads no log (`vigia: loop/captura parado…`) e reinicia a thread de
+  captura em uma geração nova.
+- **Gerações na thread de captura**: cada reinício sobe `_feeder_gen`; uma
+  thread antiga presa em chamada nativa não publica quadros nem fecha a
+  câmera/mss da geração atual. Se a thread não encerra em 3 s, os objetos são
+  abandonados em vez de reaproveitados.
+- **Caminho H.264 morto removido**: `Grabber.capture_h264`/`_capture_h264`
+  (captura + encode no mesmo worker) não era mais usado e reforçava o acoplamento
+  antigo.
+
+Cobertura: `server/test_pipeline.py` (itens 5–7: pausa/retomada da tela segura,
+vigia/geração nova, câmera exclusiva da thread H.264) além dos testes de
+serviço/qualidade/pareamento/arquivos/clipe/áudio/macro/MagicDNS.
 
 

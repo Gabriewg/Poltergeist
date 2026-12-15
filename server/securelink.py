@@ -205,6 +205,7 @@ class SecureManager:
         self._on_update = on_update
         self._installed_at = 0.0
         self._installed = False
+        self._installed_busy = False
         # Capacidades do servico (interruptores) fora de uma tela protegida.
         # O CAPS nao cria agente; e' so' uma consulta ao broker.
         self._caps_live: dict[str, Any] = {}
@@ -219,13 +220,29 @@ class SecureManager:
     # ---------------------------------------------------------- estado
 
     def installed(self) -> bool:
+        """O servico esta' rodando? Nunca consulta o SCM dentro do loop.
+
+        A consulta ao SCM pode demorar e era feita segurando o lock lido pelo
+        laco de video. Aqui ela roda em uma thread e o valor anterior continua
+        valendo ate' a resposta chegar.
+        """
+        agora = time.monotonic()
+        if agora - self._installed_at >= 5.0 and not self._installed_busy:
+            self._installed_busy = True
+            threading.Thread(
+                target=self._refresh_installed, name="secure-installed", daemon=True
+            ).start()
+        return self._installed
+
+    def _refresh_installed(self) -> None:
+        try:
+            valor = service_installed()
+        except Exception:  # noqa: BLE001 - SCM indisponivel = desligado
+            valor = False
         with self._lock:
-            agora = time.monotonic()
-            if agora - self._installed_at < 5.0:
-                return self._installed
-            self._installed_at = agora
-            self._installed = service_installed()
-            return self._installed
+            self._installed = valor
+            self._installed_at = time.monotonic()
+            self._installed_busy = False
 
     def update(self, kind: str | None) -> None:
         """Chamado quando o aviso global muda (thread do monitor)."""
@@ -305,8 +322,16 @@ class SecureManager:
         """Fecha o link fora do lock (o STOP pode esperar um CAPTURE em voo)."""
         if link is None:
             return
-        with self._io:
-            link.close()
+        if self._io.acquire(timeout=SECURE_IO_TIMEOUT):
+            try:
+                link.close()
+            finally:
+                self._io.release()
+        else:
+            # Um CAPTURE preso segura o lock: nao trava quem pediu o descarte
+            # (o aviso de tela normalizada, por exemplo). O link sera' fechado
+            # quando o recv estourar o proprio timeout.
+            self.log.info("link da tela segura ocupado; descartando sem STOP")
         self._notify()
 
     def _notify(self) -> None:
@@ -336,12 +361,18 @@ class SecureManager:
             iniciar.start()
 
     def snapshot(self) -> dict[str, Any] | None:
-        with self._lock:
-            return dict(self._info) if self._info else None
+        # Leitura sem lock: o loop de video chama isto a cada quadro e um
+        # worker segurando `_lock` (consulta ao SCM, por exemplo) nao pode
+        # congelar o servidor inteiro.
+        info = self._info
+        return dict(info) if info else None
 
     def caps(self) -> dict[str, Any]:
-        with self._lock:
-            return dict(self._caps)
+        return dict(self._caps)
+
+    def caps_cached(self) -> dict[str, Any]:
+        """Capacidades conhecidas, sem falar com o broker (para o loop)."""
+        return dict(self._caps or self._caps_live)
 
     def refresh_caps(
         self, *, timeout_ms: int = 200, force: bool = False
@@ -386,18 +417,21 @@ class SecureManager:
     # ---------------------------------------------------------- uso
 
     def video_active(self) -> bool:
-        with self._lock:
-            return bool(self._link is not None and self._info and self._info.get("uac"))
+        link = self._link
+        info = self._info
+        return bool(link is not None and info and info.get("uac"))
 
     def input_allowed(self) -> bool:
-        with self._lock:
-            if self._link is None or not self._info:
-                return False
-            if self._info.get("uac"):
-                return bool(self._caps.get("uac"))
-            if self._info.get("elevated"):
-                return bool(self._caps.get("elevated"))
+        link = self._link
+        info = self._info
+        if link is None or not info:
             return False
+        caps = self._caps
+        if info.get("uac"):
+            return bool(caps.get("uac"))
+        if info.get("elevated"):
+            return bool(caps.get("elevated"))
+        return False
 
     def uac_info(self, *, force: bool = False) -> dict[str, Any]:
         """Detalhes do UAC (programa/editor/botoes) ou `{}` fora do UAC.

@@ -91,6 +91,7 @@ except Exception:  # pragma: no cover - opcional
 from PIL import Image
 
 import security
+import stallwatch
 import wininput
 import clipboard
 import magicdns
@@ -166,6 +167,9 @@ CAPTURE_TIMEOUT = 2.0
 # Tela segura (UAC) sem nenhum quadro por este tempo: o link do agente morreu
 # no meio de um CAPTURE. Sem soltar o link, o video congelava ate' reiniciar.
 SECURE_VIDEO_IDLE = 8.0
+# Thread de captura sem dar sinal de vida por este tempo: o vigia despeja as
+# pilhas e recomeca a captura em uma geracao nova.
+CAPTURE_STALL = 4.0
 
 # Controle de fluxo. Se o cliente nao acompanha (4G, Wi-Fi ruim), o buffer de
 # escrita do socket cresce e cada frame novo entra atras de varios antigos: a
@@ -300,6 +304,19 @@ def _new_mss() -> "mss.mss":
     return factory()
 
 
+def _input_desktop_secure() -> bool:
+    """A area de entrada e' segura agora (UAC/bloqueio/login)?
+
+    Chamado a cada volta do laco de captura H.264. E' uma consulta barata e
+    evita entrar em dxcam/GDI justamente na troca para o desktop seguro, quando
+    a chamada nativa pode ficar presa e congelar o video.
+    """
+    try:
+        return wininput.input_desktop_state() is True
+    except Exception:  # noqa: BLE001 - duvida nao pode parar o video
+        return False
+
+
 @dataclass
 class VideoChunk:
     """Resultado de um quadro H.264 pronto para o protocolo."""
@@ -332,8 +349,11 @@ class Grabber:
 
     def __init__(self, use_gpu: bool = True) -> None:
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="captura")
+        # O encode H.264 roda em um executor proprio: se o driver (QSV) travar
+        # depois de uma troca de desktop, o JPEG/captura continuam vivos.
+        self._enc_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="encoder")
         # H.264: thread propria de captura, sobreposta ao encode. O encode
-        # continua no `_pool`; a camera/mss pertence a' thread que os criou,
+        # continua no `_enc_pool`; a camera/mss pertence a' thread que os criou,
         # entao trocar de caminho fecha os objetos na thread antiga.
         self._feeder: threading.Thread | None = None
         self._feeder_stop = threading.Event()
@@ -342,6 +362,23 @@ class Grabber:
         self._feeder_seq = 0
         self._feeder_fps = 60
         self._feeder_notify = None
+        # Geracao da thread de captura: uma thread presa em uma chamada nativa
+        # (dxcam/GDI na tela segura) pode ficar viva para sempre. Ao reiniciar,
+        # a geracao sobe e a antiga para de publicar quadros.
+        self._feeder_gen = 0
+        # Instante da ultima volta do laco de captura (vigia de travamento).
+        self._feeder_hb = time.monotonic()
+        # Tela segura ativa: nao tocar em dxcam/mss (a captura nativa pode
+        # ficar presa durante a troca de desktop).
+        self._secure_now = False
+        # Sonda propria da thread de captura: ela mesma percebe a area segura
+        # e volta sozinha se o monitor de protecao nao tiver avisado.
+        self._probe_secure = False
+        # Pedido de "solte a camera na proxima volta" (feito fora da thread
+        # que e' dona dos objetos).
+        self._resume_pending = False
+        # Quem e' dono de `_cam`/`_mss` agora: "feeder" (H.264) ou None (pool).
+        self._cap_owner: str | None = None
         self._mss: "mss.mss | None" = None
         self._cam = None
         self._cam_output: int | None = None
@@ -417,18 +454,25 @@ class Grabber:
         """
         try:
             self._stop_feeder_blocking()
+            self._enc_pool.submit(self._release_encoder).result(3)
+        except Exception:  # noqa: BLE001
+            pass
+        try:
             self._pool.submit(self._release).result(5)
         except Exception:  # noqa: BLE001
             pass
         self._pool.shutdown(wait=False)
+        self._enc_pool.shutdown(wait=False)
 
-    def _release(self) -> None:
+    def _release_encoder(self) -> None:
         if self._video is not None:
             try:
                 self._video.close()
-            except Exception:
+            except Exception:  # noqa: BLE001
                 pass
             self._video = None
+
+    def _release(self) -> None:
         self._drop_camera()
         if self._mss is not None:
             try:
@@ -537,6 +581,10 @@ class Grabber:
         estoura TimeoutError no meio da conexao do app. A ultima lista boa
         continua valendo: o video do UAC vem pelo agente, nao pelo grabber.
         """
+        if self._cap_owner == "feeder" and self._mons:
+            # Os objetos mss pertencem a' thread de captura; a lista que ela
+            # atualiza a cada 2 s serve sem tocar no pool.
+            return self._mons
         try:
             mons = self._pool.submit(self._monitor_list).result(5)
         except TimeoutError:
@@ -548,6 +596,19 @@ class Grabber:
         self._mons_at = time.monotonic()
         return mons
 
+    def monitors_cached(self) -> list[dict]:
+        """Ultima lista boa de monitores, sem falar com o pool.
+
+        Usada quando a enumeracao demora (tela segura/captura presa): o video
+        do UAC vem do agente e nao depende desta lista.
+        """
+        mons = self._mons
+        if mons:
+            return mons
+        left, top, width, height = self.bbox
+        atual = {"left": left, "top": top, "width": width, "height": height}
+        return [atual, atual]
+
     def reset_cache(self) -> None:
         self._cache = None
         self._cache_kw = (0, 0)
@@ -556,30 +617,57 @@ class Grabber:
         loop = asyncio.get_running_loop()
         return await loop.run_in_executor(self._pool, self._capture, width, quality)
 
-    async def capture_h264(
-        self, width: int, fps: int, bitrate: int, force_key: bool = False
-    ) -> VideoChunk:
-        loop = asyncio.get_running_loop()
-        return await loop.run_in_executor(
-            self._pool, self._capture_h264, width, fps, bitrate, force_key
-        )
-
     async def prepare_h264_capture(self) -> None:
         """Sobe a thread de captura, dona exclusiva de camera e mss.
 
-        Os objetos sao fechados na thread antiga (`_pool`) antes: o dxcam/mss
-        fica preso a' thread que o criou, e a thread de captura passa a ser o
-        unico lugar que toca neles enquanto o H.264 esta' ativo.
+        Antes de comecar, os objetos sao fechados na thread antiga (`_pool`): o
+        dxcam/mss fica preso a' thread que o criou, e a thread de captura passa
+        a ser o unico lugar que toca neles enquanto o H.264 esta' ativo. Se
+        essa devolucao demorar (thread presa), os objetos sao abandonados: a
+        captura volta pelo GDI em vez de ficar esperando para sempre.
         """
-        if self._feeder is not None and self._feeder.is_alive():
+        if self.h264_capture_alive():
             return
-        loop = asyncio.get_running_loop()
-        await loop.run_in_executor(self._pool, self._release_capture_objects)
-        self._feeder_stop = threading.Event()
-        self._feeder = threading.Thread(
-            target=self._feed_loop, name="pg-captura-h264", daemon=True
-        )
-        self._feeder.start()
+        thread = self._feeder
+        if thread is not None and not thread.is_alive():
+            # A thread anterior ja' morreu: soltar os objetos no pool e' seguro.
+            loop = asyncio.get_running_loop()
+            try:
+                await asyncio.wait_for(
+                    loop.run_in_executor(self._pool, self._release_capture_objects),
+                    timeout=CAPTURE_TIMEOUT,
+                )
+            except Exception:  # noqa: BLE001 - segue com objetos novos
+                self._cam = None
+                self._cam_output = None
+                self._mss = None
+        self._start_feeder()
+
+    def _start_feeder(self) -> None:
+        """(Re)inicia a thread de captura em uma geracao nova."""
+        with self._feeder_lock:
+            antiga = self._feeder
+            if antiga is not None and antiga.is_alive():
+                # Thread presa em uma chamada nativa: nao da' para junhar nem
+                # reaproveitar os objetos dela (duas threads no mesmo dxcam
+                # travariam o video). Abandona os objetos e segue com a nova.
+                self._cam = None
+                self._cam_output = None
+                self._mss = None
+            self._feeder_stop.set()
+            self._feeder_gen += 1
+            gen = self._feeder_gen
+            stop = threading.Event()
+            self._feeder_stop = stop
+            self._feeder_hb = time.monotonic()
+            self._cap_owner = "feeder"
+            self._feeder = threading.Thread(
+                target=self._feed_loop,
+                args=(gen, stop),
+                name=f"pg-captura-h264-{gen}",
+                daemon=True,
+            )
+            self._feeder.start()
 
     async def stop_h264_feeder(self) -> None:
         """Encerra a thread de captura e espera ela soltar camera/mss."""
@@ -587,8 +675,14 @@ class Grabber:
             return
         await asyncio.to_thread(self._stop_feeder_blocking)
 
-    def _release_capture_objects(self) -> None:
-        """Fecha camera e mss na thread atual (deve ser a dona deles)."""
+    def _release_capture_objects(self, gen: int | None = None) -> None:
+        """Fecha camera e mss na thread atual (deve ser a dona deles).
+
+        `gen` protege a troca de geracao: uma thread antiga que volte depois de
+        um reinicio nao pode fechar os objetos da thread nova.
+        """
+        if gen is not None and gen != self._feeder_gen:
+            return
         self._drop_camera()
         if self._mss is not None:
             try:
@@ -607,8 +701,24 @@ class Grabber:
         ):
             thread.join(timeout=CAPTURE_TIMEOUT + 1.0)
             if thread.is_alive():
+                # Presa dentro da chamada nativa: sobe a geracao para que, se
+                # ela voltar, nao feche a camera/mss que outra captura ja' usa.
                 log("thread de captura H.264 nao encerrou a tempo")
+                with self._feeder_lock:
+                    self._feeder_gen += 1
+                self._cam = None
+                self._cam_output = None
+                self._mss = None
         self._feeder = None
+        self._cap_owner = None
+
+    def feeder_heartbeat(self) -> float:
+        """Instante da ultima volta da thread de captura (para o vigia)."""
+        return self._feeder_hb
+
+    def h264_capture_owner(self) -> bool:
+        """A captura H.264 (thread propria) e' a dona da camera/mss agora?"""
+        return self._cap_owner == "feeder"
 
     def set_feeder_fps(self, fps: int) -> None:
         self._feeder_fps = max(5, min(120, int(fps)))
@@ -627,15 +737,44 @@ class Grabber:
             return self._feeder_latest, self._feeder_seq
 
     def h264_capture_alive(self) -> bool:
-        """A thread de captura H.264 esta' viva?"""
-        return self._feeder is not None and self._feeder.is_alive()
+        """A thread de captura H.264 esta' viva e andando?"""
+        thread = self._feeder
+        if thread is None or not thread.is_alive():
+            return False
+        return time.monotonic() - self._feeder_hb < CAPTURE_STALL
+
+    def feeder_stalled(self) -> bool:
+        """A thread de captura esta' viva mas sem dar sinal de vida?"""
+        thread = self._feeder
+        return (
+            thread is not None
+            and thread.is_alive()
+            and time.monotonic() - self._feeder_hb > CAPTURE_STALL
+        )
+
+    def restart_capture(self) -> None:
+        """Recuperacao do vigia: recomeca a captura em uma geracao nova."""
+        if self._feeder is None and self._cap_owner is None:
+            return
+        log("captura travada; reiniciando a thread de captura")
+        self._start_feeder()
+
+    def pause_capture(self, paused: bool) -> None:
+        """Tela segura: nao tocar em dxcam/mss ate' o desktop normalizar."""
+        if paused:
+            self._secure_now = True
+        elif self._secure_now:
+            self._secure_now = False
+            # Quem solta a camera e' a thread de captura (dona dos objetos);
+            # na volta ela ve' o pedido e reabre o duplicador da area normal.
+            self._resume_pending = True
 
     async def encode_h264_frame(
         self, raw: RawFrame, width: int, fps: int, bitrate: int, force_key: bool
     ) -> VideoChunk:
         loop = asyncio.get_running_loop()
         return await loop.run_in_executor(
-            self._pool,
+            self._enc_pool,
             self._encode_h264,
             raw,
             width,
@@ -644,7 +783,7 @@ class Grabber:
             force_key,
         )
 
-    def _feed_loop(self) -> None:
+    def _feed_loop(self, gen: int, stop: threading.Event) -> None:
         """Captura continua: guarda so' o quadro mais novo para o encoder.
 
         A captura de um quadro acontece enquanto o encoder processa o anterior.
@@ -653,15 +792,41 @@ class Grabber:
         """
         next_at = time.perf_counter()
         erro_at = 0.0
+        proxima_checagem = 0.0
         try:
-            while not self._feeder_stop.is_set():
+            while not stop.is_set():
+                self._feeder_hb = time.monotonic()
                 agora = time.perf_counter()
                 intervalo = 1.0 / max(1, self._feeder_fps)
                 if agora - next_at > intervalo * 4:
                     next_at = agora
+                if agora >= proxima_checagem:
+                    # Sonda barata (0.25 s) da area de entrada: pega a troca
+                    # para o UAC/bloqueio antes de entrar em dxcam/GDI, onde a
+                    # chamada nativa pode ficar presa. A propria thread volta
+                    # sozinha quando o desktop normaliza, mesmo que o monitor
+                    # de protecao nao tenha avisado.
+                    proxima_checagem = agora + 0.25
+                    seguro = _input_desktop_secure()
+                    if seguro and not self._probe_secure:
+                        self._probe_secure = True
+                    elif not seguro and self._probe_secure:
+                        self._probe_secure = False
+                        self._resume_pending = True
+                if self._secure_now or self._probe_secure:
+                    # Tela segura: dxcam e GDI podem ficar presos dentro da
+                    # chamada nativa; o video do UAC vem do agente.
+                    stop.wait(0.05)
+                    continue
+                if self._resume_pending:
+                    # Voltou do UAC: o duplicador da area segura nao serve mais.
+                    self._resume_pending = False
+                    self._drop_camera()
+                    self._gpu_retry_at = 0.0
+                    self.reset_cache()
                 try:
                     t_captura = time.perf_counter()
-                    arr, is_bgr, mudou = self._acquire(heartbeat=True)
+                    arr, is_bgr, mudou = self._acquire(heartbeat=True, feeder=True)
                     self.last_capture_ms = (time.perf_counter() - t_captura) * 1000.0
                 except Exception as exc:  # noqa: BLE001 - captura nao derruba a sessao
                     agora = time.perf_counter()
@@ -669,8 +834,11 @@ class Grabber:
                         erro_at = agora
                         log(f"captura H.264 falhou: {exc!r}")
                     next_at = time.perf_counter() + 0.05
-                    self._feeder_stop.wait(0.05)
+                    stop.wait(0.05)
                     continue
+                self._feeder_hb = time.monotonic()
+                if gen != self._feeder_gen or stop.is_set():
+                    break
                 quadro = RawFrame(arr, is_bgr, mudou, time.perf_counter())
                 with self._feeder_lock:
                     self._feeder_latest = quadro
@@ -681,22 +849,25 @@ class Grabber:
                     except Exception:  # noqa: BLE001 - aviso nunca para a captura
                         pass
                 next_at += intervalo
-                self._feeder_wait(next_at)
+                self._feeder_wait(stop, next_at)
         finally:
-            # Camera/mss so' podem ser soltos na thread que os criou.
-            self._release_capture_objects()
+            # Camera/mss so' podem ser soltos na thread que os criou. Uma thread
+            # de uma geracao antiga nao pode fechar os objetos da atual.
+            if gen == self._feeder_gen:
+                self._release_capture_objects(gen)
+                self._cap_owner = None
 
-    def _feeder_wait(self, next_at: float) -> None:
-        while not self._feeder_stop.is_set():
+    def _feeder_wait(self, stop: threading.Event, next_at: float) -> None:
+        while not stop.is_set():
             delay = next_at - time.perf_counter()
             if delay <= 0:
                 return
             # Mesmo motivo do `_sleep_until`: o timer do Windows arredonda
             # sleeps curtos; girar o ultimo milissegundo mantem 60 fps.
             if delay > 0.002:
-                self._feeder_stop.wait(delay - 0.002)
+                stop.wait(delay - 0.002)
             else:
-                while time.perf_counter() < next_at and not self._feeder_stop.is_set():
+                while time.perf_counter() < next_at and not stop.is_set():
                     pass
                 return
 
@@ -709,13 +880,15 @@ class Grabber:
                 self._video = None
 
         try:
-            self._pool.submit(_drop).result(5)
+            self._enc_pool.submit(_drop).result(5)
         except Exception:  # noqa: BLE001
             pass
 
     # -- trabalho pesado
 
-    def _acquire(self, heartbeat: bool = False) -> tuple[np.ndarray | None, bool, bool]:
+    def _acquire(
+        self, heartbeat: bool = False, feeder: bool = False
+    ) -> tuple[np.ndarray | None, bool, bool]:
         """Captura um quadro.
 
         Devolve (arr, is_bgr, mudou). `arr=None, mudou=False` significa que a
@@ -723,6 +896,20 @@ class Grabber:
         ser reaproveitado. `heartbeat` (so' H.264) reenvia a tela parada de
         tempos em tempos para o app nao exibir "0 fps".
         """
+        if self._secure_now or self._probe_secure:
+            # Tela segura: dxcam/GDI podem ficar presos na troca de desktop.
+            return None, True, False
+        if not feeder and self._cap_owner == "feeder":
+            if self.h264_capture_alive():
+                # Quem captura e' a thread do H.264; o pool nao pode usar os
+                # mesmos objetos (dxcam/mss nao sao thread-safe).
+                return None, True, False
+            # A thread do H.264 parou de andar: assume a captura com objetos
+            # novos, sem fechar os que ela ainda pode estar segurando.
+            self._cam = None
+            self._cam_output = None
+            self._mss = None
+            self._cap_owner = None
         self._last_capture_at = time.monotonic()
         monitors = self._monitors_cached()
         index = self.monitor_index if 0 < self.monitor_index < len(monitors) else 1
@@ -939,18 +1126,6 @@ class Grabber:
             return v.current_csd()
         except Exception:  # noqa: BLE001
             return None
-
-    def _capture_h264(
-        self, width: int, fps: int, bitrate: int, force_key: bool
-    ) -> VideoChunk:
-        arr, is_bgr, mudou = self._acquire(heartbeat=True)
-        return self._encode_h264(
-            RawFrame(arr, is_bgr, mudou, time.perf_counter()),
-            width,
-            fps,
-            bitrate,
-            force_key,
-        )
 
     def _encode_h264(
         self,
@@ -1327,6 +1502,11 @@ class Server:
         self.last_pairing_expires = 0.0
         self._stop_event: asyncio.Event | None = None
         self._discovery_transport = None
+        # Vigia de travamento: o loop de asyncio marca `_beat`; a thread do
+        # vigia despeja as pilhas e tenta recuperar quando algo para de andar.
+        self._beat = time.monotonic()
+        self._beat_task: asyncio.Task | None = None
+        self._vigia: stallwatch.StallWatchdog | None = None
         self._sessions: dict[int, tuple[str, str, float]] = {}
         self._session_seq = 0
         # Conexoes autenticadas vivas (controle + canal de arquivos). Usado para
@@ -1381,6 +1561,9 @@ class Server:
         if kind == self._warning:
             return
         self._warning = kind
+        # A captura nativa nao pode correr durante a tela segura: dxcam/GDI
+        # podem ficar presos na troca de desktop (era o congelamento em 0 fps).
+        self.grabber.pause_capture(kind == "secure_desktop")
         with self._warning_lock:
             self._warning_seq += 1
         if kind == "secure_desktop":
@@ -1664,8 +1847,10 @@ class Server:
             secure_ok = False
         secure_caps: dict = {}
         if secure_ok and self.secure is not None:
+            # Sem I/O no loop: `_screen_payload` roda dentro do laco de video.
+            # A atualizacao das capacidades e' feita em thread na conexao.
             try:
-                secure_caps = self.secure.refresh_caps()
+                secure_caps = self.secure.caps_cached()
             except Exception:  # noqa: BLE001 - consulta e' opcional
                 secure_caps = {}
         payload = {
@@ -1861,7 +2046,12 @@ class Server:
                 except VideoUnavailable as exc:
                     log(f"video H.264 falhou ({exc}); continuando em JPEG")
                     session.video = "jpeg"
-                    self.grabber.invalidate_video()
+                    try:
+                        await asyncio.wait_for(
+                            asyncio.to_thread(self.grabber.invalidate_video), timeout=6.0
+                        )
+                    except Exception:  # noqa: BLE001 - segue em JPEG de qualquer jeito
+                        pass
                     try:
                         await conn.send_json(
                             MSG_SCREEN,
@@ -2045,6 +2235,7 @@ class Server:
         # para o app limpar banner/confirmacao de uma sessao anterior.
         warning_sent = True
         force_key = True
+        erros_encode = 0
         # O app pode conectar/reconectar com o encoder ja' configurado: o CSD
         # antigo ja' foi consumido, entao precisa ser reenviado ou o decoder
         # nunca sai do lugar (tela congelada no ultimo quadro).
@@ -2196,8 +2387,14 @@ class Server:
                 except TimeoutError:
                     # Troca para o desktop seguro: deixa o dispatcher ver o UAC
                     # no proximo laco (o aviso ja' sai antes da captura).
+                    erros_encode += 1
+                    if erros_encode >= 3:
+                        raise VideoUnavailable(
+                            "encoder H.264 parou de responder"
+                        ) from None
                     force_key = True
                     continue
+                erros_encode = 0
                 force_key = False
 
                 csd = chunk.csd
@@ -2532,14 +2729,24 @@ class Server:
             )
             if novo_video is not None:
                 # Recria o encoder na proxima captura (troca de resolucao/codec).
-                self.grabber.invalidate_video()
+                try:
+                    await asyncio.wait_for(
+                        asyncio.to_thread(self.grabber.invalidate_video), timeout=6.0
+                    )
+                except Exception:  # noqa: BLE001 - o video cai para JPEG sozinho
+                    pass
                 log(f"codec alterado para {novo_video}")
             self._send_screen(conn, session)
         elif kind == "key":  # pede um keyframe (IDR) ao encoder H.264
             session.key_request = True
         elif kind == "mon":  # trocar de monitor
             index = int(msg.get("i", 1))
-            monitors = self.grabber.monitors()
+            try:
+                monitors = await asyncio.wait_for(
+                    asyncio.to_thread(self.grabber.monitors), timeout=8.0
+                )
+            except TimeoutError:
+                monitors = self.grabber.monitors_cached()
             if 0 < index < len(monitors):
                 self.grabber.monitor_index = index
                 self.grabber.reset_cache()
@@ -2986,7 +3193,22 @@ class Server:
 
             session_key = self._session_started(session.name, ip)
             self._controls[ip] = conn
-            monitors = self.grabber.monitors()
+            # Fora do loop: enumerar monitores usa o worker de captura e pode
+            # esperar a tela segura. Atualiza tambem as capacidades do servico
+            # (pipe) para o SCREEN sair com os interruptores certos.
+            if self.secure is not None:
+                try:
+                    await asyncio.wait_for(
+                        asyncio.to_thread(self.secure.refresh_caps), timeout=3.0
+                    )
+                except Exception:  # noqa: BLE001 - capacidades sao opcionais
+                    pass
+            try:
+                monitors = await asyncio.wait_for(
+                    asyncio.to_thread(self.grabber.monitors), timeout=8.0
+                )
+            except TimeoutError:
+                monitors = self.grabber.monitors_cached()
             session.monitors = monitors
             ultimo = len(monitors) - 1
             if ultimo >= 1:
@@ -3094,9 +3316,36 @@ class Server:
 
     # -------------------------------------------------------------- run
 
+    async def _heartbeat(self) -> None:
+        while True:
+            self._beat = time.monotonic()
+            await asyncio.sleep(0.5)
+
+    def _capture_beat(self) -> float:
+        """Ultimo sinal de vida da captura (so' vale com o H.264 ativo)."""
+        if self.grabber.h264_capture_owner():
+            return self.grabber.feeder_heartbeat()
+        return time.monotonic()
+
+    def _recover_stall(self) -> None:
+        """Chamado pelo vigia: recomeca a captura se a thread travou."""
+        if self.grabber.feeder_stalled():
+            self.grabber.restart_capture()
+
     async def run(self, ssl_ctx=None) -> None:
         self.loop = asyncio.get_running_loop()
         self._stop_event = asyncio.Event()
+        # Sinal de vida para o vigia: se o loop travar em uma chamada sincrona,
+        # ele despeja as pilhas de todas as threads no log.
+        self._beat = time.monotonic()
+        self._beat_task = asyncio.create_task(self._heartbeat())
+        self._vigia = stallwatch.StallWatchdog(
+            beat=lambda: self._beat,
+            log=log,
+            capture_beat=self._capture_beat,
+            on_stall=self._recover_stall,
+        )
+        self._vigia.start()
 
         # Nome MagicDNS do Tailscale (opcional): consultado uma vez, fora do
         # loop, para o app poder oferecer um endereco que nao muda. Sem
@@ -3158,6 +3407,12 @@ class Server:
             if self._guard is not None:
                 self._guard.stop()
                 self._guard = None
+            if self._vigia is not None:
+                self._vigia.stop()
+                self._vigia = None
+            if self._beat_task is not None:
+                self._beat_task.cancel()
+                self._beat_task = None
             if self.secure is not None:
                 self.secure.close()
             _set_console_title(0, "")
