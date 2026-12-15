@@ -35,9 +35,15 @@ def versao_do_servidor() -> str:
     return achado.group(1) if achado else ""
 
 
-def versoes_do_exe() -> list[str]:
+def versoes_do_exe() -> tuple[list[str], str]:
+    """Recurso de versao do Poltergeist.exe: StringStructs e tupla ffi."""
     texto = ler(RAIZ / "server" / "version_info.txt")
-    return re.findall(r"StringStruct\('(?:FileVersion|ProductVersion)', '([^']+)'\)", texto)
+    strings = re.findall(
+        r"StringStruct\('(?:FileVersion|ProductVersion)', '([^']+)'\)", texto
+    )
+    tupla = re.search(r"filevers=\(([^)]+)\)", texto)
+    ffi = ".".join(p.strip() for p in tupla.group(1).split(",")[:3]) if tupla else ""
+    return strings, ffi
 
 
 def versao_do_servico() -> tuple[list[str], str]:
@@ -74,9 +80,14 @@ def main() -> int:
     check("formato x.y.z", bool(re.fullmatch(r"\d+\.\d+\.\d+", versao)), versao)
 
     print("2) versao do .exe")
-    exe = versoes_do_exe()
+    exe, exe_ffi = versoes_do_exe()
     check("FileVersion e ProductVersion", len(exe) == 2, ", ".join(exe) or "ausente")
     check("iguais ao VERSION", exe == [versao, versao], ", ".join(exe))
+    check(
+        "filevers igual ao VERSION",
+        exe_ffi == versao,
+        f"{exe_ffi or 'ausente'}",
+    )
 
     print("3) versao do app")
     nome, codigo = versao_do_app()
