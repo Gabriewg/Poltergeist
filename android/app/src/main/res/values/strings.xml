@@ -42,6 +42,9 @@
     <string name="uac_denying">Negando no PC…</string>
     <string name="uac_approving_pc">Aprovando no PC…</string>
     <string name="uac_reading">Lendo o pedido no PC…</string>
+    <string name="uac_approve_dialog_title">Aprovar este pedido?</string>
+    <string name="uac_approve_dialog_text">O PC vai elevar o programa pedido. Confirme que é você quem está pedindo.</string>
+    <string name="uac_approve_confirm">Aprovar</string>
 
     <!-- Sessão remota -->
     <string name="connecting">conectando…</string>

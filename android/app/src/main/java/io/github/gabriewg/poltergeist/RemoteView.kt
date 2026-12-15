@@ -410,6 +410,12 @@ class RemoteView @JvmOverloads constructor(
         return sum / n
     }
 
+    override fun performClick(): Boolean {
+        // O gesto de toque já envia o clique ao PC; isto existe para os
+        // serviços de acessibilidade (TalkBack) e para o lint.
+        return super.performClick()
+    }
+
     override fun onTouchEvent(e: MotionEvent): Boolean {
         // O detector de pinca ve os eventos antes do resto: ele que decide se o
         // gesto de dois dedos e' zoom ou rolagem.
@@ -544,6 +550,9 @@ class RemoteView @JvmOverloads constructor(
                         toNormAbs(e.x, e.y)?.let { (nx, ny) -> listener?.onMoveAbs(nx, ny) }
                     }
                     listener?.onClick("left", 1)
+                    // Satisfaz o contrato de acessibilidade: o toque também
+                    // conta como "clique" para leitores de tela e testes.
+                    performClick()
                 }
 
                 pressed = false
