@@ -3,6 +3,15 @@
 Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 O histórico detalhado de cada mudança fica no `git log`.
 
+## [Não lançado]
+
+### Removido
+
+- Suporte a **TalkBack**: o app não traz mais descrições de acessibilidade
+  (`contentDescription`), regiões "ao vivo", título de painel no cartão de UAC
+  nem o diálogo de confirmação do **Aprovar** por leitor de tela/teclado.
+  **Aprovar** continua exigindo segurar o botão por 1 s.
+
 ## [2.5.0] - 2026-12-14
 
 ### Adicionado

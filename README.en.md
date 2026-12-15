@@ -200,11 +200,6 @@ rendering/gesture layer. No remote-desktop framework (VNC, RDP, WebRTC) is used.
   when the RTT goes above 220 ms, climbing back to the preset after six windows
   below 90 ms. Hysteresis between 90 and 220 ms avoids oscillation; old apps
   (without `rtt`) keep using the local backlog and never climb on their own.
-- **Accessibility**: labels and hints live in `strings.xml`, TalkBack gets
-  descriptions and live regions for the UAC banner and status, the decorative
-  background is marked as such and the buttons grow with the system font size
-  instead of clipping the text. In the UAC card, TalkBack approves through a
-  confirmation dialog (the 1 s hold stays for touch).
 - Flow control: on a slow network the server **drops frames** instead of
   accumulating latency.
 - The app is almost dependency-free: ZXing (plus `androidx.core`) only for QR
@@ -869,10 +864,6 @@ warning and **never** transmits the lock screen.
 - [x] Special-keys bar (Esc, Tab, Win, F1–F12)
 - [x] Custom shortcuts and macros
 - [x] Automatic reconnect in the app when the network drops
-- [x] Accessibility: screen text in `strings.xml`, TalkBack descriptions and live
-      regions, decorative background out of navigation and buttons that grow with
-      the system large font (touch targets and main descriptions adjusted; the
-      manual TalkBack pass is still pending)
 - [x] Adaptive video quality based on measured latency (ping RTT with hysteresis;
       steps bitrate/fps down and back up when the network improves)
 - [x] Drop the session immediately when a device is revoked

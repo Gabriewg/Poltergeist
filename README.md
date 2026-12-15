@@ -192,10 +192,6 @@ antiga. Só o link novo, `poltergeist://`, é gerado daqui em diante.
 - **Qualidade adaptativa pela latência**: o app manda o RTT medido junto do ping
   e o servidor desce bitrate/fps com histerese (acima de 220 ms) e volta ao
   preset depois de seis janelas abaixo de 90 ms.
-- **Acessibilidade**: textos em `strings.xml`, descrições e regiões "ao vivo"
-  para TalkBack, fundo decorativo fora da navegação e botões que crescem com a
-  fonte grande do sistema em vez de cortar o texto. No cartão de UAC, o TalkBack
-  aprova por um diálogo de confirmação (o "segurar 1 s" fica para o toque).
 - App praticamente sem dependências externas: ZXing (com o `androidx.core`) só
   para ler o QR Code; o resto usa APIs do Android.
 
@@ -1186,10 +1182,6 @@ aviso atual e **nunca** transmite a tela de bloqueio.
 - [x] Barra de teclas especiais (Esc, Tab, Win, F1–F12)
 - [x] Atalhos personalizados e macros (menu **⋯ → Macros**, sequência de
       teclas/texto/pausas executada no PC em uma mensagem)
-- [x] Acessibilidade: textos da tela em recursos (`strings.xml`), descrições e
-      regiões "ao vivo" para TalkBack, fundo decorativo fora da navegação e
-      botões que crescem com a fonte grande do sistema (alvos de toque e
-      descrições principais já ajustados; falta o teste manual com TalkBack)
 - [x] Reconexão automática no app quando a rede cai
 - [x] Histórico de PCs recentes (até 8, um toque para conectar) e nome
       MagicDNS do Tailscale anunciado no `SCREEN` para um endereço estável
