@@ -53,6 +53,8 @@ Screenshot_*.png
 /Poltergeist.exe.sha256
 /PoltergeistService.exe
 /PoltergeistService.exe.sha256
+# versoes locais dos releases (uma pasta por tag: versoes/v2.5.2/...)
+/versoes/
 
 # ------------------------------------------------------------------ rascunhos locais (prévia da página, capturas)
 .tmp/
