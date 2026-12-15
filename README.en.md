@@ -39,10 +39,12 @@ devices and live sessions — no `.bat` files and no console.
 
 1. Download `Poltergeist.exe` from
    [Releases](https://github.com/Gabriewg/Poltergeist/releases).
-2. Verify the SHA-256 (the release also ships `Poltergeist.exe.sha256`):
+2. Verify the SHA-256 (the release also ships `Poltergeist.exe.sha256` and
+   `PoltergeistService.exe.sha256`):
 
    ```powershell
    Get-FileHash .\Poltergeist.exe -Algorithm SHA256
+   Get-FileHash .\PoltergeistService.exe -Algorithm SHA256   # if you use the service
    ```
 
    > **Windows warning:** because `Poltergeist.exe` has no paid code-signing

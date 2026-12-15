@@ -32,10 +32,12 @@ pareamento, PIN, aparelhos e sessões. Nada de abrir `.bat` nem console.
 
 1. Baixe `Poltergeist.exe` na página de
    [Releases](https://github.com/Gabriewg/Poltergeist/releases).
-2. Confira o SHA-256 (o arquivo `Poltergeist.exe.sha256` vai junto):
+2. Confira o SHA-256 (os arquivos `Poltergeist.exe.sha256` e
+   `PoltergeistService.exe.sha256` vão junto):
 
    ```powershell
    Get-FileHash .\Poltergeist.exe -Algorithm SHA256
+   Get-FileHash .\PoltergeistService.exe -Algorithm SHA256   # se for usar o serviço
    ```
 
    O hash precisa ser igual ao publicado na release.
