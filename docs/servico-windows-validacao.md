@@ -195,6 +195,26 @@ Se a leitura por UI Automation falhar, o app **não** adivinha o botão: continu
 com o espelho/toque da Fase 3 e mostra o aviso. Registre aqui a data, os hashes
 dos binários e as capturas de 4.1, 4.3 e 4.8.
 
-Resultado: _(preencher)_
+Resultado parcial em **2026-12-14** (binários: `Poltergeist.exe`
+`3924ab21b008c6c4…`, `PoltergeistService.exe` `6f06d196a310aed1…`; o serviço
+instalado em `%ProgramFiles%\Poltergeist` com `enabled`, `elevated` e `uac`
+ligados e `--set-idle 15`):
+
+- **4.1 OK**: o prompt do `mmc` foi lido como *Console de Gerenciamento
+  Microsoft*, 3 botões, `can_decide=true` e token; o cartão apareceu no app.
+- **4.3 OK**: a aprovação remota acionou o botão real — o log do serviço
+  registrou `UAC: APROVADO remoto do celular (programa='Windows PowerShell')`
+  às 22:38:49 e o processo elevado abriu.
+- **4.8 OK**: ao fechar/expirar o prompt, o app voltou ao espelho normal sem
+  cartão preso (`tela normalizada` no log do servidor).
+- **Pendentes**: 4.2 (Negar), 4.5 (segurar < 1 s), 4.6 (expiração de 60 s),
+  4.7 (`rate_limited`), 4.9 (`Win+L`) e 4.10/4.11 (interruptor `uac` off e
+  leitura forçada a falhar). O Windows passou a cancelar a elevação
+  automaticamente durante a sessão de teste, então esses passos precisam de
+  uma janela em que o prompt fique aberto até a decisão pelo celular.
+- **Observação**: em duas trocas para o desktop seguro o vídeo H.264 levou
+  alguns segundos para retomar e o app reconectou sozinho (1/10 → 2/10 →
+  conectado); vale repetir com o PC em uso normal para separar isso de
+  mudanças de monitor/display.
 
 
