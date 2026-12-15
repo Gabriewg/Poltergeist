@@ -179,7 +179,8 @@ antiga. Só o link novo, `poltergeist://`, é gerado daqui em diante.
   preset depois de seis janelas abaixo de 90 ms.
 - **Acessibilidade**: textos em `strings.xml`, descrições e regiões "ao vivo"
   para TalkBack, fundo decorativo fora da navegação e botões que crescem com a
-  fonte grande do sistema em vez de cortar o texto.
+  fonte grande do sistema em vez de cortar o texto. No cartão de UAC, o TalkBack
+  aprova por um diálogo de confirmação (o "segurar 1 s" fica para o toque).
 - App praticamente sem dependências externas: ZXing (com o `androidx.core`) só
   para ler o QR Code; o resto usa APIs do Android.
 

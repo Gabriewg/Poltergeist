@@ -188,7 +188,8 @@ rendering/gesture layer. No remote-desktop framework (VNC, RDP, WebRTC) is used.
 - **Accessibility**: labels and hints live in `strings.xml`, TalkBack gets
   descriptions and live regions for the UAC banner and status, the decorative
   background is marked as such and the buttons grow with the system font size
-  instead of clipping the text.
+  instead of clipping the text. In the UAC card, TalkBack approves through a
+  confirmation dialog (the 1 s hold stays for touch).
 - Flow control: on a slow network the server **drops frames** instead of
   accumulating latency.
 - The app is almost dependency-free: ZXing (plus `androidx.core`) only for QR
