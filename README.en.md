@@ -345,7 +345,7 @@ history). The server prints its version, IP addresses, the public-key
 fingerprint and the pairing QR:
 
 ```
-[2026-01-01 12:00:00] versao 2.5.2
+[2026-01-01 12:00:00] versao 2.5.3
 [2026-01-01 12:00:00] TLS 1.3 ativo (certificado ECDSA P-256).
 [2026-01-01 12:00:00] impressao digital da chave publica (confira no app):
 [2026-01-01 12:00:00]   nkIw NS/a dvHD L5Fg ipLe G0/t /KuQ B7Lm 7bgt TohR vYc=
@@ -767,7 +767,7 @@ Everything below runs without a phone:
 
 ```powershell
 cd server
-.venv\Scripts\python.exe test_pair.py                      # 20 pairing tests
+.venv\Scripts\python.exe test_pair.py                      # 28 pairing tests
 .venv\Scripts\python.exe test_files.py                     # 22 file-channel tests
 .venv\Scripts\python.exe test_clip.py                      # 5 clipboard tests
 .venv\Scripts\python.exe test_audio.py                     # WASAPI format + float32 conversion + Opus

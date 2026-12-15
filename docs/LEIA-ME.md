@@ -80,14 +80,6 @@ O botão do Windows usa um endereço fixo que sempre pega a última versão:
 https://github.com/Gabriewg/Poltergeist/releases/latest/download/Poltergeist.exe
 ```
 
-Se quiser um endereço fixo também para o APK, o caminho é publicar uma cópia
-com nome estável (`Poltergeist.apk`) no workflow `.github/workflows/release.yml`.
-Aí o link pode ser:
-
-```
-https://github.com/Gabriewg/Poltergeist/releases/latest/download/Poltergeist.apk
-```
-
 ## Testar antes de enviar
 
 Dentro desta pasta:

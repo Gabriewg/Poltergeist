@@ -3,6 +3,34 @@
 Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 O histórico detalhado de cada mudança fica no `git log`.
 
+## [2.5.3] - 2026-12-15
+
+### Segurança e robustez
+
+- **Revisão de segurança** do servidor, do app, do serviço do Windows,
+  workflows e histórico do Git: sem segredos no repositório e sem mudanças de
+  protocolo (app e servidor 2.5.2 continuam compatíveis).
+- **Android — tráfego em texto claro desligado**: o manifesto agora fixa
+  `android:usesCleartextTraffic="false"` (todo o tráfego já é TLS 1.3 e a
+  consulta de atualização usa HTTPS).
+- **Android — descoberta UDP**: a porta anunciada precisa estar entre 1 e
+  65535 e o nome do PC é limitado a 64 caracteres (com fallback para o IP).
+- **Android — consulta de atualização**: a leitura da resposta da API do GitHub
+  tem teto de 64 KB, em vez de ler qualquer corpo até o fim.
+- **Servidor — nomes de aparelho sanitizados**: nome vindo no `HELLO` passa por
+  filtro que remove caracteres de controle e bidirecionais e limita a 32
+  caracteres antes de ir para log, bandeja, título da janela e `devices.json`
+  (evita forjar linhas de log).
+- **Servidor — entrada malformada não derruba a sessão**: campos numéricos de
+  `INPUT` rejeitam `NaN`/`inf`, booleanos e texto inválido (com limites para
+  coordenadas e rolagem); lista de modificadores aceita no máximo 4 chaves
+  conhecidas; `count`, dimensões, taxa, bitrate e monitor usam validação com
+  limite; e uma mensagem `INPUT` que não seja objeto JSON é ignorada.
+- **Testes**: novos casos em `test_pair.py` (sanitização de nome do aparelho) e
+  `test_quality.py` (campos malformados, `NaN`/`inf`, modificadores e limites),
+  totalizando **190** verificações automáticas sem celular (28 de pareamento e
+  43 de qualidade adaptativa). `SECURITY.md` atualizado para a 2.5.3.
+
 ## [2.5.2] - 2026-12-15
 
 ### Corrigido

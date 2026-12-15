@@ -306,7 +306,7 @@ shell). O servidor mostra a versão, os IPs e a impressão digital da chave
 pública:
 
 ```
-[2026-01-01 12:00:00] versao 2.5.2
+[2026-01-01 12:00:00] versao 2.5.3
 [2026-01-01 12:00:00] TLS 1.3 ativo (certificado ECDSA P-256).
 [2026-01-01 12:00:00] impressao digital da chave publica (confira no app):
 [2026-01-01 12:00:00]   nkIw NS/a dvHD L5Fg ipLe G0/t /KuQ B7Lm 7bgt TohR vYc=
@@ -983,9 +983,9 @@ Lint (as mesmas regras que rodam no CI):
 ```
 
 O CI (`.github/workflows/ci.yml`) roda o lint, a checagem de sintaxe, os
-imports, o `test_version.py` e os nove conjuntos de testes: os **171** sem
-celular (20 do pareamento, 22 do canal de arquivos, 5 da área de
-transferência, 14 do áudio, 19 do pipeline H.264, 32 da qualidade adaptativa,
+imports, o `test_version.py` e os nove conjuntos de testes: os **190** sem
+celular (28 do pareamento, 22 do canal de arquivos, 5 da área de
+transferência, 14 do áudio, 19 do pipeline H.264, 43 da qualidade adaptativa,
 21 das macros e 38 do MagicDNS) e os testes do serviço (Fases 1–4), em cada PR
 e push na `main`.
 

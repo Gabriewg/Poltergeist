@@ -27,7 +27,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Pixelify+Sans:wght@400;600;700&display=swap" rel="stylesheet">
 
-  <link rel="stylesheet" href="assets/css/estilo.css?v=2.3.0">
+  <link rel="stylesheet" href="assets/css/estilo.css?v=2.5.3">
   <script>document.documentElement.classList.add('tem-js');</script>
   <script defer src="assets/js/pagina.js"></script>
 </head>
@@ -141,7 +141,7 @@
               <span class="moldura__ponto"></span>
               <em>Poltergeist.exe</em>
             </div>
-            <img src="assets/img/janela-pc.jpg?v=2.3.0" width="1180" height="658" loading="lazy"
+            <img src="assets/img/janela-pc.jpg?v=2.5.3" width="1180" height="658" loading="lazy"
                  alt="Janela do Poltergeist no Windows: servidor ativo, QR Code de pareamento, PIN definido e um celular Android pareado.">
           </div>
           <figcaption>
@@ -152,7 +152,7 @@
 
         <figure class="captura captura--invertida revelar">
           <div class="moldura moldura--celular">
-            <img src="assets/img/tela-app.jpg?v=2.3.0" width="1600" height="720" loading="lazy"
+            <img src="assets/img/tela-app.jpg?v=2.5.3" width="1600" height="720" loading="lazy"
                  alt="App no celular exibindo a tela de um PC com os botões Touchpad, Teclado, Teclas e a qualidade do vídeo.">
           </div>
           <figcaption>
@@ -180,6 +180,14 @@
           </span>
           <h3>Tela, mouse e teclado</h3>
           <p>Veja a tela do PC e controle tudo pelo toque, pelo touchpad ou pelo teclado na tela.</p>
+        </article>
+
+        <article class="card revelar">
+          <span class="card__icone" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9 12h6"/><path d="M12 9v6"/></svg>
+          </span>
+          <h3>UAC e janelas elevadas</h3>
+          <p>Com o serviço opcional ligado no PC, veja o pedido de UAC com programa, editor e caminho e escolha Negar ou Aprovar pelo celular.</p>
         </article>
 
         <article class="card revelar">
@@ -360,8 +368,13 @@
         </details>
 
         <details>
-          <summary>A tela fica preta no UAC ou na tela de bloqueio. É defeito?</summary>
-          <p>Não. O Windows isola o UAC, a tela de bloqueio e o login em uma área protegida que um programa comum não consegue capturar; o app mostra um aviso e a conexão continua. Quem precisa clicar no UAC pelo celular pode ligar, no PC, o serviço opcional: o app então mostra um cartão com o programa e o editor do pedido, com <strong>Negar</strong> e <strong>Aprovar</strong>. Vem desligado e exige uma decisão sua no PC.</p>
+          <summary>Funciona no UAC e em janelas elevadas?</summary>
+          <p>Sim. Com o serviço opcional <strong>PoltergeistService</strong> instalado e ligado no PC, o app mostra o pedido de UAC com programa, editor, caminho e os botões reais: <strong>Negar</strong> responde com um toque e <strong>Aprovar</strong> exige segurar o botão por 1 s. Janelas elevadas também passam a ser controladas. O serviço vem desligado por padrão, os interruptores só ligam no PC e cada decisão fica registrada no log do serviço.</p>
+        </details>
+
+        <details>
+          <summary>Quais são as limitações conhecidas?</summary>
+          <p>A tela de bloqueio e a de login nunca são transmitidas nem controladas, e <strong>Ctrl+Alt+Del</strong> não pode ser enviado por software. Telas totalmente pretas por DRM, monitor desligado ou driver de vídeo podem mostrar o aviso de tela protegida, mas a sessão continua viva e o vídeo volta quando a tela retorna. Com o PC desbloqueado, quem estiver por perto fisicamente também tem acesso — mantenha-o em local seguro.</p>
         </details>
 
         <details>
