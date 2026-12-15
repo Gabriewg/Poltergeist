@@ -68,7 +68,7 @@ Regras práticas:
 | Portão | Como validar | Situação em 2.5.2 |
 |---|---|---|
 | Pareamento, arquivos, área de transferência, áudio, pipeline, qualidade, macros, MagicDNS, serviço | `python test_*.py` (roda no CI) | automatizado |
-| UAC semântico (Fase 4) | roteiro de `docs/servico-windows-validacao.md` num PC real: cartão com programa/editor/caminho, **Negar** e **Aprovar**, pedido novo invalidando o anterior | **validado** em 4.1–4.3, 4.5, 4.6, 4.8, 4.10 e 4.11 (2026-12-15, binários 2.5.1); 4.4 e 4.7 cobertos por `test_service.py`; 4.9 (`Win+L`) fica pendente por exigir bloquear/desbloquear a sessão |
+| UAC semântico (Fase 4) | roteiro de `docs/servico-windows-validacao.md` num PC real: cartão com programa/editor/caminho, **Negar** e **Aprovar**, pedido novo invalidando o anterior | **validado** em 4.1–4.3, 4.5, 4.6, 4.8, 4.10 e 4.11 (2026-12-15, binários 2.5.1); 4.4 e 4.7 cobertos por `test_service.py`; 4.9 (`Win+L`) fica pendente por exigir bloquear/desbloquear a sessão. Em 2.5.2, 4 ciclos seguidos de UAC (Negar/Aprovar/Negar/Aprovar) com o vídeo voltando em ~1 s (§9.2) |
 | Fases 2 e 3 do serviço | itens 2.x e 3.x do mesmo documento | registrado em 2026-12-12 |
 | Som do PC | ouvir um mix no PC pelo celular e conferir `underruns`/`pcm` limpos | validado no Moto G86 em 2026-12-14 |
 | Remoção do TalkBack | abrir o app e conferir que nenhum controle expõe `contentDescription`/`liveRegion` | validado no Moto G86 em 2026-12-15 (2.5.1, `uiautomator` sem `content-desc`) |

@@ -327,4 +327,26 @@ Cobertura: `server/test_pipeline.py` (itens 5–7: pausa/retomada da tela segura
 vigia/geração nova, câmera exclusiva da thread H.264) além dos testes de
 serviço/qualidade/pareamento/arquivos/clipe/áudio/macro/MagicDNS.
 
+#### Validação na 2.5.2 (Moto G86 via ADB, PC real, 2026-12-15)
+
+Binários do ensaio `49536611618` (`Poltergeist.exe` `26613f05…`,
+`PoltergeistService.exe` `73e28fb3…`; APK `e29a5ef9…`, `versionCode` 23 /
+`2.5.2`), instalados por cima com o serviço em `enabled/elevated/uac` on e
+`idle_minutes=15`. Quatro ciclos seguidos de UAC com o app conectado:
+
+| Ciclo | Ação | Log do servidor | Vídeo depois |
+|---|---|---|---|
+| 1 | **Negar** | `09:17:24 UAC: app pediu NEGAR` → `09:17:25 tela normalizada` | `video retomou apos 1.0s parado` (DXGI, 21–25 fps) |
+| 2 | **Aprovar** (segurar 1,5 s) | `09:17:53 UAC: app pediu APROVAR` → `09:17:55 tela normalizada` | `video retomou apos 1.2s parado` (GDI → DXGI recuperado, 43 fps) |
+| 3 | **Negar** | `09:19:13 NEGAR` → `09:19:14 tela normalizada` | `video retomou apos 1.3s parado` (DXGI, 19–25 fps) |
+| 4 | **Aprovar** | `09:19:36 APROVAR` → `09:19:37 tela normalizada` | `video retomou apos 1.3s parado` (DXGI, 20–25 fps) |
+
+Em nenhum ciclo o vídeo ficou em 0 fps, o app não caiu para "Reconectando…" e a
+sessão H.264 continuou na mesma conexão. Nos ciclos 2 e 4 o log mostrou
+`thread de captura H.264 nao encerrou a tempo` ao entrar no UAC (uma chamada
+`dxcam` presa na troca de desktop): a geração antiga foi abandonada, uma nova
+assumiu e o vídeo voltou em ~1,3 s, exatamente o caso que antes exigia
+reiniciar o `Poltergeist.exe`. O erro transitório de GDI (`BitBlt`, chave de
+procurar) durante o retorno foi tratado sem derrubar a conexão.
+
 
