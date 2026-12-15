@@ -108,6 +108,11 @@ O histórico detalhado de cada mudança fica no `git log`.
   o banner de UAC e o status usam `accessibilityLiveRegion="polite"`, e o cartão
   de UAC tem `accessibilityPaneTitle`. Símbolos (`×`, `⋯`, `▾`, `▴`) têm
   descrição própria (“Fechar”, “Mais opções”, “Esconder/Mostrar os controles”).
+- **Aprovar pelo TalkBack**: o botão de aprovar responde a `performClick`
+  (TalkBack e teclado) com um diálogo de confirmação; o "segurar 1 s" continua
+  valendo para o toque, que é o que impede uma aprovação acidental. A superfície
+  de vídeo também chama `performClick` no toque, e o cartão de UAC fica fora do
+  aviso do lint por decisão explícita (o gesto de segurar é intencional).
 - **Fonte grande**: `RemoteButton`, `MenuRow` e `InputField` passaram de altura
   fixa para `wrap_content` com `minHeight` e preenchimento vertical; os botões
   principais (Conectar, Parear, Procurar, UAC, sair) também crescem com o texto
@@ -115,6 +120,9 @@ O histórico detalhado de cada mudança fica no `git log`.
 
 ### Mudado
 
+- **Backup e ícone**: as regras de `dataExtractionRules`/`fullBackupContent`
+  excluem tudo (perfis, credenciais, macros e arquivos não saem do aparelho) e o
+  ícone adaptativo ganhou a camada monocromática usada pelos temas do Android 13.
 - Com o cartão semântico na tela, a pergunta genérica de UAC (Fase 3) não
   aparece: decidir pelos botões reais é a própria confirmação. Toques no espelho
   ficam bloqueados enquanto há um cartão ativo.

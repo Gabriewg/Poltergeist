@@ -1939,8 +1939,19 @@ class MainActivity : Activity(), RemoteView.Listener {
     // reconhecidos; qualquer falha mantem o espelho antigo (toque por
     // coordenada) e o aviso de somente leitura.
 
+    // O "segurar 1 s" usa o listener de toque de proposito; o caminho de
+    // acessibilidade (TalkBack/teclado) entra pelo setOnClickListener acima e
+    // pede confirmacao em dialogo. Por isso o lint de "performClick no toque"
+    // nao se aplica aqui.
+    @SuppressLint("ClickableViewAccessibility")
     private fun setupUacPanel() {
         uacDenyBtn.setOnClickListener { decideUac(false) }
+        // Toque normal usa o listener abaixo (segurar 1 s). O TalkBack e o
+        // teclado chamam performClick, que passa por aqui: nesse caso pede
+        // uma confirmação explícita em vez de exigir um "segurar" impossível.
+        uacApproveBtn.setOnClickListener {
+            if (uacSemantic && !uacBusy && uacToken.isNotEmpty()) confirmUacApprove()
+        }
         uacApproveBtn.setOnTouchListener { _, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
@@ -2048,6 +2059,17 @@ class MainActivity : Activity(), RemoteView.Listener {
             uacStatus.text = "Expira em ${restante}s. A decisão vale só para este pedido."
         }
         uacHandler.postDelayed(uacTick, 1000)
+    }
+
+    private fun confirmUacApprove() {
+        AlertDialog.Builder(this)
+            .setTitle(getString(R.string.uac_approve_dialog_title))
+            .setMessage(getString(R.string.uac_approve_dialog_text))
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton(getString(R.string.uac_approve_confirm)) { _, _ ->
+                decideUac(true)
+            }
+            .show()
     }
 
     private fun startUacHold() {
