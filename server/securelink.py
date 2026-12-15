@@ -35,6 +35,9 @@ PIPE_NAME = "poltergeist-broker-v1"
 INSTALL_DIR_ENV = "POLTERGEIST_INSTALL_DIR"
 DEFAULT_INSTALL_DIR = r"C:\Program Files\Poltergeist"
 SERVICE_EXE = "PoltergeistService.exe"
+# Tempo maximo esperando o lock do link. O fechamento do link (fim do UAC)
+# pode demorar; sem esse limite o laco de video ficava preso nele.
+SECURE_IO_TIMEOUT = 3.0
 
 
 class SecureError(RuntimeError):
@@ -414,8 +417,12 @@ class SecureManager:
         # responde `not_uac` fora dele. O snapshot do desktop pode estar
         # atrasado bem na troca para a tela segura, e era isso que deixava o
         # app sem o cartao (aviso com `uac` falso e sem `uac_req`).
-        with self._io:
+        if not self._io.acquire(timeout=SECURE_IO_TIMEOUT):
+            return {}
+        try:
             dados = link.uac_info()
+        finally:
+            self._io.release()
         with self._lock:
             if dados:
                 self._uac = dict(dados)
@@ -435,8 +442,16 @@ class SecureManager:
                 "msg": "aprovacao remota indisponivel neste UAC",
             }
         try:
-            with self._io:
+            if not self._io.acquire(timeout=SECURE_IO_TIMEOUT):
+                return {
+                    "ok": False,
+                    "code": "busy",
+                    "msg": "link da tela segura ocupado; tente de novo",
+                }
+            try:
                 resultado = link.uac_decide(token, bool(approve))
+            finally:
+                self._io.release()
         except Exception as exc:  # noqa: BLE001 - erro do link vira resposta
             self.invalidate()
             return {"ok": False, "code": "link", "msg": str(exc)[:200]}
@@ -451,8 +466,15 @@ class SecureManager:
             info = self._info
         if link is None or not info or not info.get("uac"):
             return None
-        with self._io:
+        # O link pode estar sendo fechado por outra thread (fim do UAC). Sem
+        # limite, o laco de video ficava preso para sempre esperando este lock
+        # e a tela congelava ate' reiniciar o servidor.
+        if not self._io.acquire(timeout=SECURE_IO_TIMEOUT):
+            return None
+        try:
             return link.capture(max_w, quality, fps)
+        finally:
+            self._io.release()
 
     def input(self, evento: dict[str, Any], bbox: tuple[int, int, int, int]) -> None:
         with self._lock:
@@ -462,8 +484,12 @@ class SecureManager:
             raise SecureError("entrada nao permitida")
         evento = dict(evento)
         evento["bbox"] = list(bbox)
-        with self._io:
+        if not self._io.acquire(timeout=SECURE_IO_TIMEOUT):
+            raise SecureError("link da tela segura ocupado")
+        try:
             link.input(evento)
+        finally:
+            self._io.release()
 
     def close(self) -> None:
         link = None

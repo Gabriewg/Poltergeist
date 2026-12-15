@@ -173,7 +173,7 @@ unitários do broker) e 3.13 rollback (feito na limpeza).
 ## 9. Fase 4: UAC semântico (validado em 4.1–4.3, 4.5, 4.6, 4.8, 4.10 e 4.11)
 
 Roteiro pronto para executar quando o PC estiver disponível. Requisitos: app
-**2.5.1** pareado, `Poltergeist.exe` **2.5.1** instalado em
+**2.5.2** pareado, `Poltergeist.exe` **2.5.2** instalado em
 `%ProgramFiles%\Poltergeist` e os três interruptores ligados no PC
 (`enabled`, `elevated` e `uac`).
 

@@ -3,6 +3,18 @@
 Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 O histórico detalhado de cada mudança fica no `git log`.
 
+## [2.5.2] - 2026-12-15
+
+### Corrigido
+
+- **Vídeo congelava em 0 fps depois de um UAC** (`tela protegida` detectada por
+  engano, agente recusando com `not_uac` e encerrando no meio de um `CAPTURE`).
+  O laço de vídeo esperava o link da tela segura sem limite e ficava preso até
+  reiniciar o servidor. Agora a captura da tela segura tem timeout de 2 s, o
+  acesso ao link tem limite de 3 s, e um watchdog de 8 s sem quadros solta o
+  link e volta ao vídeo normal (`tela segura sem quadros; voltando ao video
+  normal`). A subida da thread de captura H.264 também tem limite de 5 s.
+
 ## [2.5.1] - 2026-12-15
 
 ### Alterado

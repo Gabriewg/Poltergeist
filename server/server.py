@@ -163,6 +163,9 @@ DXGI_STALE_RECREATE = 3.0  # s: recria o duplicador parado (uma vez por episodio
 # Troca para o desktop seguro: a captura normal pode ficar presa. O timeout
 # devolve o controle ao loop para avisar o app e entrar no caminho do UAC.
 CAPTURE_TIMEOUT = 2.0
+# Tela segura (UAC) sem nenhum quadro por este tempo: o link do agente morreu
+# no meio de um CAPTURE. Sem soltar o link, o video congelava ate' reiniciar.
+SECURE_VIDEO_IDLE = 8.0
 
 # Controle de fluxo. Se o cliente nao acompanha (4G, Wi-Fi ruim), o buffer de
 # escrita do socket cresce e cada frame novo entra atras de varios antigos: a
@@ -185,7 +188,7 @@ MACRO_GAP = 0.03  # s entre teclas de uma macro
 # fluxo so reagiria tarde demais (latencia alta mesmo "pulando frames").
 SEND_BUFFER_BYTES = 128 * 1024
 
-VERSION = "2.5.1"
+VERSION = "2.5.2"
 
 # Arquivos locais ficam ao lado do server.py (nao dependem do diretorio atual).
 # Nenhum deles vai para o Git: veja .gitignore.
@@ -1872,6 +1875,21 @@ class Server:
                 continue
             await self._stream_jpeg(conn, session)
 
+    async def _drop_secure_link(self) -> None:
+        """Solta o link da tela segura sem prender o loop de video.
+
+        `invalidate()` fecha o pipe e pode demorar; roda em thread com limite
+        para que o dispatcher volte ao codec normal mesmo se o broker travar.
+        """
+        if self.secure is None:
+            return
+        try:
+            await asyncio.wait_for(
+                asyncio.to_thread(self.secure.invalidate), timeout=2.0
+            )
+        except Exception:  # noqa: BLE001 - o video nao pode parar por isso
+            pass
+
     async def _stream_jpeg(
         self, conn: Conn, session: Session, *, force_secure: bool = False
     ) -> None:
@@ -1892,6 +1910,7 @@ class Server:
         # de log de falha do caminho privilegiado.
         last_secure: bytes | None = None
         secure_fail_at = 0.0
+        secure_frame_at = time.perf_counter()
 
         while True:
             if force_secure and not (
@@ -1929,9 +1948,23 @@ class Server:
                 # UAC: o agente (SYSTEM) captura o desktop seguro e manda BGRA
                 # cru; aqui so' codificamos em JPEG, fora do processo privilegiado.
                 try:
-                    jpeg = await asyncio.to_thread(
-                        self.secure.capture, session.width, session.quality, session.fps
+                    jpeg = await asyncio.wait_for(
+                        asyncio.to_thread(
+                            self.secure.capture,
+                            session.width,
+                            session.quality,
+                            session.fps,
+                        ),
+                        timeout=CAPTURE_TIMEOUT,
                     )
+                except TimeoutError:
+                    # O agente pode cair no meio de um CAPTURE e o link fica
+                    # esperando para sempre: solta e volta ao video normal.
+                    if time.perf_counter() - secure_fail_at >= 5.0:
+                        secure_fail_at = time.perf_counter()
+                        log("captura do UAC travou; soltando o link da tela segura")
+                    await self._drop_secure_link()
+                    jpeg = None
                 except Exception as exc:  # noqa: BLE001
                     if time.perf_counter() - secure_fail_at >= 5.0:
                         secure_fail_at = time.perf_counter()
@@ -1941,8 +1974,18 @@ class Server:
                 if jpeg is not None:
                     changed = jpeg != last_secure
                     last_secure = jpeg
+                    secure_frame_at = time.perf_counter()
                 else:
                     changed = False
+                    # Nenhum quadro da tela segura durante todo esse tempo:
+                    # o desktop ja' voltou mas o link ficou preso.
+                    if (
+                        force_secure
+                        and time.perf_counter() - secure_frame_at > SECURE_VIDEO_IDLE
+                    ):
+                        log("tela segura sem quadros; voltando ao video normal")
+                        await self._drop_secure_link()
+                        return
                 bbox = wininput.virtual_bounds()
             else:
                 # A troca para o desktop seguro pode prender o Desktop
@@ -2022,7 +2065,11 @@ class Server:
             f"{session.fps}fps {session.bitrate // 1000} kbps"
         )
         try:
-            await self.grabber.prepare_h264_capture()
+            # O pool de captura pode estar preso num encode que nao voltou
+            # (troca para o desktop seguro). O limite evita congelar a tela.
+            await asyncio.wait_for(self.grabber.prepare_h264_capture(), timeout=5.0)
+        except TimeoutError as exc:
+            raise VideoUnavailable("thread de captura nao subiu a tempo") from exc
         except Exception as exc:  # noqa: BLE001 - sem a thread, cai para JPEG
             raise VideoUnavailable(f"captura em thread falhou: {exc!r}") from exc
 
@@ -2110,9 +2157,15 @@ class Server:
                         # em falso.
                         if not self.grabber.h264_capture_alive():
                             try:
-                                await self.grabber.prepare_h264_capture()
+                                await asyncio.wait_for(
+                                    self.grabber.prepare_h264_capture(), timeout=5.0
+                                )
                                 self.grabber.set_feeder_notify(_novo_quadro)
                                 self.grabber.set_feeder_fps(session.fps)
+                            except TimeoutError as exc:
+                                raise VideoUnavailable(
+                                    "thread de captura nao subiu a tempo"
+                                ) from exc
                             except Exception as exc:  # noqa: BLE001
                                 raise VideoUnavailable(
                                     f"captura em thread falhou: {exc!r}"
