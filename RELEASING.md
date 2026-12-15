@@ -46,7 +46,8 @@ Regras práticas:
    gh run watch
    gh run download <id> -n Poltergeist-windows -n Poltergeist-android
    ```
-   Baixe os artefatos, confira o SHA-256 do `.exe`, a assinatura do APK
+   Baixe os artefatos, confira o SHA-256 dos `.exe` (`Poltergeist.exe` e
+   `PoltergeistService.exe`), a assinatura do APK
    (`apksigner verify --print-certs`) e instale os dois para um teste rápido.
    O ensaio não cria release porque não há tag.
 7. **Tag e publicação**:

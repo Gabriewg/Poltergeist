@@ -48,6 +48,19 @@ pareamento, PIN, aparelhos e sessões. Nada de abrir `.bat` nem console.
 3. Dê duplo clique. Na primeira execução a própria janela pede o PIN e cria o
    certificado TLS; o servidor já sobe ligado.
 
+A release também traz o **`PoltergeistService.exe`** (opcional): ele é o serviço
+que mostra o UAC na tela do celular e permite controlar janelas elevadas. Só
+instale se quiser esse recurso; num **console elevado**, na pasta onde baixou os
+dois `.exe`:
+
+```powershell
+.\PoltergeistService.exe --install
+```
+
+Ele copia os binários para `C:\Program Files\Poltergeist` e registra o serviço.
+Os interruptores (e o `--install`) ficam em
+[`docs/servico-windows.md`](docs/servico-windows.md).
+
 Fechar (X) minimiza para a bandeja, como no AnyDesk. Para encerrar de verdade,
 use **Sair** no menu da bandeja ou no rodapé da janela.
 

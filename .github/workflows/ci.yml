@@ -48,7 +48,7 @@ jobs:
 
       # A tag falha se VERSION, FileVersion/ProductVersion ou versionName
       # divergirem; melhor descobrir no PR do que na hora de publicar.
-      - name: Versao coerente entre servidor, exe, app e changelog
+      - name: Versao coerente entre servidor, exes, app e changelog
         working-directory: server
         run: python test_version.py
 
@@ -92,7 +92,7 @@ jobs:
         working-directory: server
         run: python test_magicdns.py
 
-      - name: Testes do servico (Fases 1 e 2)
+      - name: Testes do servico (Fases 1 a 4)
         working-directory: server
         run: python test_service.py
 

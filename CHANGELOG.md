@@ -129,6 +129,9 @@ O histórico detalhado de cada mudança fica no `git log`.
 - Se a leitura do `consent.exe` falhar ou os botões não forem reconhecidos, o
   app avisa e mantém o espelho atual (toque por coordenada), sem escolher botão
   no escuro.
+- **Release**: o `PoltergeistService.exe` agora é compilado no mesmo workflow e
+  publicado junto do `.exe` e do APK, com SHA-256 próprio e a mesma trava de
+  versão (a tag confere também `service_version_info.txt`).
 
 ### Notas
 

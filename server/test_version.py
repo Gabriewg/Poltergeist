@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Confere que a versao e' a mesma nos quatro lugares que o release usa.
+"""Confere que a versao e' a mesma nos cinco lugares que o release usa.
 
 O `release.yml` compara a tag com `VERSION` (server.py), `FileVersion`/
-`ProductVersion` (version_info.txt) e `versionName` (build.gradle.kts), e monta
-as notas a partir da secao `## [versao]` do CHANGELOG. Um deles esquecido so'
-aparece na hora de taguear, quando o build ja' falhou; este teste pega antes.
+`ProductVersion` (version_info.txt e service_version_info.txt) e `versionName`
+(build.gradle.kts), e monta as notas a partir da secao `## [versao]` do
+CHANGELOG. Um deles esquecido so' aparece na hora de taguear, quando o build
+ja' falhou; este teste pega antes.
 
 Uso:  .venv\\Scripts\\python.exe test_version.py
 """
@@ -37,6 +38,17 @@ def versao_do_servidor() -> str:
 def versoes_do_exe() -> list[str]:
     texto = ler(RAIZ / "server" / "version_info.txt")
     return re.findall(r"StringStruct\('(?:FileVersion|ProductVersion)', '([^']+)'\)", texto)
+
+
+def versao_do_servico() -> tuple[list[str], str]:
+    """Recurso de versao do PoltergeistService.exe: StringStructs e tupla ffi."""
+    texto = ler(RAIZ / "server" / "service_version_info.txt")
+    strings = re.findall(
+        r"StringStruct\('(?:FileVersion|ProductVersion)', '([^']+)'\)", texto
+    )
+    tupla = re.search(r"filevers=\(([^)]+)\)", texto)
+    ffi = ".".join(p.strip() for p in tupla.group(1).split(",")[:3]) if tupla else ""
+    return strings, ffi
 
 
 def versao_do_app() -> tuple[str, int]:
@@ -71,7 +83,20 @@ def main() -> int:
     check("versionName igual ao VERSION", nome == versao, nome or "ausente")
     check("versionCode inteiro", codigo >= 1, str(codigo))
 
-    print("4) changelog")
+    print("4) versao do servico (PoltergeistService.exe)")
+    svc_strings, svc_ffi = versao_do_servico()
+    check(
+        "FileVersion e ProductVersion",
+        len(svc_strings) == 2,
+        ", ".join(svc_strings) or "ausente",
+    )
+    check(
+        "iguais ao VERSION",
+        svc_strings == [versao, versao] and svc_ffi == versao,
+        f"{', '.join(svc_strings)} / filevers {svc_ffi or 'ausente'}",
+    )
+
+    print("5) changelog")
     secao = secao_do_changelog()
     # Durante o desenvolvimento a secao de cima pode ser "Nao lancado": o bump
     # de versao acontece junto com a tag, nao a cada merge.
@@ -86,7 +111,7 @@ def main() -> int:
     if FALHAS:
         print(f"{FALHAS} verificacao(oes) de versao falharam")
         return 1
-    print(f"versao {versao} coerente nos quatro lugares")
+    print(f"versao {versao} coerente nos cinco lugares")
     return 0
 
 
