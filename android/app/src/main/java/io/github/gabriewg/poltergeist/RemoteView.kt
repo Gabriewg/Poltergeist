@@ -411,8 +411,8 @@ class RemoteView @JvmOverloads constructor(
     }
 
     override fun performClick(): Boolean {
-        // O gesto de toque já envia o clique ao PC; isto existe para os
-        // serviços de acessibilidade (TalkBack) e para o lint.
+        // O gesto de toque já envia o clique ao PC; a chamada no ACTION_UP
+        // satisfaz o contrato que o lint exige de quem trata onTouchEvent.
         return super.performClick()
     }
 
@@ -550,8 +550,7 @@ class RemoteView @JvmOverloads constructor(
                         toNormAbs(e.x, e.y)?.let { (nx, ny) -> listener?.onMoveAbs(nx, ny) }
                     }
                     listener?.onClick("left", 1)
-                    // Satisfaz o contrato de acessibilidade: o toque também
-                    // conta como "clique" para leitores de tela e testes.
+                    // Contrato do onTouchEvent: informa o clique sintetico.
                     performClick()
                 }
 

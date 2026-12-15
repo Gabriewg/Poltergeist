@@ -1033,11 +1033,6 @@ class MainActivity : Activity(), RemoteView.Listener {
             if (quando.isNotEmpty()) append(" · ").append(quando)
         }
         lastPcBtn.text = if (temCredencial) "Conectar" else "Parear com QR Code"
-        lastPcBtn.contentDescription = if (temCredencial) {
-            "Conectar em $host"
-        } else {
-            "Parear este PC pelo QR Code"
-        }
         lastPcCard.visibility = View.VISIBLE
     }
 
@@ -1152,7 +1147,6 @@ class MainActivity : Activity(), RemoteView.Listener {
                     linha.addView(plainButton(getString(R.string.recent_use_dns)).apply {
                         textSize = 13f
                         setPadding(dp(4), dp(8), dp(4), dp(4))
-                        contentDescription = getString(R.string.recent_use_dns) + ": " + dns
                         setOnClickListener {
                             connectRecent(dns, porta, usb = false)
                         }
@@ -1939,19 +1933,12 @@ class MainActivity : Activity(), RemoteView.Listener {
     // reconhecidos; qualquer falha mantem o espelho antigo (toque por
     // coordenada) e o aviso de somente leitura.
 
-    // O "segurar 1 s" usa o listener de toque de proposito; o caminho de
-    // acessibilidade (TalkBack/teclado) entra pelo setOnClickListener acima e
-    // pede confirmacao em dialogo. Por isso o lint de "performClick no toque"
-    // nao se aplica aqui.
+    // Aprovar exige segurar o botao: o gesto de toque e' tratado aqui e o
+    // clique sintetico (performClick) nao decide nada. Por isso o lint de
+    // "performClick no toque" nao se aplica.
     @SuppressLint("ClickableViewAccessibility")
     private fun setupUacPanel() {
         uacDenyBtn.setOnClickListener { decideUac(false) }
-        // Toque normal usa o listener abaixo (segurar 1 s). O TalkBack e o
-        // teclado chamam performClick, que passa por aqui: nesse caso pede
-        // uma confirmação explícita em vez de exigir um "segurar" impossível.
-        uacApproveBtn.setOnClickListener {
-            if (uacSemantic && !uacBusy && uacToken.isNotEmpty()) confirmUacApprove()
-        }
         uacApproveBtn.setOnTouchListener { _, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
@@ -2059,17 +2046,6 @@ class MainActivity : Activity(), RemoteView.Listener {
             uacStatus.text = "Expira em ${restante}s. A decisão vale só para este pedido."
         }
         uacHandler.postDelayed(uacTick, 1000)
-    }
-
-    private fun confirmUacApprove() {
-        AlertDialog.Builder(this)
-            .setTitle(getString(R.string.uac_approve_dialog_title))
-            .setMessage(getString(R.string.uac_approve_dialog_text))
-            .setNegativeButton(android.R.string.cancel, null)
-            .setPositiveButton(getString(R.string.uac_approve_confirm)) { _, _ ->
-                decideUac(true)
-            }
-            .show()
     }
 
     private fun startUacHold() {
@@ -3419,7 +3395,6 @@ class MainActivity : Activity(), RemoteView.Listener {
             else -> getString(R.string.audio_off)
         }
         audioBtn.alpha = if (audioSupported) 1f else 0.45f
-        audioBtn.contentDescription = getString(R.string.cd_audio)
     }
 
     private val audioHandler = Handler(Looper.getMainLooper())

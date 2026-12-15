@@ -5,13 +5,11 @@
     android:layout_height="match_parent"
     android:background="@color/bg">
 
-    <!-- Estrelinhas a deriva no fundo (so' na tela de conexao). Decorativo:
-         nao deve aparecer na navegacao por TalkBack. -->
+    <!-- Estrelinhas a deriva no fundo (so' na tela de conexao). Decorativo. -->
     <io.github.gabriewg.poltergeist.StarfieldView
         android:id="@+id/starfield"
         android:layout_width="match_parent"
-        android:layout_height="match_parent"
-        android:importantForAccessibility="no" />
+        android:layout_height="match_parent" />
 
     <!-- ============================ TELA DE CONEXAO ============================ -->
     <ScrollView
@@ -32,8 +30,6 @@
                 android:layout_width="142dp"
                 android:layout_height="142dp"
                 android:layout_marginTop="18dp"
-                android:contentDescription="@null"
-                android:importantForAccessibility="no"
                 android:scaleType="fitCenter"
                 android:src="@drawable/fantasma" />
 
@@ -113,7 +109,6 @@
                         android:layout_marginTop="10dp"
                         android:background="@drawable/bg_btn_primary"
                         android:clickable="true"
-                        android:contentDescription="@string/cd_reconnect_last_pc"
                         android:focusable="true"
                         android:foreground="?android:attr/selectableItemBackground"
                         android:gravity="center"
@@ -180,7 +175,6 @@
                         android:layout_width="0dp"
                         android:layout_height="wrap_content"
                         android:layout_weight="1"
-                        android:contentDescription="@string/cd_net"
                         android:text="@string/net" />
 
                     <TextView
@@ -190,7 +184,6 @@
                         android:layout_height="wrap_content"
                         android:layout_marginStart="6dp"
                         android:layout_weight="1"
-                        android:contentDescription="@string/cd_usb"
                         android:text="@string/usb" />
                 </LinearLayout>
 
@@ -308,7 +301,6 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="16dp"
-                android:accessibilityLiveRegion="polite"
                 android:gravity="center" />
 
             <!-- Aviso de versao nova: so' informa e abre o GitHub. Nunca baixa. -->
@@ -386,7 +378,6 @@
             android:layout_marginTop="46dp"
             android:layout_marginEnd="12dp"
             android:background="@drawable/bg_warning"
-            android:accessibilityLiveRegion="polite"
             android:clickable="false"
             android:focusable="false"
             android:gravity="center"
@@ -409,7 +400,6 @@
             android:layout_marginTop="46dp"
             android:layout_marginEnd="12dp"
             android:background="@drawable/bg_danger"
-            android:accessibilityLiveRegion="polite"
             android:clickable="false"
             android:focusable="false"
             android:gravity="center"
@@ -437,7 +427,6 @@
             android:elevation="8dp"
             android:orientation="vertical"
             android:padding="14dp"
-            android:accessibilityPaneTitle="@string/uac_panel_title"
             android:visibility="gone">
 
             <TextView
@@ -453,7 +442,6 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="6dp"
-                android:accessibilityLiveRegion="polite"
                 android:ellipsize="end"
                 android:maxLines="2"
                 android:text="@string/uac_program_placeholder"
@@ -498,7 +486,6 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="6dp"
-                android:accessibilityLiveRegion="polite"
                 android:textColor="@color/muted"
                 android:textSize="11sp" />
 
@@ -625,7 +612,6 @@
                         android:id="@+id/filesCloseBtn"
                         style="@style/RemoteButton"
                         android:layout_marginStart="4dp"
-                        android:contentDescription="@string/cd_close"
                         android:paddingStart="6dp"
                         android:paddingEnd="6dp"
                         android:text="@string/close_symbol"
@@ -679,14 +665,12 @@
                     style="@style/RemoteButton"
                     android:layout_marginStart="4dp"
                     android:alpha="0.45"
-                    android:contentDescription="@string/cd_files"
                     android:text="@string/files" />
 
                 <TextView
                     android:id="@+id/moreBtn"
                     style="@style/RemoteButton"
                     android:layout_marginStart="4dp"
-                    android:contentDescription="@string/cd_more"
                     android:paddingStart="12dp"
                     android:paddingEnd="12dp"
                     android:text="@string/more_symbol" />
@@ -695,7 +679,6 @@
                     android:id="@+id/hideBtn"
                     style="@style/RemoteButton"
                     android:layout_marginStart="4dp"
-                    android:contentDescription="@string/cd_hide_controls"
                     android:text="@string/hide_symbol" />
             </LinearLayout>
         </LinearLayout>
@@ -705,7 +688,6 @@
             style="@style/RemoteButton"
             android:layout_gravity="bottom|end"
             android:layout_margin="8dp"
-            android:contentDescription="@string/cd_show_controls"
             android:text="@string/show_symbol"
             android:visibility="gone" />
 
@@ -754,14 +736,12 @@
             <TextView
                 android:id="@+id/filesPickBtn"
                 style="@style/MenuRow"
-                android:contentDescription="@string/cd_pick_files"
                 android:text="@string/send_files" />
 
             <TextView
                 android:id="@+id/pastaBtn"
                 style="@style/MenuRow"
                 android:alpha="0.45"
-                android:contentDescription="@string/cd_pick_folder"
                 android:text="@string/send_folder" />
         </LinearLayout>
 

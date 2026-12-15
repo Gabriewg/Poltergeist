@@ -21,11 +21,6 @@
     <string name="usb">USB</string>
     <string name="default_port">8765</string>
 
-    <!-- Descrições de acessibilidade (TalkBack) -->
-    <string name="cd_reconnect_last_pc">Reconectar ao último PC</string>
-    <string name="cd_net">Conectar pela rede (Wi-Fi ou Tailscale)</string>
-    <string name="cd_usb">Conectar por USB (adb reverse)</string>
-
     <!-- Barra remota -->
     <string name="exit">Sair</string>
     <string name="uac_mode_banner">⚠ Aprovação remota de UAC ativa neste PC</string>
@@ -42,32 +37,22 @@
     <string name="uac_denying">Negando no PC…</string>
     <string name="uac_approving_pc">Aprovando no PC…</string>
     <string name="uac_reading">Lendo o pedido no PC…</string>
-    <string name="uac_approve_dialog_title">Aprovar este pedido?</string>
-    <string name="uac_approve_dialog_text">O PC vai elevar o programa pedido. Confirme que é você quem está pedindo.</string>
-    <string name="uac_approve_confirm">Aprovar</string>
 
     <!-- Sessão remota -->
     <string name="connecting">conectando…</string>
     <string name="files_transferring">Transferindo arquivos…</string>
     <string name="files_open">Abrir pasta</string>
     <string name="close_symbol" translatable="false">×</string>
-    <string name="cd_close">Fechar</string>
     <string name="mode_touch">Toque</string>
     <string name="mode_keyboard">Teclado</string>
     <string name="files">Arquivos</string>
-    <string name="cd_files">Enviar arquivos ou pasta</string>
     <string name="more_symbol" translatable="false">⋯</string>
-    <string name="cd_more">Mais opções</string>
     <string name="hide_symbol" translatable="false">▾</string>
-    <string name="cd_hide_controls">Esconder os controles</string>
     <string name="show_symbol" translatable="false">▴</string>
-    <string name="cd_show_controls">Mostrar os controles</string>
 
     <!-- Menus -->
     <string name="send_files">Enviar arquivos</string>
-    <string name="cd_pick_files">Escolher arquivos para enviar</string>
     <string name="send_folder">Enviar pasta</string>
-    <string name="cd_pick_folder">Escolher uma pasta para enviar</string>
     <string name="quality_medium">Qualidade: Média</string>
     <string name="monitor_one">Monitor 1</string>
     <string name="keys_shortcuts">Teclas de atalho</string>
@@ -75,7 +60,6 @@
     <string name="audio_off">Som do PC: desligado</string>
     <string name="audio_on">Som do PC: ligado</string>
     <string name="audio_starting">Som do PC: ligando…</string>
-    <string name="cd_audio">Ligar ou desligar o som do PC</string>
     <string name="audio_unavailable">Este PC não conseguiu capturar o som</string>
     <string name="audio_older_server">Som do PC: atualize o servidor</string>
     <string name="audio_older_server_hint">O Poltergeist instalado neste PC é antigo e ainda não manda o som. Atualize o servidor no PC para ouvir o áudio por aqui.</string>
