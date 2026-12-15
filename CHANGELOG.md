@@ -130,6 +130,20 @@ O histórico detalhado de cada mudança fica no `git log`.
   app avisa e mantém o espelho atual (toque por coordenada), sem escolher botão
   no escuro.
 
+### Notas
+
+- **Compatibilidade**: app e servidor antigos continuam funcionando — toda chave
+  nova do protocolo é opcional e o campo ausente vale como "recurso desligado".
+  O Som do PC e o cartão de UAC pedem o `.exe` desta versão no PC; sem ele o app
+  avisa em vez de mostrar o recurso.
+- **Assinatura**: o `.exe` não tem Authenticode, então o Windows pode avisar
+  "editor desconhecido" ou SmartScreen. Confira o SHA-256 publicado na release
+  com `Get-FileHash` antes de abrir.
+- **Serviço do Windows (UAC)**: continua opcional, desligado por padrão e só é
+  habilitado no PC. A Fase 4 (aprovar pelo celular) está implementada e passa
+  nos testes automatizados; a validação manual no PC real está registrada como
+  pendente no `RELEASING.md` e não afeta quem não instala o serviço.
+
 ## [2.4.2] - 2026-12-13
 
 ### Adicionado
