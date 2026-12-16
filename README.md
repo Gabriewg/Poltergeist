@@ -135,6 +135,9 @@ antiga. Só o link novo, `poltergeist://`, é gerado daqui em diante.
 - **Último PC em um toque**: a tela inicial lembra o nome, o modo e a última
   sessão de cada perfil e reconecta com um toque; **Rede**/**USB** alternam o
   endereço sem redigitar o IP.
+- **Fantasminha por perfil**: escolha entre 10 fantasminhas (Clássico, Cafezeiro,
+  Caveira, Cowboy, Energético, Feliz, DJ, Estiloso, Nerd e Raivoso); **Casa** e
+  **Fora** guardam o seu, que vira a capa da tela inicial e o avatar do último PC.
 - **Teclas especiais** (Esc, Tab, Win, setas, PrtSc e **F1–F12**) em um painel
   que rola na horizontal.
 - **Macros** (atalhos personalizados): uma sequência de teclas, texto e pausas
@@ -536,6 +539,24 @@ O app guarda **dois endereços** separados (IP + porta):
 
 Toque no perfil antes de conectar. O que estiver nos campos é salvo
 automaticamente naquele perfil, inclusive a porta.
+
+### Fantasminha de cada perfil
+
+Cada perfil (**Casa** e **Fora**) guarda o seu próprio fantasminha. Na tela
+inicial, toque em **Personalizar fantasminha** e escolha entre 10 opções:
+Clássico, Cafezeiro, Caveira, Cowboy, Energético, Feliz, DJ, Estiloso, Nerd e
+Raivoso.
+
+A escolha fica salva por perfil e aparece em três lugares:
+
+- na capa da tela inicial, no lugar do fantasma grande;
+- no avatar do cartão do último PC;
+- na bolha que confirma a troca de fantasminha, com o nome do perfil e o ícone
+  escolhido.
+
+Ao alternar entre **Casa** e **Fora**, o fantasminha muda junto — assim dá para
+reconhecer de relance em qual perfil o app está. Sem escolha salva, o perfil usa
+o **Clássico**.
 
 ### Último PC em um toque
 

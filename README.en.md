@@ -151,6 +151,11 @@ rendering/gesture layer. No remote-desktop framework (VNC, RDP, WebRTC) is used.
 - **Last PC in one tap**: the home screen remembers the name, mode and last
   session of each profile and reconnects with one tap; **Network**/**USB** swap
   the address without retyping the IP.
+- **Ghost avatar per profile**: **Customize ghost** on the home screen picks one
+  of 10 ghosts (Classic, Coffee, Skull, Cowboy, Energetic, Happy, DJ, Stylish,
+  Nerd, Angry). The choice is saved for **Home** and **Away** separately and
+  shows up on the home cover, on the last-PC card avatar and on the bubble that
+  confirms the switch; without a saved choice the profile uses **Classic**.
 - **Recent PCs** (up to 8, local only): **⋯ → Recent PCs** or the **Recent PCs**
   button on the connect screen — one tap reconnects, long press removes. USB
   sessions are not listed because the address is the same for any PC.
