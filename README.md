@@ -309,7 +309,7 @@ shell). O servidor mostra a versão, os IPs e a impressão digital da chave
 pública:
 
 ```
-[2026-01-01 12:00:00] versao 2.5.3
+[2026-01-01 12:00:00] versao 2.5.4
 [2026-01-01 12:00:00] TLS 1.3 ativo (certificado ECDSA P-256).
 [2026-01-01 12:00:00] impressao digital da chave publica (confira no app):
 [2026-01-01 12:00:00]   nkIw NS/a dvHD L5Fg ipLe G0/t /KuQ B7Lm 7bgt TohR vYc=
@@ -1242,6 +1242,8 @@ de um processo não elevado, UIPI). O desligamento por ociosidade
 - [x] Servidor empacotado como `.exe` (PyInstaller), sem precisar de Python
 - [x] Conexão sem digitar IP (último PC em um toque, alternância LAN/USB,
       descoberta UDP e QR)
+- [x] Fantasminha personalizável por perfil (**Casa**/**Fora**) e avisos
+      temáticos no app
 - [x] Serviço do Windows (`SYSTEM`): RFC + modelo de ameaça STRIDE + checklist
       de validação ([`docs/servico-windows.md`](docs/servico-windows.md),
       [`docs/servico-windows-ameacas.md`](docs/servico-windows-ameacas.md),

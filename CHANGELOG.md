@@ -3,6 +3,20 @@
 Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 O histórico detalhado de cada mudança fica no `git log`.
 
+## [2.5.4] - 2026-12-16
+
+### Adicionado
+
+- **Fantasminha personalizável por perfil**: a tela inicial ganhou o botão
+  **Personalizar fantasminha**, com 10 opções (Clássico, Cafezeiro, Caveira,
+  Cowboy, Energético, Feliz, DJ, Estiloso, Nerd e Raivoso). A escolha é salva
+  separadamente em **Casa** e **Fora** e aparece na capa do menu, no avatar do
+  último PC e na bolha que confirma a troca. Sem escolha salva, o perfil usa o
+  Clássico.
+- **Avisos temáticos no app**: a troca de perfil e de fantasminha usa uma bolha
+  escura com brilhos no lugar do *toast* branco, com o nome do perfil e o ícone
+  escolhido.
+
 ## [2.5.3] - 2026-12-15
 
 ### Segurança e robustez
