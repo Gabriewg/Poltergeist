@@ -178,6 +178,7 @@ class ServerHost:
             file_cb=self._on_file,
             approval_cb=self._on_approval,
             trust_store=self.trust,
+            network_cb=self._on_network,
         )
         self.host = servidor.pairing_host()
         self.server = servidor
@@ -213,6 +214,9 @@ class ServerHost:
 
     def _on_approval(self, info: dict) -> None:
         self.events.put(("approval", info))
+
+    def _on_network(self, info: dict) -> None:
+        self.events.put(("network", info))
 
     # ------------------------------------------------------------ acoes
 
@@ -332,10 +336,12 @@ class ServerHost:
     def revoke(self, device_id: str) -> bool:
         def remover() -> bool:
             ok = self.devices.remove(device_id)
-            if ok and self.server is not None:
-                # Derruba na hora a sessao aberta (controle + arquivos) desse
-                # aparelho; sem isso ela continuaria ate' o app desconectar.
-                self.server.disconnect_device(device_id)
+            if ok:
+                self.trust.forget_network(device_id)
+                if self.server is not None:
+                    # Derruba na hora a sessao aberta (controle + arquivos) desse
+                    # aparelho; sem isso ela continuaria ate' o app desconectar.
+                    self.server.disconnect_device(device_id)
             return ok
 
         return bool(self._in_loop(remover))
@@ -345,6 +351,7 @@ class ServerHost:
             quantidade = len(self.devices.all())
             self.devices.clear()
             self.tokens.clear()
+            self.trust.clear_networks()
             if self.server is not None:
                 self.server.disconnect_all()
             return quantidade

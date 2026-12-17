@@ -166,3 +166,49 @@ fase.
     `:app:compileDebugKotlin` passa.
 - **Próximos itens**: alertas de nova rede + Tailscale, cliente web e
   Wake-on-LAN.
+
+### 7.4 Alertas de nova rede no PC e no app + documentação Tailscale — concluído
+
+- **PC: aparelho pareado em rede nova** (`server/trust.py`, `server/server.py`,
+  `server/tray.py`, `server/desktop/`):
+  - `TrustStore` guarda em `trust.json` (`networks`) até 20 IPs já vistos por
+    aparelho pareado. `note_network` grava o primeiro IP em silêncio e devolve
+    `True` quando o aparelho já tinha rede registrada e aparece de outro IP;
+    `known_networks`, `forget_network` e `clear_networks` completam a API.
+  - Depois da autenticação e do bloqueio (controle e canal de arquivos), o
+    servidor registra o IP e, se for rede nova, escreve no log
+    (`alerta: <aparelho> conectou de uma rede nova: <ip>`) e avisa sem
+    bloquear: callback opcional `network_cb` (janela desktop mostra toast +
+    notificação da bandeja) ou `tray.notify` no modo console. Callback que
+    falha não derruba a sessão.
+  - Revogar/esquecer aparelhos (`--forget-devices`, janela e bandeja) limpa o
+    histórico de redes do aparelho/todos.
+- **App: troca de rede e busca local** (`MainActivity.kt`):
+  - `ConnectivityManager.registerDefaultNetworkCallback` observa a rede
+    padrão e mudanças de capacidade/VPN; a primeira leitura só guarda a
+    referência.
+  - Ao trocar (Wi-Fi ↔ dados móveis ↔ cabo ↔ VPN/Tailscale), mostra
+    **“Nova rede: … (antes: …)”** com dica: USB não depende da rede, conexão
+    pelo Tailscale/MagicDNS reconecta sozinha e, fora do Wi-Fi, sugere o perfil
+    **Fora** com Tailscale.
+  - A busca por PCs na rede local avisa quando não há Wi-Fi/cabo em vez de
+    procurar em vão (“Use o perfil Fora com Tailscale ou o cabo USB”).
+  - Nenhuma permissão nova no Android.
+- **Documentação Tailscale** (`README.md`, `README.en.md`):
+  - Nova seção **Modo viagem e alertas de nova rede** explicando a chave
+    **Modo viagem (só Tailscale/USB)**, o QR pelo IP do Tailscale, a descoberta
+    silenciosa, os avisos de nova rede no celular e no PC e o diagnóstico
+    quando `100.x.y.z` não responde (Tailscale online nos dois lados, economia
+    de bateria e firewall do Windows na rede do Tailscale, nome MagicDNS como
+    alternativa).
+- **Testes**:
+  - `test_trust.py` agora com **114 verificações**: unitários de
+    `note_network` (primeiro IP silencioso, repetição sem alerta, IP novo com
+    alerta, limite de 20, persistência, snapshot, `forget_network` e
+    `clear_networks`) e integração real: primeiro IP não alerta, conexão de
+    outro IP (`::1` em listener próprio) chama `network_cb` com nome/IP/aparelho
+    e registra a rede, repetição no mesmo IP não alerta.
+  - `test_trust.py` (114), `test_pair.py`, `test_magicdns.py` (38),
+    `test_version.py` (10), `test_power.py` (12) e `test_stats.py` (22)
+    passam; `ruff check .` limpo e `:app:compileDebugKotlin` passa.
+- **Próximos itens**: cliente web e Wake-on-LAN.

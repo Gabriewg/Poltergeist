@@ -108,11 +108,15 @@ class Tray:
             elif count == 0 and anterior > 0:
                 self._notify("Conexao encerrada")
 
-    def _notify(self, texto: str) -> None:
+    def notify(self, texto: str, titulo: str = "Poltergeist") -> None:
+        """Notificacao da bandeja (falha em silencio se o sistema nao suportar)."""
         try:
-            self.icon.notify(texto, "Poltergeist")
+            self.icon.notify(texto, titulo)
         except Exception:  # noqa: BLE001
             pass
+
+    def _notify(self, texto: str) -> None:
+        self.notify(texto)
 
     # ------------------------------------------------------------ menu
 

@@ -470,7 +470,17 @@ PC (`adb reverse tcp:8765 tcp:8765`) and connect to `127.0.0.1:8765` in the app.
 by the server.
 
 **From anywhere.** Use Tailscale on both devices and the PC's `100.x.y.z` address
-with the **Away** profile. Never expose port 8765 on the router.
+with the **Away** profile. Never expose port 8765 on the router. For frequent
+remote use, enable **Travel mode (Tailscale/USB only)** in the PC's **CONFIANÇA**
+card: the server then accepts only Tailscale or USB (`127.0.0.1`) connections,
+silences LAN discovery and uses the Tailscale IP in the pairing QR. The app warns
+**"Nova rede"** when the phone changes network (Wi-Fi ↔ mobile or Tailscale
+on/off) and suggests the Away profile/Tailscale when needed. On the PC, a paired
+device connecting from a new IP shows a **"Nova rede"** notice in the window and
+tray without blocking; the first IP is recorded silently in `trust.json`. If
+`100.x.y.z` is unreachable, check Tailscale is online on both ends, Android
+battery optimization for Tailscale and the Windows firewall on the Tailscale
+network; the MagicDNS name from `SCREEN` is a stable fallback.
 
 ## Wire protocol
 

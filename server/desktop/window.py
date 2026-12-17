@@ -1986,6 +1986,13 @@ class MainWindow:
         except tk.TclError:
             return False
 
+    def _on_network_alert(self, info: dict) -> None:
+        nome = str(info.get("name", "aparelho"))
+        ip = str(info.get("ip", ""))
+        self.show_toast(f"Nova rede: {nome} conectou de {ip}.", "info")
+        if self._tray is not None:
+            self._tray.notify("Nova rede", f"{nome} conectou de {ip}")
+
     # ---------------------------------------------------------------- aprovacao
 
     def _queue_approval(self, info: dict) -> None:
@@ -2066,6 +2073,8 @@ class MainWindow:
             self._on_file_event(evento[1])
         elif tipo == "approval":
             self._queue_approval(evento[1])
+        elif tipo == "network":
+            self._on_network_alert(evento[1])
         elif tipo == "error":
             self._set_state("off")
             self.show_toast(str(evento[1]), "error")

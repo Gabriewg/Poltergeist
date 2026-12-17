@@ -26,6 +26,9 @@ import android.graphics.Matrix
 import android.graphics.SurfaceTexture
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -277,6 +280,13 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
     private var bioGen = 0
     private var bioPrompt: BiometricPrompt? = null
     private var approvalDeadline = 0L
+    // Fase 7: alerta de nova rede (Wi-Fi <-> dados moveis <-> Tailscale).
+    private val connectivity by lazy {
+        getSystemService(ConnectivityManager::class.java)
+    }
+    private var netWatch: ConnectivityManager.NetworkCallback? = null
+    private var lastNetKey = ""
+    private var lastNetLabel = ""
     private val approvalTick = object : Runnable {
         override fun run() {
             if (approvalDeadline <= 0L) return
@@ -543,6 +553,7 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
         clipAuto = prefs.getBoolean("clip_auto", true)
         lowLatency = prefs.getBoolean("low_latency", false)
         refreshBioButton()
+        startNetworkWatch()
         if (::latencyBtn.isInitialized) {
             latencyBtn.text = getString(
                 if (lowLatency) R.string.latency_min_on else R.string.latency_min_off
@@ -754,6 +765,7 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
         recentesDialog?.dismiss()
         recentesDialog = null
         stopApprovalCountdown()
+        stopNetworkWatch()
         bioGen++
         bioPrompt?.cancelAuthentication()
         bioPrompt = null
@@ -3508,10 +3520,112 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
         return String.format(Locale.US, "%.1f %s", value, units[i])
     }
 
+    // ------------------------------------------------------------ rede / Tailscale
+
+    private fun describeNetwork(caps: NetworkCapabilities?): String {
+        if (caps == null) return "rede"
+        return when {
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) -> "VPN/Tailscale"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "Wi-Fi"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "dados móveis"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "cabo"
+            else -> "rede"
+        }
+    }
+
+    private fun startNetworkWatch() {
+        if (netWatch != null) return
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                val caps = try {
+                    connectivity.getNetworkCapabilities(network)
+                } catch (_: Exception) {
+                    null
+                }
+                val label = describeNetwork(caps)
+                ui.post { onNetworkAvailable("$network|$label", label) }
+            }
+
+            override fun onCapabilitiesChanged(
+                network: Network,
+                caps: NetworkCapabilities
+            ) {
+                // Ligar/desligar o Tailscale (VPN) muda a descricao sem trocar
+                // a rede fisica; tambem conta como rede nova.
+                val label = describeNetwork(caps)
+                ui.post { onNetworkAvailable("$network|$label", label) }
+            }
+        }
+        try {
+            connectivity.registerDefaultNetworkCallback(cb, ui)
+            netWatch = cb
+        } catch (_: Exception) {
+            netWatch = null
+        }
+    }
+
+    private fun stopNetworkWatch() {
+        val cb = netWatch ?: return
+        netWatch = null
+        try {
+            connectivity.unregisterNetworkCallback(cb)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun onNetworkAvailable(key: String, label: String) {
+        if (lastNetKey.isEmpty()) {
+            lastNetKey = key
+            lastNetLabel = label
+            return
+        }
+        if (key == lastNetKey) return
+        val antigo = lastNetLabel
+        lastNetKey = key
+        lastNetLabel = label
+        val host = hostInput.text.toString().trim()
+        val usb = host.startsWith("127.") || host.equals("localhost", ignoreCase = true)
+        val dns = prefs.getString("dns_" + profileKeys[profile], "").orEmpty()
+        val peloTailscale = host.startsWith("100.") ||
+            (host.contains(".") && !Regex("^[0-9.]+$").matches(host)) ||
+            (dns.isNotEmpty() && host.equals(dns, ignoreCase = true))
+        val dica = when {
+            usb -> "O USB não depende da rede."
+            peloTailscale -> "A conexão pelo Tailscale reconecta sozinha."
+            label == "Wi-Fi" -> ""
+            else -> " Para acessar fora de casa, ligue o Tailscale e use o perfil Fora."
+        }
+        val msg = buildString {
+            append("Nova rede: ")
+            append(label)
+            if (antigo.isNotEmpty() && antigo != label) append(" (antes: $antigo)")
+            append(".")
+            if (dica.isNotEmpty()) append(' ').append(dica)
+        }
+        if (!connected && resumed) connectStatus.text = msg
+        if (resumed || connected) toast(msg)
+    }
+
+    private fun localNetworkAvailable(): Boolean = try {
+        connectivity.allNetworks.any { network ->
+            val caps = connectivity.getNetworkCapabilities(network) ?: return@any false
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+        }
+    } catch (_: Exception) {
+        true
+    }
+
     // ------------------------------------------------------------ descoberta
 
     private fun scanNetwork() {
         if (scanning) return
+        if (!localNetworkAvailable()) {
+            connectStatus.text =
+                "Sem Wi-Fi local: a busca não acha PCs em outra rede. " +
+                    "Use o perfil Fora com Tailscale ou o cabo USB."
+            return
+        }
         scanning = true
         scanBtn.isEnabled = false
         connectStatus.text = "Procurando PCs na rede…"

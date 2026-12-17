@@ -14,7 +14,9 @@ Este modulo guarda a politica que o usuario do PC escolhe na janela:
   e de duracao (0 = sem limite);
 * `travel_mode` (padrao desligado): modo viagem, aceita so' conexoes pelo
   Tailscale (`100.64.0.0/10`/`fd7a:115c:a1e0::/48`) ou USB (`127.0.0.1`),
-  ignora a descoberta UDP na rede local e prefere o IP do Tailscale no QR.
+  ignora a descoberta UDP na rede local e prefere o IP do Tailscale no QR;
+* `networks` (mapa por aparelho pareado): IPs ja' vistos de cada aparelho,
+  usados para avisar o dono do PC quando um aparelho conecta de uma rede nova.
 
 Nada aqui conhece asyncio, sockets ou a interface: e' so' estado persistido
 em `trust.json`, com permissao restrita ao usuario, e as regras de tempo.
@@ -40,6 +42,7 @@ MAX_SESSIONS_CAP = 16
 MAX_SESSION_MINUTES = 24 * 60
 TAILSCALE_V4 = ipaddress.ip_network("100.64.0.0/10")
 TAILSCALE_V6 = ipaddress.ip_network("fd7a:115c:a1e0::/48")
+MAX_KNOWN_NETWORKS = 20
 
 # Chave de confianca/bloqueio: aparelho pareado quando existe; senao, o IP
 # (conexoes por PIN, que nao tem credencial de aparelho).
@@ -99,6 +102,7 @@ class TrustStore:
         self.travel_mode = False
         self._trusted: dict[str, float] = {}
         self._blocked: dict[str, float] = {}
+        self._networks: dict[str, list[str]] = {}
         self._load()
 
     # ------------------------------------------------------------ arquivo
@@ -143,6 +147,17 @@ class TrustStore:
                     continue
                 if expiry > agora:
                     self._blocked[str(key)] = expiry
+        networks = data.get("networks")
+        if isinstance(networks, dict):
+            for device_id, ips in networks.items():
+                if not isinstance(ips, list):
+                    continue
+                vistas: list[str] = []
+                for ip in ips:
+                    if isinstance(ip, str) and ip and ip not in vistas:
+                        vistas.append(ip)
+                if vistas:
+                    self._networks[str(device_id)] = vistas[-MAX_KNOWN_NETWORKS:]
 
     def _save(self) -> None:
         data = {
@@ -155,6 +170,7 @@ class TrustStore:
             "travel_mode": self.travel_mode,
             "trusted": dict(self._trusted),
             "blocked": dict(self._blocked),
+            "networks": {key: list(ips) for key, ips in self._networks.items()},
         }
         tmp = self.path.with_suffix(".tmp")
         try:
@@ -327,6 +343,52 @@ class TrustStore:
     def is_blocked(self, device_id: str, ip: str, now: float | None = None) -> bool:
         return self.blocked_for(device_id, ip, now) > 0
 
+    # ------------------------------------------------------------ redes vistas
+
+    def note_network(self, device_id: str, ip: str) -> bool:
+        """Registra uma rede (IP) do aparelho.
+
+        Devolve True quando o aparelho ja' tinha alguma rede registrada e esta
+        e' nova (o primeiro IP e' guardado em silencio, sem alerta).
+        """
+        device_id = str(device_id or "").strip()
+        ip = str(ip or "").strip()
+        if not device_id or not ip or ip == "?":
+            return False
+        with self._lock:
+            conhecidas = self._networks.get(device_id)
+            if conhecidas is None:
+                self._networks[device_id] = [ip]
+                self._save()
+                return False
+            if ip in conhecidas:
+                return False
+            conhecidas.append(ip)
+            if len(conhecidas) > MAX_KNOWN_NETWORKS:
+                del conhecidas[:-MAX_KNOWN_NETWORKS]
+            self._save()
+            return True
+
+    def known_networks(self, device_id: str) -> list[str]:
+        with self._lock:
+            return list(self._networks.get(str(device_id or "").strip(), []))
+
+    def forget_network(self, device_id: str) -> bool:
+        with self._lock:
+            device_id = str(device_id or "").strip()
+            removido = self._networks.pop(device_id, None) is not None
+            if removido:
+                self._save()
+            return removido
+
+    def clear_networks(self) -> int:
+        with self._lock:
+            quantidade = len(self._networks)
+            if quantidade:
+                self._networks.clear()
+                self._save()
+            return quantidade
+
     # ------------------------------------------------------------ leitura
 
     def snapshot(self) -> dict:
@@ -347,4 +409,7 @@ class TrustStore:
                 "travel_mode": self.travel_mode,
                 "trusted": dict(self._trusted),
                 "blocked": dict(self._blocked),
+                "networks": {
+                    key: list(ips) for key, ips in self._networks.items()
+                },
             }

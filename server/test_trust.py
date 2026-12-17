@@ -58,14 +58,20 @@ async def send_msg(writer: asyncio.StreamWriter, mtype: int, obj: dict) -> None:
     await writer.drain()
 
 
-async def open_raw(port: int, ctx: ssl.SSLContext):
+async def open_raw(port: int, ctx: ssl.SSLContext, host: str = "127.0.0.1"):
     return await asyncio.open_connection(
-        "127.0.0.1", port, ssl=ctx, server_hostname="poltergeist"
+        host, port, ssl=ctx, server_hostname="poltergeist"
     )
 
 
-async def device_hello(port: int, ctx: ssl.SSLContext, rec, nome: str = "Celular"):
-    reader, writer = await open_raw(port, ctx)
+async def device_hello(
+    port: int,
+    ctx: ssl.SSLContext,
+    rec,
+    nome: str = "Celular",
+    host: str = "127.0.0.1",
+):
+    reader, writer = await open_raw(port, ctx, host=host)
     mtype, payload = await recv_msg(reader)
     if mtype != MSG_CHALLENGE:
         raise RuntimeError(f"esperava CHALLENGE, veio 0x{mtype:02x}")
@@ -262,6 +268,57 @@ def teste_unitario(tmp: Path) -> None:
     padrao = trust.TrustStore(ruim, clock=relogio)
     check("cai nos padroes", not padrao.require_approval and padrao.trust_minutes == 60)
 
+    print("4b) redes vistas por aparelho")
+    redes = trust.TrustStore(tmp / "redes_trust.json", clock=relogio)
+    check(
+        "primeira rede guardada em silencio",
+        not redes.note_network("dev-a", "192.168.0.10"),
+    )
+    check(
+        "mesma rede nao repete alerta",
+        not redes.note_network("dev-a", "192.168.0.10"),
+    )
+    check("rede nova gera alerta", redes.note_network("dev-a", "100.64.0.7"))
+    check("outra rede nova gera alerta", redes.note_network("dev-a", "10.0.0.5"))
+    check(
+        "outro aparelho comeca em silencio",
+        not redes.note_network("dev-b", "192.168.0.10"),
+    )
+    check(
+        "redes listadas em ordem",
+        redes.known_networks("dev-a")
+        == ["192.168.0.10", "100.64.0.7", "10.0.0.5"],
+    )
+    check("aparelho sem redes", redes.known_networks("dev-x") == [])
+    check(
+        "entrada vazia nao registra",
+        not redes.note_network("", "10.0.0.1")
+        and not redes.note_network("dev-a", ""),
+    )
+    for i in range(30):
+        redes.note_network("dev-limit", f"10.0.1.{i}")
+    check(
+        "lista de redes limitada",
+        len(redes.known_networks("dev-limit")) == trust.MAX_KNOWN_NETWORKS,
+    )
+    recarregada = trust.TrustStore(tmp / "redes_trust.json", clock=relogio)
+    check(
+        "redes persistem",
+        recarregada.known_networks("dev-a")
+        == ["192.168.0.10", "100.64.0.7", "10.0.0.5"],
+    )
+    check("snapshot inclui redes", "dev-a" in recarregada.snapshot().get("networks", {}))
+    check(
+        "esquecer redes do aparelho",
+        recarregada.forget_network("dev-a")
+        and recarregada.known_networks("dev-a") == [],
+    )
+    check(
+        "limpar todas as redes",
+        recarregada.clear_networks() >= 2
+        and recarregada.snapshot().get("networks") == {},
+    )
+
 
 async def teste_integracao(tmp: Path) -> None:
     pin_path = tmp / "pin.txt"
@@ -277,9 +334,13 @@ async def teste_integracao(tmp: Path) -> None:
     tokens = security.PairingTokens(ttl=30)
     trust_store = trust.TrustStore(tmp / "trust.json")
     approvals: list[dict] = []
+    network_alerts: list[dict] = []
 
     def on_approval(info: dict) -> None:
         approvals.append(info)
+
+    def on_network(info: dict) -> None:
+        network_alerts.append(info)
 
     sock = socket.socket()
     sock.bind(("127.0.0.1", 0))
@@ -310,6 +371,7 @@ async def teste_integracao(tmp: Path) -> None:
         activity_cb=lambda count, names: None,
         approval_cb=on_approval,
         trust_store=trust_store,
+        network_cb=on_network,
     )
     srv.grabber.monitor_index = 1
 
@@ -331,7 +393,10 @@ async def teste_integracao(tmp: Path) -> None:
         trust_store.set_max_sessions(0)
         trust_store.set_session_minutes(0)
         trust_store.set_travel_mode(False)
+        trust_store.clear_networks()
+        network_alerts.clear()
         srv.approval_cb = on_approval
+        srv.network_cb = on_network
         approvals.clear()
 
     try:
@@ -625,6 +690,48 @@ async def teste_integracao(tmp: Path) -> None:
                 srv._discovery_transport.close()
                 srv._discovery_transport = None
             trust_store.set_travel_mode(False)
+
+        print("13) alerta de nova rede para aparelho pareado")
+        reset()
+        reader, writer = await device_hello(port, client_ctx, rec)
+        await wait_screen(reader)
+        check("primeiro IP nao gera alerta", network_alerts == [])
+        writer.close()
+        await esperar(lambda: len(srv.session_list()) == 0)
+
+        extra = await asyncio.start_server(
+            srv.handle_client, "::1", 0, ssl=ctx, ssl_handshake_timeout=5
+        )
+        porta_v6 = extra.sockets[0].getsockname()[1]
+        try:
+            r2, w2 = await device_hello(porta_v6, client_ctx, rec, host="::1")
+            await wait_screen(r2)
+            check("conexao de outro IP gera alerta", len(network_alerts) == 1)
+            if network_alerts:
+                aviso = network_alerts[0]
+                check(
+                    "alerta traz nome, IP e aparelho",
+                    aviso.get("name") == "Celular de teste"
+                    and aviso.get("ip") == "::1"
+                    and aviso.get("device") == rec.id,
+                )
+            check(
+                "rede nova registrada",
+                "::1" in trust_store.known_networks(rec.id),
+            )
+            w2.close()
+            await esperar(lambda: len(srv.session_list()) == 0)
+            r3, w3 = await device_hello(porta_v6, client_ctx, rec, host="::1")
+            await wait_screen(r3)
+            check("mesmo IP de novo nao alerta", len(network_alerts) == 1)
+            w3.close()
+            await esperar(lambda: len(srv.session_list()) == 0)
+        finally:
+            extra.close()
+            try:
+                await extra.wait_closed()
+            except Exception:  # noqa: BLE001
+                pass
     finally:
         listener.close()
         try:

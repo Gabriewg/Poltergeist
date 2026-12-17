@@ -614,6 +614,36 @@ Dicas:
   conexão mesmo na rede local. Ainda assim, **não abra a porta 8765 no
   roteador**: o servidor foi feito para LAN/Tailscale, não para a internet.
 
+### Modo viagem e alertas de nova rede
+
+Para usar o PC fora de casa com frequência, ligue **Modo viagem (só
+Tailscale/USB)** no cartão **CONFIANÇA** da janela do PC. Com ele:
+
+- o servidor só aceita conexões pelo Tailscale (`100.64.0.0/10` ou
+  `fd7a:115c:a1e0::/48`) ou pelo cabo USB (`127.0.0.1`); tentativas pela rede
+  local são recusadas com `modo viagem ativo no PC`;
+- a descoberta UDP fica muda (o app conecta pelo perfil **Fora** com o IP
+  `100.x.y.z` ou o nome MagicDNS);
+- o QR de pareamento passa a usar o IP do Tailscale em vez do IP da LAN.
+
+No celular, o app avisa **“Nova rede: …”** quando você troca de Wi-Fi para dados
+móveis (ou liga/desliga o Tailscale). Se o PC não estiver num endereço do
+Tailscale/MagicDNS, a dica lembra de usar o perfil **Fora**; com Tailscale a
+conexão reconecta sozinha. A busca na rede local também avisa quando o celular
+não está em Wi-Fi/cabo, em vez de procurar em vão.
+
+No PC, quando um aparelho **pareado** conecta de um IP que ele ainda não tinha
+usado (outro Wi-Fi, 4G ou Tailscale), o Poltergeist mostra um aviso **“Nova
+rede: … conectou de …”** na janela e na bandeja, sem bloquear a conexão. O
+primeiro IP de cada aparelho é guardado em silêncio no `trust.json`; revogar ou
+esquecer o aparelho limpa esse histórico.
+
+Se o celular não alcançar o PC em `100.x.y.z`: confira se o Tailscale está
+ligado e online nos dois aparelhos (mesma conta), se o Android não está
+economizando bateria do Tailscale e se o firewall do Windows permite o servidor
+na rede do Tailscale (perfil Privado/Domínio). O nome MagicDNS anunciado no
+`SCREEN` oferece um segundo caminho quando o IP muda.
+
 ## 4. Gestos
 
 | Gesto | Ação |

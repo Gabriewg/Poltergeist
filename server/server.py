@@ -1715,6 +1715,7 @@ class Server:
         file_cb=None,
         approval_cb=None,
         trust_store: trust.TrustStore | None = None,
+        network_cb=None,
     ) -> None:
         self.args = args
         self.pin_record = pin_record
@@ -1770,6 +1771,7 @@ class Server:
         self.ready_cb = ready_cb
         self._file_cb = file_cb
         self.approval_cb = approval_cb
+        self.network_cb = network_cb
         self.trust = trust_store or trust.TrustStore(TRUST_PATH)
         self._approvals: dict[int, dict] = {}
         self._approval_seq = 0
@@ -1848,6 +1850,21 @@ class Server:
         self._activity_changed()
 
     # -------------------------------------------------------------- confianca
+
+    def _new_network_alert(self, name: str, device_id: str, ip: str) -> None:
+        """Avisa o dono do PC que um aparelho pareado veio de outra rede."""
+        info = {"name": name, "ip": ip, "device": device_id}
+        if self.network_cb is not None:
+            try:
+                self.network_cb(info)
+                return
+            except Exception as exc:  # noqa: BLE001 - aviso nunca derruba sessao
+                log(f"aviso: alerta de nova rede falhou ({exc!r})")
+        if self.tray is not None:
+            try:
+                self.tray.notify("Nova rede", f"{name} conectou de {ip}")
+            except Exception:  # noqa: BLE001
+                pass
 
     async def _ask_approval(self, name: str, ip: str, device_id: str) -> str:
         """Pede ao usuario do PC para aprovar a conexao (opt-in).
@@ -2227,6 +2244,7 @@ class Server:
         quantidade = len(self.devices.all())
         self.devices.clear()
         self.tokens.clear()
+        self.trust.clear_networks()
         fechadas = self.disconnect_all()
         log(
             f"{quantidade} aparelho(s) pareado(s) esquecido(s); "
@@ -3952,6 +3970,22 @@ class Server:
                 )
                 return
 
+            # Nova rede: o primeiro IP do aparelho e' guardado em silencio;
+            # quando um aparelho pareado aparece de outro IP (outro Wi-Fi, 4G,
+            # Tailscale), o PC avisa (bandeja/janela + log). Nunca bloqueia.
+            if device_id:
+                rec_aparelho = self.devices.get(device_id)
+                nome_aviso = (
+                    rec_aparelho.name
+                    if rec_aparelho is not None
+                    else security.clean_device_name(hello.get("name", "celular"))
+                )
+                if self.trust.note_network(device_id, ip):
+                    log(
+                        f"alerta: {nome_aviso} conectou de uma rede nova: {ip}"
+                    )
+                    self._new_network_alert(nome_aviso, device_id, ip)
+
             # Limite de sessoes simultaneas (opt-in; 0 = sem limite). Conta
             # tambem conexoes aguardando aprovacao para nao estourar o limite.
             limite = int(self.trust.max_sessions or 0)
@@ -4553,6 +4587,7 @@ def main() -> None:
     if args.forget_devices:
         quantidade = len(devices.all())
         devices.clear()
+        trust.TrustStore(TRUST_PATH).clear_networks()
         print(f"{quantidade} aparelho(s) pareado(s) esquecido(s).")
         print("Os aparelhos precisarao parear de novo (QR ou PIN).")
         return
