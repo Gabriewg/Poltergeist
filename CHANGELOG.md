@@ -3,6 +3,44 @@
 Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 O histórico detalhado de cada mudança fica no `git log`.
 
+## [2.7.0] - 2026-12-17
+
+### Adicionado
+
+- **Fase 7 — Controles de confiança** (itens 7.1 a 7.6):
+  - **Aprovação no PC, confiança temporária e bloqueio** (`server/trust.py`,
+    `trust.json`): aparelhos novos podem esperar aprovação do usuário do PC,
+    com confiança temporária, bloqueio por aparelho/IP, limites de sessões e
+    duração e cartão **CONFIANÇA** na janela desktop; opções `--require-approval`,
+    `--trust-minutes`, `--max-sessions`, `--session-minutes` e
+    `--forget-devices`.
+  - **Biometria no app** para conectar/parear e **aprovação pendente** com
+    contagem regressiva na tela.
+  - **Modo viagem** (`travel_mode`): servidor só aceita Tailscale/USB, descoberta
+    UDP fica muda, QR prefere o IP do Tailscale.
+  - **Alerta de nova rede**: o PC avisa na janela/bandeja quando um aparelho
+    pareado conecta de um IP novo; o app avisa ao trocar Wi-Fi/dados/VPN e os
+    guias do README documentam Tailscale.
+  - **Cliente web no navegador**: HTTP/HTTPS e WebSocket na mesma porta TLS do
+    app via ALPN `http/1.1` (`https://IP-DO-PC:8765/`), com WebCrypto para o
+    PIN, vídeo JPEG, mouse/teclado/rolagem e os mesmos controles de confiança,
+    bloqueio, modo viagem e limites do app Android; assets em `server/web/` e
+    linha **NO NAVEGADOR** / **Abrir no navegador** na janela desktop.
+  - **Wake-on-LAN**: o servidor anuncia `wol_macs` no `SCREEN` e na descoberta
+    UDP; o app guarda os MACs por perfil e oferece o botão **Ligar PC
+    (Wake-on-LAN)**, enviando o pacote mágico em broadcast (portas 9 e 7).
+- Testes novos `test_trust.py` (114 verificações), `test_web.py` (27) e
+  `test_wol.py` (27); CI atualizado.
+
+### Alterado
+
+- `security.build_ssl_context` anuncia ALPN `http/1.1`; clientes sem ALPN
+  (app e clientes antigos) continuam no protocolo binário de sempre.
+- `server/Poltergeist.spec` empacota a pasta `web`; `.gitignore` ignora
+  `server/trust.json`.
+- Documentação: README/README.en com cliente web, Wake-on-LAN e Fase 7;
+  `docs/fase-7.md` registra os seis itens.
+
 ## [2.6.0] - 2026-12-17
 
 ### Adicionado

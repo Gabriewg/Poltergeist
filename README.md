@@ -132,6 +132,19 @@ antiga. Só o link novo, `poltergeist://`, é gerado daqui em diante.
 - Mouse (absoluto e touchpad), teclado, rolagem, clique direito, arrastar e zoom.
 - Suporte a **múltiplos monitores**.
 - **Descoberta automática** do PC na rede local (UDP broadcast).
+- **Controles de confiança**: aprovação opcional no PC (com confiança
+  temporária), bloqueio por aparelho/IP, limites de sessões simultâneas e de
+  duração, **Modo viagem** (só Tailscale/USB), alerta de nova rede no PC e no
+  celular, biometria para conectar e contagem regressiva de aprovação no app.
+- **Cliente web no navegador**: abra `https://IP-DO-PC:8765/` no celular ou no
+  computador (aceite o certificado local), digite o PIN e controle mouse,
+  teclado, rolagem, monitores e tela cheia — HTTP/HTTPS e WebSocket na mesma
+  porta TLS do app (ALPN `http/1.1`), vídeo JPEG e os mesmos controles de
+  confiança, bloqueio, modo viagem e limites de sessão.
+- **Wake-on-LAN**: o servidor anuncia os MACs das placas físicas no `SCREEN` e
+  na descoberta UDP; o app guarda por perfil e o botão **Ligar PC
+  (Wake-on-LAN)** envia o pacote mágico em broadcast (portas 9 e 7) para ligar
+  o PC desligado na mesma rede.
 - **Último PC em um toque**: a tela inicial lembra o nome, o modo e a última
   sessão de cada perfil e reconecta com um toque; **Rede**/**USB** alternam o
   endereço sem redigitar o IP.
@@ -331,7 +344,7 @@ shell). O servidor mostra a versão, os IPs e a impressão digital da chave
 pública:
 
 ```
-[2026-01-01 12:00:00] versao 2.5.5
+[2026-01-01 12:00:00] versao 2.7.0
 [2026-01-01 12:00:00] TLS 1.3 ativo (certificado ECDSA P-256).
 [2026-01-01 12:00:00] impressao digital da chave publica (confira no app):
 [2026-01-01 12:00:00]   nkIw NS/a dvHD L5Fg ipLe G0/t /KuQ B7Lm 7bgt TohR vYc=
@@ -400,6 +413,7 @@ pelo Python, em `server/` (tudo ignorado pelo Git):
 | `key.pem` | chave privada (permissões restritas à sua conta) |
 | `auth_state.json` | tentativas/bloqueios de PIN (persistem entre reinícios) |
 | `devices.json` | credenciais dos aparelhos pareados (ID + chave de 32 bytes) |
+| `trust.json` | controles de confiança: aprovação, confiança temporária, bloqueios, limites, modo viagem e redes conhecidas (ignorado pelo git) |
 | `pair.png` | último QR gerado no modo console (apague depois de usar) |
 | `server.log` | log rotativo, com data/hora e IP de cada falha |
 
@@ -644,6 +658,42 @@ economizando bateria do Tailscale e se o firewall do Windows permite o servidor
 na rede do Tailscale (perfil Privado/Domínio). O nome MagicDNS anunciado no
 `SCREEN` oferece um segundo caminho quando o IP muda.
 
+### Cliente web (navegador)
+
+Abra `https://<IP-DO-PC>:8765/` no navegador do celular ou do computador e
+aceite o aviso de certificado local (o certificado é autoassinado; a conexão
+continua protegida por TLS 1.3). Digite o PIN do PC, escolha qualidade/FPS e
+toque em **Conectar**. O cliente web usa só JPEG, desenha a tela e o cursor em
+`<canvas>`, envia mouse/toque, rolagem, clique direito, teclado e troca de
+monitor, e mostra a aprovação pendente no PC com contagem regressiva. Por baixo
+o navegador fala HTTP/HTTPS e WebSocket na mesma porta do app (ALPN
+`http/1.1`), então PIN, bloqueio, aprovação, modo viagem, limites de sessão e
+alerta de rede são os mesmos do app. Requer TLS (`--no-tls` não tem cliente
+web), pois o WebCrypto do navegador só funciona em contexto seguro (HTTPS). A
+janela desktop tem o link **Abrir no navegador** e a linha **NO NAVEGADOR**
+para copiar o endereço.
+
+### Ligar o PC desligado (Wake-on-LAN)
+
+Com o PC ligado uma vez, o servidor anuncia os MACs das placas físicas
+(Ethernet/Wi-Fi) no `SCREEN` e na descoberta UDP; o app guarda por perfil e
+mostra o botão **Ligar PC (Wake-on-LAN)** na tela inicial. Toque nele com o
+celular na **mesma rede Wi-Fi/cabo** do PC: o app envia o pacote mágico em
+broadcast nas portas 9 e 7. Para o PC realmente acordar:
+
+- habilite **Wake on LAN / Power on by PCI-E (PME)** na BIOS/UEFI;
+- no Windows, ative **Wake on Magic Packet** nas propriedades do adaptador
+  (Gerenciador de Dispositivos → Adaptador de rede → Avançado) e permita que o
+  adaptador acorde o computador;
+- se o PC não ligar desligado por completo, desative a **Inicialização
+  Rápida** do Windows (Painel de Controle → Opções de Energia → Escolher o que
+  os botões de energia fazem → Alterar configurações não disponíveis);
+- apenas MACs de placas físicas são anunciados (adaptadores virtuais, VPN,
+  Tailscale, Bluetooth e túneis ficam de fora).
+
+WOL funciona só na rede local (não atravessa o Tailscale/4G) e o PC precisa
+estar desligado em S5 ou suspenso com a placa ainda energizada.
+
 ## 4. Gestos
 
 | Gesto | Ação |
@@ -730,10 +780,16 @@ Toda mensagem nos dois sentidos:
 [4 bytes: tamanho big-endian][1 byte: tipo][payload]
 ```
 
+A mesma porta TLS também atende o **cliente web**: navegadores negociam ALPN
+`http/1.1` e recebem HTTP/HTTPS + WebSocket em `/ws`, que por dentro usa o
+mesmo protocolo binário acima (`HELLO {"v":5,...,"mac"}` com
+`video:["jpeg"]`); clientes sem ALPN (app Android e clientes antigos) continuam
+no protocolo binário de sempre. O cliente web não usa H.264/HEVC.
+
 | Tipo | Direção | Payload |
 |---|---|---|
 | `0x01` VIDEO | servidor → app | `[2 bytes cursorX][2 bytes cursorY][JPEG]` |
-| `0x02` SCREEN | servidor → app | JSON `{name, version, w, h, monitor, monitors, tls, codec, encoder, fps, bitrate, vw, vh, auto?, files_ok?, files?, clip_ok?, audio_ok?, secure_ok?, secure_uac_ok?, secure_uac_input_ok?, secure_elevated_input_ok?, secure_idle_minutes?, dns?}` |
+| `0x02` SCREEN | servidor → app | JSON `{name, version, w, h, monitor, monitors, tls, codec, encoder, fps, bitrate, vw, vh, auto?, files_ok?, files?, clip_ok?, audio_ok?, secure_ok?, secure_uac_ok?, secure_uac_input_ok?, secure_elevated_input_ok?, secure_idle_minutes?, dns?, wol_macs?}` |
 | `0x03` CURSOR | servidor → app | `[2 bytes cursorX][2 bytes cursorY]` (só o cursor, ~60 Hz independente do vídeo) |
 | `0x10` HELLO | app → servidor | JSON `{v:5, name, width, quality, fps, bitrate, video, clip?, clip_auto?, latency?, mac}` + `pid` (QR) ou `device` (aparelho); `video` lista `hevc`/`h264`/`jpeg` |
 | `0x11` INPUT | app → servidor | JSON do evento; `{"t":"audio","on":bool}` liga/desliga o som; `{"t":"macro","s":[{k,mods}|{kt}|{delay}]}` executa um atalho no PC (até 24 passos e 2 s); `{"t":"r",...,"video":"h264"\|"hevc"\|"jpeg","latency":"min"\|"normal"}` reconfigura; `{"t":"key"}` pede IDR/IRAP; `{"t":"display","off":bool}` apaga/acende o monitor; `{"t":"ping","ts","rtt"}` mede a latência; `ts` em `b`/`c`/`s`/`k`/`kt` gera `INPUT_ACK` |
@@ -1070,6 +1126,31 @@ verdade):
 .venv\Scripts\python.exe test_magicdns.py
 ```
 
+Testes dos controles de confiança (aprovação no PC, confiança temporária,
+bloqueio por aparelho/IP, limites de sessões/duração, biometria de servidor,
+modo viagem, alerta de nova rede e limite de redes; 114 verificações, sem
+celular):
+
+```powershell
+.venv\Scripts\python.exe test_trust.py
+```
+
+Testes do cliente web (HTTP/HTTPS + WebSocket na mesma porta TLS, ALPN,
+arquivos estáticos, origem bloqueada, PIN via PBKDF2/HMAC, sessão completa,
+`PING`/`PONG`, PIN errado e aprovação no PC; 27 verificações):
+
+```powershell
+.venv\Scripts\python.exe test_web.py
+```
+
+Testes do Wake-on-LAN (normalização de MAC, pacote mágico, filtro de
+adaptadores físicos/virtuais e anúncio de `wol_macs` no `SCREEN` e na
+descoberta UDP; 27 verificações):
+
+```powershell
+.venv\Scripts\python.exe test_wol.py
+```
+
 Testes do encoder H.264/HEVC (opções de x264/x265/QSV, CSD e keyframe dos
 dois codecs, negociação e queda HEVC → H.264 → JPEG, perfil de latência,
 intra-refresh e conversão de cor I420/NV12; o encode real é pulado se o encoder
@@ -1125,10 +1206,11 @@ Lint (as mesmas regras que rodam no CI):
 ```
 
 O CI (`.github/workflows/ci.yml`) roda o lint, a checagem de sintaxe, os
-imports, o `test_version.py` e os demais conjuntos: os **357** sem celular
+imports, o `test_version.py` e os demais conjuntos: os **525** sem celular
 (28 do pareamento, 22 do canal de arquivos, 5 da área de transferência,
 14 do áudio, 19 do pipeline H.264, 79 do encoder H.264/HEVC e conversão,
-69 da qualidade adaptativa, 21 das macros, 38 do MagicDNS, 12 de energia,
+69 da qualidade adaptativa, 21 das macros, 38 do MagicDNS, 114 dos controles
+de confiança, 27 do cliente web, 27 do Wake-on-LAN, 12 de energia,
 4 do cursor, 22 do diagnóstico e 24 da reconexão) e os **157** testes do
 serviço (Fases 1-4), em cada PR e push na `main`.
 
@@ -1362,6 +1444,9 @@ de um processo não elevado, UIPI). O desligamento por ociosidade
       coalescida, cursor a 60 Hz independente do vídeo, HUD de diagnóstico,
       vazão medida com escada de resolução, PC acordado + monitor apagado e
       reconexão instantânea (captura em graça + IDR em cache)
+- [x] Fase 7 - Controles de confiança: aprovação no PC, confiança temporária,
+      bloqueio por aparelho/IP, limites de sessões/duração, biometria no app,
+      modo viagem, alerta de nova rede, cliente web no navegador e Wake-on-LAN
 - [x] Derrubar a sessão na hora ao revogar um aparelho
 - [x] TLS 1.3 com certificado local e pinning da chave pública
 - [x] PIN por desafio-resposta + rate limit persistente

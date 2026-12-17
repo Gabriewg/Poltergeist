@@ -300,12 +300,12 @@ fase.
   BIOS/UEFI e driver (Wake on Magic Packet/PME), a necessidade de a mesma rede
   local e o fato de apenas MACs de placas físicas serem anunciados; protocolo
   atualizado com `wol_macs?`.
-- **Testes** (`server/test_wol.py`, novo, 26 verificações):
+- **Testes** (`server/test_wol.py`, novo, 27 verificações):
   - normalização/recusa de MACs, pacote mágico (102 bytes, prefixo e 16
     repetições), filtro de adaptadores físicos/virtuais e `local_macs()` real;
   - integração TLS: `SCREEN` anuncia `wol_macs`, descoberta UDP anuncia
     `wol_macs` e, com a lista vazia, a chave fica ausente.
-- **Validação**: `test_wol.py` (26) passa; `ruff check .` limpo;
+- **Validação**: `test_wol.py` (27) passa; `ruff check .` limpo;
   `:app:compileDebugKotlin` passa.
 - **Fase 7 concluída**: itens 7.1 a 7.6 implementados, testados e documentados;
   versão `2.7.0`, README/README.en, CHANGELOG e roadmap atualizados.

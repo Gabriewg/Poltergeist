@@ -149,6 +149,19 @@ rendering/gesture layer. No remote-desktop framework (VNC, RDP, WebRTC) is used.
   executes the steps in order without the network delay between them.
 - **Multi-monitor** support.
 - **Automatic discovery** of the PC on the local network (UDP broadcast).
+- **Web client in the browser**: open `https://PC-IP:8765/` on the phone or
+  computer (accept the local certificate), enter the PIN and control mouse,
+  keyboard, scroll, monitors and fullscreen — HTTP/HTTPS and WebSocket on the
+  app's same TLS port (ALPN `http/1.1`), JPEG video and the same trust
+  controls, blocking, travel mode and session limits.
+- **Wake-on-LAN**: the server announces physical NIC MACs in `SCREEN` and UDP
+  discovery; the app stores them per profile and the **Wake PC (Wake-on-LAN)**
+  button sends the magic packet in broadcast (ports 9 and 7) to wake a powered
+  off PC on the same network.
+- **Trust controls**: optional approval on the PC (with temporary trust),
+  block by device/IP, simultaneous-session and duration limits, travel mode
+  (Tailscale/USB only), new-network alerts on the PC and phone, biometric
+  unlock when connecting and a pending-approval countdown in the app.
 - **Last PC in one tap**: the home screen remembers the name, mode and last
   session of each profile and reconnects with one tap; **Network**/**USB** swap
   the address without retyping the IP.
@@ -373,7 +386,7 @@ history). The server prints its version, IP addresses, the public-key
 fingerprint and the pairing QR:
 
 ```
-[2026-01-01 12:00:00] versao 2.6.0
+[2026-01-01 12:00:00] versao 2.7.0
 [2026-01-01 12:00:00] TLS 1.3 ativo (certificado ECDSA P-256).
 [2026-01-01 12:00:00] impressao digital da chave publica (confira no app):
 [2026-01-01 12:00:00]   nkIw NS/a dvHD L5Fg ipLe G0/t /KuQ B7Lm 7bgt TohR vYc=
@@ -424,6 +437,7 @@ from Python they stay in `server/`:
 | `key.pem` | private key (permissions restricted to your account) |
 | `auth_state.json` | PIN attempts/blocks (persist across restarts) |
 | `devices.json` | paired-device credentials (ID + 32-byte key) |
+| `trust.json` | trust controls: approval, temporary trust, blocks, limits, travel mode and known networks (git-ignored) |
 | `pair.png` | last pairing QR from console mode (delete it after use) |
 | `server.log` | rotating log with date/time and IP of every failure |
 
@@ -482,6 +496,39 @@ tray without blocking; the first IP is recorded silently in `trust.json`. If
 battery optimization for Tailscale and the Windows firewall on the Tailscale
 network; the MagicDNS name from `SCREEN` is a stable fallback.
 
+**Web client (browser).** Open `https://PC-IP:8765/` on the phone or computer
+and accept the local certificate warning (the certificate is self-signed; the
+connection is still protected by TLS 1.3). Enter the PC PIN, pick quality/FPS
+and tap **Connect**. The web client uses JPEG only, draws screen and cursor on
+`<canvas>`, sends mouse/touch, scrolling, right click, keyboard and monitor
+switching, and shows pending approval on the PC with a countdown. Under the
+hood the browser speaks HTTP/HTTPS and WebSocket on the app's same port (ALPN
+`http/1.1`), so PIN, blocking, approval, travel mode, session limits and
+new-network alerts are the same as in the app. TLS is required (`--no-tls` has
+no web client) because browser WebCrypto only works in a secure context. The
+desktop window has **Open in browser** and the **IN THE BROWSER** row to copy
+the address.
+
+**Wake the off PC (Wake-on-LAN).** Once connected with the PC on, the server
+announces the physical NIC MACs (Ethernet/Wi-Fi) in `SCREEN` and UDP discovery;
+the app stores them per profile and shows **Wake PC (Wake-on-LAN)** on the home
+screen. Tap it with the phone on the **same Wi-Fi/Ethernet network**: the app
+sends the magic packet in broadcast on ports 9 and 7. For the PC to actually
+wake up:
+
+- enable **Wake on LAN / Power on by PCI-E (PME)** in BIOS/UEFI;
+- on Windows enable **Wake on Magic Packet** in the adapter properties (Device
+  Manager → Network adapter → Advanced) and allow the adapter to wake the
+  computer;
+- if the PC does not wake from a full shutdown, disable Windows **Fast Startup**
+  (Control Panel → Power Options → Choose what the power buttons do → Change
+  settings that are currently unavailable);
+- only physical NIC MACs are announced (virtual adapters, VPN, Tailscale,
+  Bluetooth and tunnels are skipped).
+
+WOL only works on the local network (it does not cross Tailscale/4G) and the PC
+must be shut down in S5 or suspended with the NIC still powered.
+
 ## Wire protocol
 
 Every message in both directions:
@@ -490,10 +537,16 @@ Every message in both directions:
 [4 bytes: big-endian length][1 byte: type][payload]
 ```
 
+The same TLS port also serves the **web client**: browsers negotiate ALPN
+`http/1.1` and get HTTP/HTTPS + WebSocket on `/ws`, which inside uses the same
+binary protocol above (`HELLO {"v":5,...,"mac"}` with `video:["jpeg"]`); clients
+without ALPN (Android app and old clients) stay on the plain binary protocol.
+The web client does not use H.264/HEVC.
+
 | Type | Direction | Payload |
 |---|---|---|
 | `0x01` VIDEO | server → app | `[2 bytes cursorX][2 bytes cursorY][JPEG]` |
-| `0x02` SCREEN | server → app | JSON `{name, version, w, h, monitor, monitors, tls, codec, encoder, fps, bitrate, vw, vh, auto?, files_ok?, files?, clip_ok?, audio_ok?, secure_ok?, secure_uac_ok?, secure_uac_input_ok?, secure_elevated_input_ok?, secure_idle_minutes?, dns?}` |
+| `0x02` SCREEN | server → app | JSON `{name, version, w, h, monitor, monitors, tls, codec, encoder, fps, bitrate, vw, vh, auto?, files_ok?, files?, clip_ok?, audio_ok?, secure_ok?, secure_uac_ok?, secure_uac_input_ok?, secure_elevated_input_ok?, secure_idle_minutes?, dns?, wol_macs?}` |
 | `0x03` CURSOR | server → app | `[2 bytes cursorX][2 bytes cursorY]` (cursor only, ~60 Hz independent of video) |
 | `0x10` HELLO | app → server | JSON `{v:5, name, width, quality, fps, bitrate, video, clip?, clip_auto?, latency?, mac}` + `pid` (QR) or `device`; `video` lists `hevc`/`h264`/`jpeg` |
 | `0x11` INPUT | app → server | Event JSON (`{"t":"audio","on":bool}` and `{"t":"macro","s":[…]}` included); `{"t":"r",...,"video":"h264"\|"hevc"\|"jpeg","latency":"min"\|"normal"}` reconfigures; `{"t":"key"}` requests IDR/IRAP; `{"t":"display","off":bool}` turns the monitor off/on; `{"t":"ping","ts","rtt"}` measures latency; `ts` on `b`/`c`/`s`/`k`/`kt` triggers `INPUT_ACK` |
@@ -862,6 +915,9 @@ cd server
 .venv\Scripts\python.exe test_quality.py                   # adaptive quality (RTT, throughput, resolution ladder)
 .venv\Scripts\python.exe test_macro.py                     # macros (steps, limits)
 .venv\Scripts\python.exe test_magicdns.py                  # Tailscale name parsing
+.venv\Scripts\python.exe test_trust.py                     # trust controls (114 checks)
+.venv\Scripts\python.exe test_web.py                       # browser client over TLS/WebSocket (27 checks)
+.venv\Scripts\python.exe test_wol.py                       # Wake-on-LAN MACs/SCREEN/discovery (27 checks)
 .venv\Scripts\python.exe test_service.py                   # service phases 1-4 (no admin needed)
 .venv\Scripts\python.exe test_version.py                   # version matches server, exe, app, changelog
 .venv\Scripts\python.exe test_client.py 127.0.0.1 8765 40 SEU_PIN
@@ -927,8 +983,14 @@ Verified scenarios:
   exists;
 - cursor tests (4), diagnostics tests (22: STATS fields, stale RTT becoming -1,
   zeroed counters and INPUT_ACK only for events with `ts`), reconnect tests (24:
-  capture grace, IDR cache per codec, first frame from cache) and power tests
-  (12: session counter, keep-awake and monitor off/on without touching hardware);
+  capture grace, IDR cache per codec, first frame from cache), trust tests (114:
+  approval, temporary trust, block by device/IP, session/duration limits,
+  travel mode, new-network alerts and web/discovery checks), web client tests
+  (27: HTTP/static assets, CSP, traversal, WebSocket upgrade/origin, full PIN
+  session, PING/PONG, wrong PIN and PC approval) and Wake-on-LAN tests (27: MAC
+  normalization, 102-byte magic packet, physical/virtual adapter filter and
+  `wol_macs` in SCREEN/UDP discovery) and power tests (12: session counter,
+  keep-awake and monitor off/on without touching hardware);
 - macros run 24 steps within 2 s, refuse longer sequences and are rejected while
   a UAC prompt is up;
 - the service suites cover phases 1–4 without administrator: pipe ACL and image
@@ -1012,6 +1074,9 @@ cannot turn it back on.
       60 Hz cursor independent of video, diagnostics HUD, measured throughput
       with resolution ladder, PC kept awake + monitor off and instant reconnect
       (capture grace + cached IDR)
+- [x] Phase 7 - Trust controls: approval on the PC, temporary trust, block by
+      device/IP, session duration/count limits, phone biometrics, travel mode,
+      new-network alerts, browser web client and Wake-on-LAN
 - [x] Drop the session immediately when a device is revoked
 - [x] TLS 1.3 with local certificate and public-key pinning
 - [x] Challenge-response PIN + persistent rate limiting
