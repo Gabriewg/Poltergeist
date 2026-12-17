@@ -84,4 +84,7 @@ dependencies {
     // dependencia transitiva: sem isso o leitor de QR abre e cai na hora com
     // NoClassDefFoundError (androidx.core.content.ContextCompat).
     implementation("androidx.core:core:1.12.0")
+    // Fase 7: BiometricPrompt/BiometricManager oficiais (compativel com
+    // Android 10+, inclusive biometria fraca como reconhecimento facial).
+    implementation("androidx.biometric:biometric:1.1.0")
 }

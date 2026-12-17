@@ -87,7 +87,45 @@ fase.
     duração máxima encerra a sessão com aviso.
   - `test_pair.py` (28), `test_power.py` (12) e `test_stats.py` (22)
     continuam passando; `ruff check .` limpo.
-- **Pendências / próximos itens**
-  - App Android: mostrar estado "aguardando aprovação no PC" e biometria para
-    conectar; modo viagem; alertas de nova rede + documentação Tailscale;
-    cliente web; Wake-on-LAN.
+- **Próximos itens**: app Android (biometria e estado de aprovação), modo
+  viagem, alertas de nova rede + Tailscale, cliente web e Wake-on-LAN.
+
+### 7.2 App Android: aguardando aprovação no PC e biometria — concluído
+
+- **Aprovação no PC** (`RemoteClient.kt`, `MainActivity.kt`):
+  - `RemoteClient.Listener.onApproval(state, timeoutSec)` (com implementação
+    padrão vazia) e leitura de `INFO {"t":"approval", ...}` sem quebrar o app
+    antigo (que ignora `INFO` sem `warn`/`error`).
+  - Tela de conexão mostra `Aguardando aprovação no PC… (Ns)` com contagem
+    regressiva enquanto o PC espera o clique; ao aprovar mostra
+    `Aprovado no PC. Conectando…`.
+  - Em reconexão automática (sessão remota ainda aberta) o aviso aparece no
+    banner sobre o vídeo (`Aguardando aprovação no PC…` / `Aprovado no PC.
+    Reconectando…`).
+  - Erros novos do servidor ganharam dicas em `hintForFailure`: conexão
+    negada, aprovação expirada, acesso bloqueado no PC, limite de sessões e
+    limite de duração da sessão. Continuam sendo erros fatais (sem retry).
+- **Biometria ao conectar** (`MainActivity.kt`, `activity_main.xml`,
+  `strings.xml`, `build.gradle.kts`):
+  - Nova dependência oficial `androidx.biometric:biometric:1.1.0`;
+    `MainActivity` passou a estender `FragmentActivity` (exigido pelo
+    `BiometricPrompt` da AndroidX).
+  - Novo botão discreto **Biometria ao conectar: ligada/desligada** na tela de
+    conexão, guardado em `prefs` (`bio_lock`, padrão **desligado**). Só aparece
+    quando o aparelho tem biometria cadastrada (ou quando está ligado e o
+    aparelho perdeu a biometria, para permitir desligar); com hardware mas sem
+    cadastro mostra "cadastre uma biometria no Android".
+  - Com a trava ligada, `doConnect` (botão Conectar, último PC, recentes,
+    re-parear) e `doPairing` (QR/link) pedem `BiometricPrompt` (biometria
+    fraca ou forte, incluindo rosto) antes de continuar. Cancelar ou falhar
+    **não** conecta sem biometria; se a biometria sumir do aparelho, avisa e
+    pede para desligar a trava em vez de liberar em silêncio.
+  - Reconexão automática após queda de rede não pede biometria de novo (a
+    sessão já foi autenticada pelo usuário no início).
+- **Testes**
+  - `:app:compileDebugKotlin` e `:app:assembleDebug` passam.
+  - APK debug gerado; instalação no aparelho de teste não foi feita porque o
+    app instalado está assinado com a chave de release (assinatura diferente),
+    evitando desinstalar e perder os dados/pareamento do aparelho.
+- **Próximos itens**: modo viagem, alertas de nova rede + Tailscale, cliente
+  web e Wake-on-LAN.

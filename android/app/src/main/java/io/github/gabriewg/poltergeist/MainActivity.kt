@@ -6,7 +6,6 @@ import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
-import android.app.Activity
 import android.app.AlertDialog
 import android.app.Dialog
 import android.app.DownloadManager
@@ -57,6 +56,9 @@ import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.FrameLayout
 import android.widget.TextView
+import androidx.biometric.BiometricManager
+import androidx.biometric.BiometricPrompt
+import androidx.fragment.app.FragmentActivity
 import com.google.zxing.integration.android.IntentIntegrator
 import org.json.JSONArray
 import org.json.JSONObject
@@ -64,7 +66,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Locale
 
-class MainActivity : Activity(), RemoteView.Listener {
+class MainActivity : FragmentActivity(), RemoteView.Listener {
 
     private companion object {
         // Aviso de atualizacao: so' le a API publica e abre o GitHub no
@@ -153,6 +155,7 @@ class MainActivity : Activity(), RemoteView.Listener {
     private lateinit var scanBtn: TextView
     private lateinit var pairBtn: TextView
     private lateinit var forgetBtn: TextView
+    private lateinit var bioBtn: TextView
     private lateinit var connectStatus: TextView
     private lateinit var lastPcCard: View
     private lateinit var lastPcAvatar: ImageView
@@ -269,6 +272,25 @@ class MainActivity : Activity(), RemoteView.Listener {
         uacStatus.text = "O PC não respondeu. Tente de novo."
     }
     private var resumed = false
+    // Fase 7: biometria opcional ao conectar/parear (preferencia do aparelho).
+    private var bioBusy = false
+    private var bioGen = 0
+    private var bioPrompt: BiometricPrompt? = null
+    private var approvalDeadline = 0L
+    private val approvalTick = object : Runnable {
+        override fun run() {
+            if (approvalDeadline <= 0L) return
+            val resta = ((approvalDeadline - System.currentTimeMillis() + 999) / 1000).toInt()
+            if (resta <= 0) return
+            if (connected) {
+                warningBanner.text = "Aguardando aprovação no PC… (${resta}s)"
+                warningBanner.visibility = View.VISIBLE
+            } else {
+                connectStatus.text = "Aguardando aprovação no PC… (${resta}s)"
+            }
+            ui.postDelayed(this, 500)
+        }
+    }
 
     // canal de arquivos (segunda conexao TLS, mesma porta)
     private var fileClient: FileClient? = null
@@ -459,6 +481,7 @@ class MainActivity : Activity(), RemoteView.Listener {
         scanBtn.setOnClickListener { scanNetwork() }
         pairBtn.setOnClickListener { startQrScan() }
         forgetBtn.setOnClickListener { forgetPc() }
+        bioBtn.setOnClickListener { toggleBioLock() }
         profileHomeBtn.setOnClickListener { switchProfile(0) }
         profileAwayBtn.setOnClickListener { switchProfile(1) }
         personalizarBtn.setOnClickListener { showFantasmaDialog() }
@@ -519,6 +542,7 @@ class MainActivity : Activity(), RemoteView.Listener {
 
         clipAuto = prefs.getBoolean("clip_auto", true)
         lowLatency = prefs.getBoolean("low_latency", false)
+        refreshBioButton()
         if (::latencyBtn.isInitialized) {
             latencyBtn.text = getString(
                 if (lowLatency) R.string.latency_min_on else R.string.latency_min_off
@@ -546,6 +570,7 @@ class MainActivity : Activity(), RemoteView.Listener {
         scanBtn = findViewById(R.id.scanBtn)
         pairBtn = findViewById(R.id.pairBtn)
         forgetBtn = findViewById(R.id.forgetBtn)
+        bioBtn = findViewById(R.id.bioBtn)
         connectStatus = findViewById(R.id.connectStatus)
         lastPcCard = findViewById(R.id.lastPcCard)
         lastPcAvatar = findViewById(R.id.lastPcAvatar)
@@ -728,6 +753,11 @@ class MainActivity : Activity(), RemoteView.Listener {
         macroDialog = null
         recentesDialog?.dismiss()
         recentesDialog = null
+        stopApprovalCountdown()
+        bioGen++
+        bioPrompt?.cancelAuthentication()
+        bioPrompt = null
+        bioBusy = false
         client?.stop()
         client = null
         decoder?.stop()
@@ -747,6 +777,7 @@ class MainActivity : Activity(), RemoteView.Listener {
     override fun onResume() {
         super.onResume()
         resumed = true
+        refreshBioButton()
         // De volta ao app: a confirmacao e o banner ja' mostram o pedido.
         cancelUacNotification()
         // Veio pela notificacao (ou voltou com o pedido aberto e ainda sem
@@ -901,24 +932,27 @@ class MainActivity : Activity(), RemoteView.Listener {
         }
         syncLinkChips()
         saveProfile()
-        pendingPair = info
         connectStatus.text = "QR lido: pareando com ${info.name.ifEmpty { info.host }}…"
         doPairing(info)
     }
 
     private fun doPairing(info: Pairing.Info) {
         if (client != null || connecting) return
-        connecting = true
-        connectBtn.isEnabled = false
-        pairBtn.isEnabled = false
-        startClient(
-            host = info.host,
-            port = info.port,
-            pin = null,
-            preset = presets[presetIndex],
-            fingerprint = info.fingerprint,
-            pairToken = info.token
-        )
+        withBiometric(getString(R.string.bio_title_pair)) {
+            if (client != null || connecting) return@withBiometric
+            pendingPair = info
+            connecting = true
+            connectBtn.isEnabled = false
+            pairBtn.isEnabled = false
+            startClient(
+                host = info.host,
+                port = info.port,
+                pin = null,
+                preset = presets[presetIndex],
+                fingerprint = info.fingerprint,
+                pairToken = info.token
+            )
+        }
     }
 
     private fun forgetPc() {
@@ -1609,49 +1643,190 @@ class MainActivity : Activity(), RemoteView.Listener {
             return
         }
 
-        saveProfile()
-        prefs.edit()
-            .putString("host", host)
-            .putString("port", port.toString())
-            .apply()
-        if (pin.isNotEmpty()) prefs.edit().putString("pin", pin).apply()
+        withBiometric(getString(R.string.bio_title_connect)) {
+            if (client != null || connecting) return@withBiometric
+            saveProfile()
+            prefs.edit()
+                .putString("host", host)
+                .putString("port", port.toString())
+                .apply()
+            if (pin.isNotEmpty()) prefs.edit().putString("pin", pin).apply()
 
-        val preset = presets[presetIndex]
-        connectStatus.text = "Conectando em $host:$port…"
-        connectBtn.isEnabled = false
-        connecting = true
+            val preset = presets[presetIndex]
+            connectStatus.text = "Conectando em $host:$port…"
+            connectBtn.isEnabled = false
+            connecting = true
 
-        val saved = prefs.getString(spkiKey(), "").orEmpty()
-        if (saved.isNotEmpty()) {
-            startClient(host, port, pin.ifEmpty { null }, preset, saved, device = device)
-            return
-        }
-
-        // Sem chave salva: o QR e' o caminho recomendado. Se o usuario digitou o
-        // PIN, faz a sondagem e pede confirmacao explicita da impressao digital.
-        if (pin.isEmpty()) {
-            connecting = false
-            connectBtn.isEnabled = true
-            connectStatus.text = "Sem pareamento salvo. Leia o QR do PC ou informe o PIN."
-            return
-        }
-        connectStatus.text = "Verificando o certificado do PC…"
-        Thread {
-            try {
-                val fingerprint = RemoteClient.probe(host, port)
-                ui.post {
-                    if (isFinishing || isDestroyed) return@post
-                    showPairingDialog(host, port, pin, preset, fingerprint)
-                }
-            } catch (e: Exception) {
-                ui.post {
-                    if (isFinishing || isDestroyed) return@post
-                    connecting = false
-                    connectBtn.isEnabled = true
-                    handleFailure(RemoteClient.describe(e, host))
-                }
+            val saved = prefs.getString(spkiKey(), "").orEmpty()
+            if (saved.isNotEmpty()) {
+                startClient(host, port, pin.ifEmpty { null }, preset, saved, device = device)
+                return@withBiometric
             }
-        }.start()
+
+            // Sem chave salva: o QR e' o caminho recomendado. Se o usuario digitou o
+            // PIN, faz a sondagem e pede confirmacao explicita da impressao digital.
+            if (pin.isEmpty()) {
+                connecting = false
+                connectBtn.isEnabled = true
+                connectStatus.text = "Sem pareamento salvo. Leia o QR do PC ou informe o PIN."
+                return@withBiometric
+            }
+            connectStatus.text = "Verificando o certificado do PC…"
+            Thread {
+                try {
+                    val fingerprint = RemoteClient.probe(host, port)
+                    ui.post {
+                        if (isFinishing || isDestroyed) return@post
+                        showPairingDialog(host, port, pin, preset, fingerprint)
+                    }
+                } catch (e: Exception) {
+                    ui.post {
+                        if (isFinishing || isDestroyed) return@post
+                        connecting = false
+                        connectBtn.isEnabled = true
+                        handleFailure(RemoteClient.describe(e, host))
+                    }
+                }
+            }.start()
+        }
+    }
+
+    // ------------------------------------------------------------ biometria
+
+    private fun bioStatus(): Int = try {
+        BiometricManager.from(this).canAuthenticate(
+            BiometricManager.Authenticators.BIOMETRIC_WEAK
+        )
+    } catch (_: Exception) {
+        BiometricManager.BIOMETRIC_ERROR_HW_UNAVAILABLE
+    }
+
+    private fun refreshBioButton() {
+        if (!::bioBtn.isInitialized) return
+        val status = bioStatus()
+        val ligado = prefs.getBoolean("bio_lock", false)
+        when {
+            status == BiometricManager.BIOMETRIC_SUCCESS -> {
+                bioBtn.visibility = View.VISIBLE
+                bioBtn.text = getString(
+                    if (ligado) R.string.bio_lock_on else R.string.bio_lock_off
+                )
+            }
+            status == BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED -> {
+                bioBtn.visibility = View.VISIBLE
+                bioBtn.text = getString(R.string.bio_lock_unavailable)
+            }
+            ligado -> {
+                // Ligado mas o aparelho perdeu a biometria: deixa desligar.
+                bioBtn.visibility = View.VISIBLE
+                bioBtn.text = getString(R.string.bio_lock_on)
+            }
+            else -> bioBtn.visibility = View.GONE
+        }
+    }
+
+    private fun toggleBioLock() {
+        val ligado = prefs.getBoolean("bio_lock", false)
+        if (ligado) {
+            prefs.edit().putBoolean("bio_lock", false).apply()
+            refreshBioButton()
+            toast("Biometria ao conectar desligada")
+            return
+        }
+        val status = bioStatus()
+        when (status) {
+            BiometricManager.BIOMETRIC_SUCCESS -> {
+                prefs.edit().putBoolean("bio_lock", true).apply()
+                refreshBioButton()
+                toast("Biometria ao conectar ligada")
+            }
+            BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED -> {
+                toast("Cadastre uma digital ou rosto no Android para usar esta trava")
+            }
+            else -> {
+                toast("Biometria indisponível neste aparelho")
+                refreshBioButton()
+            }
+        }
+    }
+
+    /**
+     * Trava opcional: com "Biometria ao conectar" ligada, so' segue para
+     * `action` depois que o Android confirmar a identidade do dono. Cancelar
+     * ou falhar nao cai para conexao sem biometria.
+     */
+    private fun withBiometric(title: String, action: () -> Unit) {
+        if (!prefs.getBoolean("bio_lock", false)) {
+            action()
+            return
+        }
+        val status = bioStatus()
+        if (status != BiometricManager.BIOMETRIC_SUCCESS) {
+            val msg = if (status == BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED) {
+                "Biometria não cadastrada no Android; cadastre ou desligue a biometria ao conectar"
+            } else {
+                "Biometria indisponível; desligue a biometria ao conectar para continuar"
+            }
+            connectStatus.text = msg
+            toast(msg)
+            return
+        }
+        if (bioBusy) return
+        bioBusy = true
+        val gen = ++bioGen
+        try {
+            val prompt = BiometricPrompt(
+                this,
+                mainExecutor,
+                object : BiometricPrompt.AuthenticationCallback() {
+                    override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                        if (gen != bioGen) return
+                        bioBusy = false
+                        bioPrompt = null
+                        if (isFinishing || isDestroyed) return
+                        if (errorCode == BiometricPrompt.ERROR_USER_CANCELED ||
+                            errorCode == BiometricPrompt.ERROR_CANCELED ||
+                            errorCode == BiometricPrompt.ERROR_NEGATIVE_BUTTON
+                        ) {
+                            connectStatus.text = "Conexão cancelada"
+                        } else {
+                            connectStatus.text = "Biometria não confirmada: $errString"
+                        }
+                    }
+
+                    override fun onAuthenticationSucceeded(
+                        result: BiometricPrompt.AuthenticationResult
+                    ) {
+                        if (gen != bioGen) return
+                        bioBusy = false
+                        bioPrompt = null
+                        if (isFinishing || isDestroyed) return
+                        action()
+                    }
+                }
+            )
+            val info = BiometricPrompt.PromptInfo.Builder()
+                .setTitle(title)
+                .setSubtitle("Poltergeist")
+                .setDescription("Confirme sua identidade para continuar")
+                .setNegativeButtonText("Cancelar")
+                .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_WEAK)
+                .build()
+            bioPrompt = prompt
+            prompt.authenticate(info)
+        } catch (_: Exception) {
+            if (gen == bioGen) {
+                bioBusy = false
+                bioPrompt = null
+            }
+            connectStatus.text = "Biometria indisponível neste aparelho"
+            toast("Biometria indisponível neste aparelho")
+        }
+    }
+
+    private fun stopApprovalCountdown() {
+        approvalDeadline = 0L
+        ui.removeCallbacks(approvalTick)
     }
 
     private fun showPairingDialog(
@@ -1740,6 +1915,7 @@ class MainActivity : Activity(), RemoteView.Listener {
 
             override fun onConnected() {
                 if (client !== c) return
+                stopApprovalCountdown()
                 retryAttempt = 0
                 connectBtn.isEnabled = true
                 connectStatus.text = ""
@@ -1988,6 +2164,34 @@ class MainActivity : Activity(), RemoteView.Listener {
                 if (!on && message.isNotBlank()) toast(message)
             }
 
+            override fun onApproval(state: String, timeoutSec: Int) {
+                if (client !== c) return
+                when (state) {
+                    "pending" -> {
+                        stopApprovalCountdown()
+                        val espera = timeoutSec.coerceAtLeast(0)
+                        if (espera > 0) {
+                            approvalDeadline =
+                                System.currentTimeMillis() + espera * 1000L
+                            ui.post(approvalTick)
+                        } else if (connected) {
+                            warningBanner.text = "Aguardando aprovação no PC…"
+                            warningBanner.visibility = View.VISIBLE
+                        } else {
+                            connectStatus.text = "Aguardando aprovação no PC…"
+                        }
+                    }
+                    "approved" -> {
+                        stopApprovalCountdown()
+                        if (connected) {
+                            warningBanner.text = "Aprovado no PC. Reconectando…"
+                        } else {
+                            connectStatus.text = "Aprovado no PC. Conectando…"
+                        }
+                    }
+                }
+            }
+
             override fun onFilesAvailable(count: Int, from: String) {
                 if (client !== c) return
                 if (count <= 0) return
@@ -2193,6 +2397,7 @@ class MainActivity : Activity(), RemoteView.Listener {
      * onFingerprintMismatch: nenhuma passa por aqui.
      */
     private fun scheduleRetry(host: String, port: Int, pin: String?, fingerprint: String) {
+        stopApprovalCountdown()
         if (retryAttempt >= MAX_RETRIES) {
             retryAttempt = 0
             handleFailure("conexão perdida")
@@ -2222,6 +2427,7 @@ class MainActivity : Activity(), RemoteView.Listener {
 
     private fun handleFailure(message: String) {
         cancelRetry()
+        stopApprovalCountdown()
         stopFiles()
         val c = client
         client = null
@@ -2265,6 +2471,26 @@ class MainActivity : Activity(), RemoteView.Listener {
             message.contains("muitas tentativas", ignoreCase = true) ->
                 "Muitas tentativas erradas. Espere o tempo indicado e confira o PIN."
 
+            message.contains("aprovacao", ignoreCase = true) &&
+                message.contains("expirou", ignoreCase = true) ->
+                "O pedido de aprovação expirou no PC. Tente de novo e toque em " +
+                    "Aprovar na janela do PC."
+
+            message.contains("negada", ignoreCase = true) ->
+                "A conexão foi negada no PC. Peça para aprovar na janela do PC " +
+                    "ou desligue \"Exigir aprovação no PC\"."
+
+            message.contains("bloqueado", ignoreCase = true) &&
+                message.contains("PC", ignoreCase = true) ->
+                "Este aparelho está bloqueado no PC. Espere o bloqueio acabar " +
+                    "ou use \"Limpar\" na janela do PC."
+
+            message.contains("limite de sessoes", ignoreCase = true) ->
+                "O PC atingiu o limite de sessões simultâneas configurado na janela do PC."
+
+            message.contains("limite de duracao", ignoreCase = true) ->
+                "O PC encerrou a sessão pelo limite de duração configurado na janela do PC."
+
             message.contains("pin", ignoreCase = true) ||
                 message.contains("autentic", ignoreCase = true) ->
                 "O PIN tem que ser o mesmo configurado no PC (server.py --set-pin)."
@@ -2299,6 +2525,7 @@ class MainActivity : Activity(), RemoteView.Listener {
 
     private fun disconnect() {
         cancelRetry()
+        stopApprovalCountdown()
         stopFiles()
         val c = client
         client = null

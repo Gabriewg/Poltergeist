@@ -128,6 +128,13 @@ class RemoteClient(
          * conseguiu capturar (sem dispositivo) ou parou no meio.
          */
         fun onAudioStatus(on: Boolean, message: String) {}
+
+        /**
+         * Fase 7: estado da aprovacao no PC (opt-in no servidor).
+         * `state` = "pending" (aguardando clique no PC, com `timeoutSec` em
+         * segundos) ou "approved". Servidor antigo nunca manda.
+         */
+        fun onApproval(state: String, timeoutSec: Int) {}
     }
 
     var listener: Listener? = null
@@ -377,6 +384,14 @@ class RemoteClient(
                                     listener?.onUacInfo(detalhe)
                                 }
                             }
+                        }
+                        // Fase 7: "exigir aprovacao no PC" (opt-in). O app
+                        // antigo ignora estas mensagens e recebe o erro fatal
+                        // se a conexao for negada.
+                        if (info.optString("t", "") == "approval") {
+                            val state = info.optString("state", "")
+                            val timeout = info.optInt("timeout", 0)
+                            post { listener?.onApproval(state, timeout) }
                         }
                         val err = info.optString("error", "")
                         if (err.isNotEmpty()) {
