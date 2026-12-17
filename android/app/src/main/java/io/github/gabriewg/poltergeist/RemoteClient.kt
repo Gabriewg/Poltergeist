@@ -22,6 +22,7 @@ import java.security.cert.X509Certificate
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocket
 
@@ -152,6 +153,14 @@ class RemoteClient(
     private var reader: Thread? = null
     private var writer: Thread? = null
     private var pinger: Thread? = null
+    private var mover: Thread? = null
+
+    // Movimento coalescido: o dedo gera muitos eventos por segundo e so' a
+    // posicao mais nova importa. A thread `lc-move` drena o pendente a cada
+    // ~8 ms; cliques/teclas/roleta fazem flush antes de sair para preservar a
+    // ordem (mover -> clicar).
+    private val inputLock = Any()
+    private val pendingMove = AtomicReference<String?>(null)
 
     // Audio do PC (Opus -> PCM no AudioTrack). Ligado por pedido do usuario.
     private val audioLock = Any()
@@ -198,6 +207,8 @@ class RemoteClient(
         }
         writer?.interrupt()
         pinger?.interrupt()
+        mover?.interrupt()
+        pendingMove.set(null)
     }
 
     private fun runLoop() {
@@ -283,6 +294,10 @@ class RemoteClient(
 
             // so mede latencia depois do handshake, senao o ping chega antes do HELLO
             pinger = Thread({ pingLoop() }, "lc-ping").apply {
+                isDaemon = true
+                start()
+            }
+            mover = Thread({ moveLoop() }, "lc-move").apply {
                 isDaemon = true
                 start()
             }
@@ -529,13 +544,33 @@ class RemoteClient(
     private fun writeLoop() {
         try {
             while (running) {
-                val data = queue.poll(500, TimeUnit.MILLISECONDS) ?: continue
+                val first = queue.poll(500, TimeUnit.MILLISECONDS) ?: continue
                 val o = out ?: break
-                o.write(data)
+                // Escreve tudo o que ja' esta' na fila e faz um unico flush:
+                // rajadas de entrada/cursor viram um write por lote.
+                o.write(first)
+                var proximo = queue.poll()
+                while (proximo != null) {
+                    o.write(proximo)
+                    proximo = queue.poll()
+                }
                 o.flush()
             }
         } catch (_: Exception) {
             // socket fechado: a thread de leitura avisa a Activity
+        }
+    }
+
+    /** Drena o movimento pendente a cada ~8 ms (125 Hz maximo). */
+    private fun moveLoop() {
+        while (running) {
+            try {
+                Thread.sleep(8)
+            } catch (_: InterruptedException) {
+                return
+            }
+            if (!running) return
+            flushMove()
         }
     }
 
@@ -728,7 +763,28 @@ class RemoteClient(
     // ------------------------------------------------------------ entrada
 
     private fun sendInput(json: String) {
+        synchronized(inputLock) {
+            // Ordem: o movimento pendente sai antes de um clique/tecla/roleta.
+            pendingMove.getAndSet(null)?.let { sendInputNow(it) }
+            sendInputNow(json)
+        }
+    }
+
+    private fun sendInputNow(json: String) {
         sendFrame(TYPE_INPUT, json.toByteArray(Charsets.UTF_8))
+    }
+
+    private fun flushMove() {
+        synchronized(inputLock) {
+            val json = pendingMove.getAndSet(null) ?: return
+            sendInputNow(json)
+        }
+    }
+
+    private fun queueMove(json: String) {
+        synchronized(inputLock) {
+            pendingMove.set(json)
+        }
     }
 
     private fun sendJson(type: Int, obj: JSONObject) {
@@ -748,11 +804,11 @@ class RemoteClient(
     }
 
     fun moveAbs(nx: Float, ny: Float) {
-        sendInput("{\"t\":\"m\",\"x\":$nx,\"y\":$ny}")
+        queueMove("{\"t\":\"m\",\"x\":$nx,\"y\":$ny}")
     }
 
     fun moveRel(dx: Float, dy: Float) {
-        sendInput("{\"t\":\"mr\",\"dx\":$dx,\"dy\":$dy}")
+        queueMove("{\"t\":\"mr\",\"dx\":$dx,\"dy\":$dy}")
     }
 
     fun button(btn: String, down: Boolean) {

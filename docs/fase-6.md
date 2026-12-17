@@ -57,7 +57,19 @@ ficou pendente. O roadmap oficial só é atualizado no `README.md` ao final da f
   - `server/test_cursor.py`: posição inicial, mudança de posição, dedupe (não
     reenvia a cada tick) e payload de 4 bytes.
 
-### 6.5 Entrada coalescida — pendente
+### 6.5 Entrada coalescida — concluído
+
+- **App Android (`RemoteClient.kt`)**
+  - `moveAbs`/`moveRel` não escrevem mais direto no socket: guardam apenas o
+    JSON mais novo em `pendingMove`.
+  - Nova thread `lc-move` drena o movimento pendente a cada ~8 ms (até ~125
+    eventos/s). Eventos de clique, botão, roleta, tecla, texto, ping e macro
+    fazem `flush` do movimento pendente antes de sair, preservando a ordem
+    mover → clicar.
+  - `writeLoop` passou a drenar toda a fila disponível e fazer **um flush por
+    lote**, reduzindo syscalls em rajadas.
+- **Testes**
+  - `:app:compileDebugKotlin` passou.
 
 ### 6.10 Reconexão instantânea — pendente
 
