@@ -55,9 +55,9 @@ class RemoteClient(
     private val deviceKey: String? = null
 ) {
 
-    /** Recebe o video H.264 ja no formato do protocolo (sem copia extra). */
+    /** Recebe o video H.264/HEVC ja no formato do protocolo (sem copia extra). */
     interface VideoSink {
-        fun onVideoConfig(width: Int, height: Int, csd: ByteArray)
+        fun onVideoConfig(width: Int, height: Int, csd: ByteArray, codec: String)
         fun onVideoFrame(data: ByteArray, keyframe: Boolean)
     }
 
@@ -134,10 +134,17 @@ class RemoteClient(
 
     /**
      * O aparelho suporta H.264 (MediaCodec)? Definir antes de `start()`.
-     * Sem isso, o HELLO anuncia so `jpeg` e o servidor continua no JPEG.
+     * Sem isso, o HELLO nao anuncia `h264` e o servidor continua no JPEG.
      */
     @Volatile
     var offerH264 = false
+
+    /**
+     * O aparelho suporta HEVC/H.265 (MediaCodec)? Definir antes de `start()`.
+     * O servidor so' escolhe HEVC se o app anunciar e a maquina tiver encoder.
+     */
+    @Volatile
+    var offerHevc = false
 
     /** Sincronizar automaticamente a area de transferencia? Definir antes de `start()`. */
     @Volatile
@@ -150,11 +157,18 @@ class RemoteClient(
     @Volatile
     var lowLatency = false
 
-    // Sink H.264: o `pendingConfig` guarda SPS/PPS que chegaram antes do
+    private data class PendingVideoConfig(
+        val width: Int,
+        val height: Int,
+        val csd: ByteArray,
+        val codec: String
+    )
+
+    // Sink de video: o `pendingConfig` guarda o CSD que chegou antes do
     // TextureView existir; o app reaplica ao anexar o decoder.
     private val videoLock = Any()
     private var videoSink: VideoSink? = null
-    private var pendingConfig: Triple<Int, Int, ByteArray>? = null
+    private var pendingConfig: PendingVideoConfig? = null
     private var lastVideoCursor: Pair<Float, Float>? = null
 
     @Volatile
@@ -250,20 +264,20 @@ class RemoteClient(
 
             // 2) HELLO: PIN, token de pareamento ou chave do aparelho.
             //    Nenhum segredo e enviado: so o HMAC do nonce.
-            //    v4 anuncia os codecs de video e o bitrate alvo; apps/servidores
-            //    antigos ignoram os campos extras.
+            //    v5 anuncia HEVC/H.264/JPEG e o bitrate alvo; apps/servidores
+            //    antigos ignoram os campos extras (e nunca recebem HEVC).
+            val videoCodecs = JSONArray()
+            if (offerHevc) videoCodecs.put("hevc")
+            if (offerH264) videoCodecs.put("h264")
+            videoCodecs.put("jpeg")
             val hello = JSONObject()
-                .put("v", 4)
+                .put("v", 5)
                 .put("name", Build.MODEL)
                 .put("width", width)
                 .put("quality", quality)
                 .put("fps", fps)
                 .put("bitrate", bitrate)
-                .put(
-                    "video",
-                    if (offerH264) JSONArray().put("h264").put("jpeg")
-                    else JSONArray().put("jpeg")
-                )
+                .put("video", videoCodecs)
                 .put("clip", true)
                 .put("clip_auto", clipAuto)
                 .put("latency", if (lowLatency) "min" else "normal")
@@ -657,10 +671,20 @@ class RemoteClient(
         val w = (((payload[0].toInt() and 0xFF) shl 8) or (payload[1].toInt() and 0xFF))
         val h = (((payload[2].toInt() and 0xFF) shl 8) or (payload[3].toInt() and 0xFF))
         if (w < 16 || h < 16) return
-        val csd = payload.copyOfRange(4, payload.size)
+        // H.264 mantem o formato historico: CSD comeca em 0x00 (start code).
+        // HEVC (so' para apps que anunciaram "hevc") traz o marcador 0x01.
+        var codec = "h264"
+        var offset = 4
+        if ((payload[4].toInt() and 0xFF) == 1) {
+            if (payload.size < 6) return
+            codec = "hevc"
+            offset = 5
+        }
+        if (payload.size <= offset) return
+        val csd = payload.copyOfRange(offset, payload.size)
         synchronized(videoLock) {
-            pendingConfig = Triple(w, h, csd)
-            videoSink?.onVideoConfig(w, h, csd)
+            pendingConfig = PendingVideoConfig(w, h, csd, codec)
+            videoSink?.onVideoConfig(w, h, csd, codec)
         }
     }
 
@@ -696,7 +720,7 @@ class RemoteClient(
         }
     }
 
-    // ------------------------------------------------------------ sink H.264
+    // ------------------------------------------------------------ sink de video
 
     /**
      * Anexa o decoder (quando o TextureView fica pronto). Se o servidor ja
@@ -706,7 +730,9 @@ class RemoteClient(
     fun attachVideoSink(sink: VideoSink) {
         synchronized(videoLock) {
             videoSink = sink
-            pendingConfig?.let { (w, h, csd) -> sink.onVideoConfig(w, h, csd) }
+            pendingConfig?.let { p ->
+                sink.onVideoConfig(p.width, p.height, p.csd, p.codec)
+            }
         }
         requestKeyframe()
     }
@@ -726,6 +752,11 @@ class RemoteClient(
     /** Pede ao servidor para voltar ao JPEG (decoder recusou o stream). */
     fun requestJpeg() {
         sendInput("{\"t\":\"r\",\"video\":\"jpeg\"}")
+    }
+
+    /** Pede ao servidor para trocar para H.264 (fallback do HEVC). */
+    fun requestH264() {
+        sendInput("{\"t\":\"r\",\"video\":\"h264\"}")
     }
 
     /**

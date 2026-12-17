@@ -81,6 +81,7 @@ class FakeGrabber:
 
 class FakeServer:
     encoder = "h264_qsv"
+    encoder_hevc = "hevc_qsv"
     secure = None
     _input_at = 0.0
     _stats_payload = server.Server._stats_payload
@@ -116,8 +117,18 @@ def main() -> int:
     check("fila de envio", payload["queue"] == 1234)
     check("rtt recente", payload["rtt"] == 42.0)
     check("encoder", payload["enc"] == "h264_qsv")
+    check("codec", payload["codec"] == "h264")
     check("resolucao", (payload["w"], payload["h"]) == (1280, 720))
     check("contadores zerados", sessao.stat_frames == 0 and sessao.stat_bytes == 0)
+
+    sessao.video = "hevc"
+    payload = fake._stats_payload(conn, sessao, 1.0)
+    check("codec HEVC", payload["codec"] == "hevc")
+    check("encoder HEVC", payload["enc"] == "hevc_qsv")
+    sessao.video = "jpeg"
+    payload = fake._stats_payload(conn, sessao, 1.0)
+    check("JPEG nao anuncia encoder de video", payload["enc"] == "")
+    sessao.video = "h264"
 
     print("2) rtt velho vira -1")
     sessao.rtt_at = time.perf_counter() - 30

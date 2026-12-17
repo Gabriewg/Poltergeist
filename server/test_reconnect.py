@@ -179,7 +179,9 @@ async def test_cache_and_stream() -> None:
             async def _send_warning(self, conn, warning_seq, warning_sent):
                 return warning_seq, warning_sent
 
-        async def fake_encode(raw, width, fps, bitrate, force_key, low_latency=False):
+        async def fake_encode(
+            raw, width, fps, bitrate, force_key, low_latency=False, codec="h264"
+        ):
             await asyncio.sleep(0.05)
             return server.VideoChunk(
                 [b"\x00\x00\x00\x01\x65fresh"], None, True, 32, 18, 1.0

@@ -104,6 +104,270 @@ def main() -> int:
     _, opt_min = h264._options("h264_qsv", 2, low_latency=True)
     check("QSV latencia minima async_depth=1", opt_min["async_depth"] == "1")
 
+    print("1b) opcoes do HEVC")
+    pix_x265, opt_x265 = h264._options("libx265", 2)
+    check("x265 usa yuv420p", pix_x265 == "yuv420p")
+    check("x265 com intra-refresh", "intra-refresh=1" in opt_x265["x265-params"])
+    check("x265 com tune zerolatency", opt_x265.get("tune") == "zerolatency")
+    pix_hqsv, opt_hqsv = h264._options("hevc_qsv", 2, low_latency=False)
+    check("hevc_qsv usa nv12", pix_hqsv == "nv12")
+    check("hevc_qsv padrao async_depth=2", opt_hqsv["async_depth"] == "2")
+    check("hevc_qsv forced_idr", opt_hqsv.get("forced_idr") == "1")
+    _, opt_hmin = h264._options("hevc_qsv", 2, low_latency=True)
+    check("hevc_qsv latencia minima async_depth=1", opt_hmin["async_depth"] == "1")
+    check(
+        "candidatos HEVC incluem libx265",
+        "libx265" in h264.encoder_candidates("hevc")
+        and "libx265" not in h264.encoder_candidates("h264"),
+    )
+
+    print("1c) bitstream HEVC e compatibilidade H.264")
+    sc = b"\x00\x00\x00\x01"
+    vps = b"\x40\x01\x0c\x01"
+    sps = b"\x42\x01\x01\x01"
+    pps = b"\x44\x01\xc0\xf2"
+    idr = b"\x26\x01\xaf\x09"
+    trail = b"\x02\x01\x11\x22"
+    blob = sc + vps + sc + sps + sc + pps + sc + idr
+    check("tipos NAL HEVC (2 bytes)", h264.nal_types(blob, "hevc") == [32, 33, 34, 19])
+    csd_hevc = h264.extract_csd(blob, "hevc")
+    check(
+        "CSD HEVC = VPS+SPS+PPS Annex-B",
+        csd_hevc == sc + vps + sc + sps + sc + pps,
+    )
+    check("IRAP HEVC e' keyframe", h264.is_keyframe(sc + idr, "hevc"))
+    check("TRAIL HEVC nao e' keyframe", not h264.is_keyframe(sc + trail, "hevc"))
+    avcc = b"".join(len(n).to_bytes(2, "big") + n for n in (vps, sps, pps))
+    check("CSD HEVC de extradata AVCC", h264.extract_csd(avcc, "hevc") == csd_hevc)
+    hvcc = bytes([1]) + b"\x00" * 21 + bytes([3])
+    for t, n in ((32, vps), (33, sps), (34, pps)):
+        hvcc += bytes([0x80 | t]) + b"\x00\x01" + len(n).to_bytes(2, "big") + n
+    check("CSD HEVC de extradata hvcC", h264.extract_csd(hvcc, "hevc") == csd_hevc)
+
+    h_sps = b"\x67\x42\x00\x1f"
+    h_pps = b"\x68\xce\x3c\x80"
+    h_idr = b"\x65\x88\x84\x00"
+    h_blob = sc + h_sps + sc + h_pps + sc + h_idr
+    h_csd = h264.extract_csd(h_blob)
+    check("tipos NAL H.264 (1 byte)", h264.nal_types(h_blob) == [7, 8, 5])
+    check("CSD H.264 = SPS+PPS", h_csd == sc + h_sps + sc + h_pps)
+    check("IDR H.264 e' keyframe", h264.is_keyframe(sc + h_idr))
+    wh = (1280).to_bytes(2, "big") + (720).to_bytes(2, "big")
+    check("VIDEO_CONFIG H.264 mantem formato legado", h264.csd_for(1280, 720, h_csd) == wh + h_csd)
+    check(
+        "VIDEO_CONFIG HEVC leva marcador 0x01",
+        h264.csd_for(1280, 720, csd_hevc, codec="hevc") == wh + b"\x01" + csd_hevc,
+    )
+
+    print("1d) cache de keyframe separado por codec")
+    import server
+
+    class FakeVideoCodec:
+        def __init__(self, packet: bytes, csd: bytes) -> None:
+            self.packet = packet
+            self.csd: bytes | None = csd
+            self.configs: list[tuple] = []
+
+        def configure(self, width, height, fps, bitrate, low_latency=False) -> bool:
+            self.configs.append((width, height, fps, bitrate, low_latency))
+            return False
+
+        def encode(self, arr, is_bgr, *, force_key: bool = False):
+            return [self.packet]
+
+        def take_csd(self):
+            csd = self.csd
+            self.csd = None
+            return csd
+
+        def current_csd(self):
+            return sc + vps + sc + sps + sc + pps
+
+        def close(self) -> None:
+            pass
+
+    g = server.Grabber(use_gpu=False)
+    try:
+        g.h264_name = "libx264"
+        g.hevc_name = "hevc_qsv"
+        g._video = FakeVideoCodec(sc + idr, csd_hevc)  # type: ignore[assignment]
+        g._video_codec = "hevc"
+        raw = server.RawFrame(np.zeros((18, 32, 3), dtype=np.uint8), True, True, 0.0)
+        chunk = g._encode_h264(raw, 32, 30, 1_000_000, False, codec="hevc")
+        check("encode HEVC reconhece keyframe", chunk.keyframe is True)
+        check("encode HEVC entrega CSD", chunk.csd == csd_hevc)
+        check("cache HEVC disponivel", g.cached_keyframe(32, 18, codec="hevc") is not None)
+        check(
+            "cache HEVC nao vaza para H.264",
+            g.cached_keyframe(32, 18, codec="h264") is None,
+        )
+        check("cache HEVC guarda o codec", g._key_cache is not None and g._key_cache.get("codec") == "hevc")
+    finally:
+        g.close()
+
+    print("1e) negociacao HEVC (app novo vs antigo)")
+    check(
+        "ofertas normalizadas e sem duplicatas",
+        server._video_offers({"video": ["HEVC", "h264", "hevc", "jpeg", "bogus", 3]})
+        == ("hevc", "h264", "jpeg"),
+    )
+    check(
+        "app antigo so oferece h264",
+        server._offers_h264({"video": ["h264", "jpeg"]})
+        and not server._offers_codec({"video": ["h264", "jpeg"]}, "hevc"),
+    )
+    check("app sem campo video e' antigo", server._video_offers({}) == ())
+
+    class FakeEncoders:
+        def __init__(self, enc_h264=None, enc_hevc=None) -> None:
+            self.encoder = enc_h264
+            self.encoder_hevc = enc_hevc
+
+    choose = server.Server._choose_video
+    ambos = FakeEncoders("h264_qsv", "hevc_qsv")
+    so_h264 = FakeEncoders("h264_qsv", None)
+    so_hevc = FakeEncoders(None, "hevc_qsv")
+    nenhum = FakeEncoders(None, None)
+    novo = ("hevc", "h264", "jpeg")
+    antigo = ("h264", "jpeg")
+    check("auto prefere HEVC para app novo", choose(ambos, "auto", novo) == "hevc")
+    check("auto usa H.264 para app antigo", choose(ambos, "auto", antigo) == "h264")
+    check("auto sem encoder HEVC cai para H.264", choose(so_h264, "auto", novo) == "h264")
+    check("auto sem encoder H.264 usa HEVC", choose(so_hevc, "auto", novo) == "hevc")
+    check("auto sem encoder nenhum fica JPEG", choose(nenhum, "auto", novo) == "jpeg")
+    check("app antigo sem encoder fica JPEG", choose(ambos, "auto", ()) == "jpeg")
+    check("--video h264 forca H.264", choose(ambos, "h264", novo) == "h264")
+    check("--video jpeg forca JPEG", choose(ambos, "jpeg", novo) == "jpeg")
+    check("--video hevc usa HEVC para app novo", choose(ambos, "hevc", novo) == "hevc")
+    check("--video hevc cai para H.264 se precisa", choose(so_h264, "hevc", antigo) == "h264")
+
+    async def test_hevc_request() -> None:
+        class FakeGrabber:
+            def __init__(self) -> None:
+                self.invalidated = 0
+
+            async def stop_feeder_now(self) -> None:
+                pass
+
+        class FakeServer:
+            encoder = "h264_qsv"
+            encoder_hevc = "hevc_qsv"
+
+            def __init__(self) -> None:
+                self.invalidated = 0
+                self.grabber = server.Grabber(use_gpu=False)
+                self.grabber.invalidate_video = self._invalidate  # type: ignore[method-assign]
+
+            def _invalidate(self) -> None:
+                self.invalidated += 1
+
+            def _send_screen(self, conn, session, *, auto: bool = False) -> None:
+                pass
+
+        fake = FakeServer()
+        try:
+            sessao = server.Session(video="h264", video_offers=antigo)
+            await server.Server.handle_input(
+                fake, None, sessao, {"t": "r", "video": "hevc"}
+            )  # type: ignore[arg-type]
+            check("app antigo nunca recebe HEVC no request", sessao.video != "hevc")
+
+            fake.invalidated = 0
+            sessao = server.Session(video="h264", video_offers=novo)
+            await server.Server.handle_input(
+                fake, None, sessao, {"t": "r", "video": "hevc"}
+            )  # type: ignore[arg-type]
+            check("app novo troca para HEVC", sessao.video == "hevc")
+            check("troca de codec pede keyframe", sessao.key_request is True)
+            check("troca de codec invalida encoder", fake.invalidated == 1)
+        finally:
+            fake.grabber.close()
+
+    asyncio.run(test_hevc_request())
+
+    async def test_hevc_stream_fallback() -> None:
+        class StopTest(Exception):
+            pass
+
+        class FakeConn:
+            def __init__(self) -> None:
+                self.screens: list[dict] = []
+
+            async def send_json(self, mtype, obj, *, drain=True) -> None:
+                if mtype == server.MSG_SCREEN:
+                    self.screens.append(obj)
+
+        class FakeGrabber:
+            async def stop_feeder_now(self) -> None:
+                pass
+
+            def invalidate_video(self) -> None:
+                pass
+
+        class FakeServer:
+            encoder = "h264_qsv"
+            encoder_hevc = "hevc_qsv"
+            secure = None
+
+            def __init__(self) -> None:
+                self.grabber = FakeGrabber()
+                self.vistos: list[str] = []
+
+            def _screen_payload(self, session, monitors, *, auto=False):
+                return {
+                    "codec": session.video,
+                    "encoder": server._selected_encoder(self, session.video) or "",
+                }
+
+            async def _stream_h264(self, conn, session) -> None:
+                self.vistos.append(session.video)
+                if session.video == "hevc":
+                    raise server.VideoUnavailable("hevc falhou")
+                raise StopTest()
+
+        fake = FakeServer()
+        conn = FakeConn()
+        sessao = server.Session(video="hevc", video_offers=novo)
+        try:
+            await server.Server.stream(fake, conn, sessao)  # type: ignore[arg-type]
+        except StopTest:
+            pass
+        check("HEVC e' tentado primeiro", fake.vistos == ["hevc", "h264"])
+        check("falha do HEVC cai para H.264", sessao.video == "h264")
+        check(
+            "SCREEN avisa o codec novo",
+            bool(conn.screens)
+            and conn.screens[-1]["codec"] == "h264"
+            and conn.screens[-1]["encoder"] == "h264_qsv",
+        )
+
+    asyncio.run(test_hevc_stream_fallback())
+
+    if not h264.available() or "libx265" not in h264.av.codecs_available:
+        print("  (libx265 ausente; testes de encode HEVC pulados)")
+    else:
+        print("1f) encode HEVC real com libx265")
+        stream = h264.H264Stream("libx265", codec="hevc")
+        stream.configure(160, 90, 30, 800_000)
+        rng = np.random.default_rng(11)
+        keys = []
+        csd = None
+        for i in range(30):
+            arr = rng.integers(0, 255, (90, 160, 3), dtype=np.uint8)
+            pkts = stream.encode(arr, True, force_key=(i == 25))
+            if any(h264.is_keyframe(p, "hevc") for p in pkts):
+                keys.append(i)
+            if csd is None:
+                csd = stream.take_csd()
+        atual = stream.current_csd()
+        stream.close()
+        check("HEVC: keyframe so no inicio e no pedido", keys == [0, 25])
+        check(
+            "HEVC: CSD tem VPS+SPS+PPS",
+            csd is not None and h264.nal_types(csd, "hevc") == [32, 33, 34],
+        )
+        check("HEVC: current_csd continua disponivel", atual == csd)
+
     if not h264.available() or "libx264" not in h264.av.codecs_available:
         print("  (libx264 ausente; testes de encode pulados)")
     else:

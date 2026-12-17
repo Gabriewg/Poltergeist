@@ -170,7 +170,72 @@ ficou pendente. O roadmap oficial só é atualizado no `README.md` ao final da f
   - `server/test_pipeline.py` e `server/test_reconnect.py` ajustados à nova
     assinatura de `configure`/`encode`; ruff limpo.
 
-### 6.3 HEVC opcional — pendente
+### 6.3 HEVC opcional — concluído
+
+- **Servidor (`server/h264.py`)**
+  - `H264Stream` (nome histórico) passou a ser ciente de codec:
+    `H264Stream(nome, codec="h264"|"hevc")`, mantendo o default H.264. A
+    configuração continua a mesma 5-tupla, sem quebrar sessões existentes.
+  - Candidatos HEVC: `hevc_qsv`, `hevc_nvenc`, `hevc_amf` e `libx265`, com
+    detecção e cache separados por codec (`_detected["h264"]` /
+    `_detected["hevc"]`). `libx265` usa `ultrafast`, `zerolatency`,
+    `repeat-headers=1`, `scenecut=0` e `intra-refresh=1`; `hevc_qsv` usa
+    `veryfast`, `forced_idr=1` e `async_depth` 2 (1 no perfil de latência
+    mínima). VBV/CBR e `max_b_frames=0` valem para os dois codecs.
+  - Parser Annex-B agora entende NAL de 1 byte (H.264) e de 2 bytes (HEVC);
+    CSD HEVC = VPS (32) + SPS (33) + PPS (34), com suporte a extradata
+    Annex-B, AVCC e hvcC; keyframe HEVC = IRAP (tipos 16..23).
+  - `VIDEO_CONFIG` mantém o formato histórico no H.264
+    (`2 bytes w + 2 bytes h + SPS/PPS`); no HEVC vai
+    `2 bytes w + 2 bytes h + 0x01 + VPS/SPS/PPS`. Como apps antigos nunca
+    anunciam `hevc`, o marcador nunca chega a eles.
+  - Correção de robustez em `_nv12_from_i420` para alturas/formatos I420
+    devolvidos pelo OpenCV.
+- **Servidor (`server/server.py`)**
+  - `--video` aceita `auto|h264|hevc|jpeg` e `--encoder` aceita também os
+    quatro encoders HEVC. Em `auto`, HEVC é preferido quando o app oferece
+    `hevc` e há encoder HEVC; senão H.264; senão JPEG (comportamento de app
+    antigo inalterado).
+  - HELLO: `video` pode conter `"hevc"`; `Session.video_offers` guarda os
+    codecs anunciados. Pedido `{"t":"r","video":"hevc"}` só é aceito se o app
+    tiver anunciado suporte e existir encoder HEVC; apps antigos nunca recebem
+    HEVC.
+  - `Grabber`/`Session`/streams usam o codec ativo em todo o caminho
+    (`_encode_h264(..., codec=...)`), incluindo cache de keyframe (chave
+    separada por codec), reconfiguração ao trocar de codec e reconexão.
+  - Falha de HEVC em tempo de execução cai automaticamente para H.264 (se o
+    app suportar e houver encoder) e depois para JPEG, avisando o app por
+    `SCREEN`; `SCREEN`/`STATS` informam `codec` e o `encoder` do codec ativo
+    (em JPEG, `encoder` vazio).
+  - Logs e mensagens de stream mostram o codec real (`H.264`/`HEVC`).
+- **App Android**
+  - `H264Decoder.kt` foi substituído por `VideoDecoder.kt`, com MIME
+    `video/avc`/`video/hevc`; no HEVC o CSD é montado como VPS+SPS+PPS (cada
+    um com start code `00 00 00 01`) em `csd-0`, conforme o MediaCodec; H.264
+    mantém SPS/PPS em `csd-0`/`csd-1`.
+  - `RemoteClient` anuncia `hevc` no HELLO apenas se suportado, lê o marcador
+    `0x01` do `VIDEO_CONFIG` e guarda/repassa o codec junto da configuração
+    pendente. Novo `requestH264()` permite queda de HEVC para H.264.
+  - `MainActivity` detecta suporte a H.264 e HEVC, entra em modo de vídeo para
+    `codec == "hevc"`, troca o decoder para o codec do `SCREEN`/`VIDEO_CONFIG`,
+    e em falha de HEVC pede H.264 antes de cair para JPEG. Diagnóstico/status
+    mostram `HEVC`/`H.264`/`JPEG`.
+- **Testes**
+  - `server/test_encoder.py` ganhou opções HEVC (x265/`hevc_qsv`), parser NAL
+    de 2 bytes, CSD VPS+SPS+PPS (Annex-B/AVCC/hvcC), keyframe IRAP,
+    compatibilidade do `VIDEO_CONFIG` H.264/HEVC, cache por codec, negociação
+    novo/antigo, troca via `{"t":"r","video":"hevc"}`, queda HEVC → H.264 no
+    dispatcher e encode HEVC real com `libx265` (keyframe só no início e no
+    pedido).
+  - `server/test_stats.py` cobre `codec`/`enc` de HEVC e `enc` vazio em JPEG.
+  - `server/test_pipeline.py` e `server/test_reconnect.py` ajustados à nova
+    assinatura com `codec=`; ruff limpo; suíte do servidor passou;
+    `:app:compileDebugKotlin` passou.
+- **Observação**
+  - A disponibilidade de HEVC depende do aparelho Android (MediaCodec
+    `video/hevc`) e do encoder da máquina; quando falta algum dos dois, o
+    fluxo volta para H.264/JPEG sem intervenção. NVENC/AMF HEVC usam apenas o
+    mínimo de opções (não testáveis nesta máquina).
 
 ### 6.4 Conversão de cor mais rápida — pendente
 

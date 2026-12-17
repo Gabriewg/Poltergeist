@@ -328,12 +328,14 @@ class MainActivity : Activity(), RemoteView.Listener {
         clipHandler.postDelayed(clipPoll, 350)
     }
 
-    // video: H.264 via MediaCodec no TextureView, ou JPEG no RemoteView
+    // video: H.264/HEVC via MediaCodec no TextureView, ou JPEG no RemoteView
     private var h264Supported = false
+    private var hevcSupported = false
     private var videoMode = false
+    private var videoCodec = "h264"
     private var videoWidth = 0
     private var videoHeight = 0
-    private var decoder: H264Decoder? = null
+    private var decoder: VideoDecoder? = null
     private var surfaceTexture: SurfaceTexture? = null
     private var pendingPair: Pairing.Info? = null
     private val REQ_CAMERA = 1001
@@ -358,12 +360,12 @@ class MainActivity : Activity(), RemoteView.Listener {
      * recebeu o VIDEO_CONFIG (rede ou UI); o `enqueue` so empilha, sem bloquear
      * a leitura do socket.
      */
-    private val h264Sink = object : RemoteClient.VideoSink {
-        override fun onVideoConfig(width: Int, height: Int, csd: ByteArray) {
+    private val videoSink = object : RemoteClient.VideoSink {
+        override fun onVideoConfig(width: Int, height: Int, csd: ByteArray, codec: String) {
             ui.post {
                 // Sempre volta ao video externo: o servidor usa JPEG cru no UAC
-                // e retoma o H.264 depois; o `setExternalVideo` idempotente
-                // desfaz o ultimo bitmap de UAC que ficaria por cima.
+                // e retoma o video codificado depois; o `setExternalVideo`
+                // idempotente desfaz o ultimo bitmap de UAC que ficaria por cima.
                 if (videoMode && width > 0 && height > 0) {
                     videoWidth = width
                     videoHeight = height
@@ -372,9 +374,9 @@ class MainActivity : Activity(), RemoteView.Listener {
             }
             val d = decoder ?: return
             try {
-                d.configure(width, height, csd)
+                d.configure(width, height, csd, codec)
             } catch (_: Exception) {
-                ui.post { fallbackToJpeg() }
+                ui.post { handleDecoderFailure(codec) }
             }
         }
 
@@ -423,8 +425,9 @@ class MainActivity : Activity(), RemoteView.Listener {
         remoteView.mode = prefs.getInt("mode", RemoteView.MODE_ABS)
         updateModeLabel()
 
-        // H.264: o TextureView fica atras e recebe a mesma matriz de zoom/pan.
-        h264Supported = H264Decoder.isSupported()
+        // H.264/HEVC: o TextureView fica atras e recebe a mesma matriz de zoom/pan.
+        h264Supported = VideoDecoder.isSupported(VideoDecoder.CODEC_H264)
+        hevcSupported = VideoDecoder.isSupported(VideoDecoder.CODEC_HEVC)
         remoteView.videoTransform = { matrix ->
             videoSurface.setTransform(matrix)
             // O layer do TextureView so' e' recomposto quando um quadro novo
@@ -1730,6 +1733,7 @@ class MainActivity : Activity(), RemoteView.Listener {
             pairToken, device?.first, device?.second
         )
         c.offerH264 = h264Supported
+        c.offerHevc = hevcSupported
         c.clipAuto = clipAuto
         c.lowLatency = lowLatency
         c.listener = object : RemoteClient.Listener {
@@ -1834,10 +1838,11 @@ class MainActivity : Activity(), RemoteView.Listener {
                 updateUacModeBanner()
 
                 val codec = info.optString("codec", "jpeg")
-                if (codec == "h264") {
-                    enterH264(
+                if (codec == "h264" || codec == "hevc") {
+                    enterVideo(
                         info.optInt("vw", info.optInt("w", 0)),
-                        info.optInt("vh", info.optInt("h", 0))
+                        info.optInt("vh", info.optInt("h", 0)),
+                        codec
                     )
                 } else {
                     enterJpegMode(false)
@@ -2068,9 +2073,17 @@ class MainActivity : Activity(), RemoteView.Listener {
         updateStatus()
     }
 
-    // ------------------------------------------------------------ video H.264
+    // ------------------------------------------------------------ video H.264/HEVC
 
-    private fun enterH264(width: Int, height: Int) {
+    private fun codecLabel(codec: String = videoCodec): String =
+        if (codec == VideoDecoder.CODEC_HEVC) "HEVC" else "H.264"
+
+    private fun enterVideo(width: Int, height: Int, codec: String) {
+        videoCodec = if (codec == VideoDecoder.CODEC_HEVC) {
+            VideoDecoder.CODEC_HEVC
+        } else {
+            VideoDecoder.CODEC_H264
+        }
         videoMode = true
         if (width > 0 && height > 0 && (width != videoWidth || height != videoHeight)) {
             videoWidth = width
@@ -2087,7 +2100,7 @@ class MainActivity : Activity(), RemoteView.Listener {
         val c = client ?: return
         val st = surfaceTexture ?: return
         if (decoder == null) {
-            decoder = H264Decoder(st, { client?.requestKeyframe() }) { w, h ->
+            decoder = VideoDecoder(st, { client?.requestKeyframe() }) { w, h ->
                 ui.post {
                     if (videoMode && w > 0 && h > 0 &&
                         (w != videoWidth || h != videoHeight)
@@ -2099,7 +2112,7 @@ class MainActivity : Activity(), RemoteView.Listener {
                 }
             }
         }
-        c.attachVideoSink(h264Sink)
+        c.attachVideoSink(videoSink)
     }
 
     /**
@@ -2120,15 +2133,29 @@ class MainActivity : Activity(), RemoteView.Listener {
         if (notifyServer && estava) client?.requestJpeg()
     }
 
+    /**
+     * Decoder recusou a configuracao. HEVC e' opcional: tenta H.264 antes de
+     * cair para JPEG (o servidor troca e manda SCREEN + VIDEO_CONFIG novos).
+     */
+    private fun handleDecoderFailure(codec: String) {
+        if (!videoMode) return
+        if (codec == VideoDecoder.CODEC_HEVC && h264Supported) {
+            client?.requestH264()
+        } else {
+            fallbackToJpeg()
+        }
+    }
+
     private fun fallbackToJpeg() {
         if (!videoMode) return
         enterJpegMode(true)
-        toast("H.264 indisponível neste aparelho; usando JPEG")
+        toast("Vídeo (H.264/HEVC) indisponível neste aparelho; usando JPEG")
     }
 
     /** Limpa decoder/Surface ao sair da sessao (desconexao, erro, troca de PC). */
     private fun resetVideo() {
         videoMode = false
+        videoCodec = VideoDecoder.CODEC_H264
         videoWidth = 0
         videoHeight = 0
         decoder?.stop()
@@ -2301,7 +2328,7 @@ class MainActivity : Activity(), RemoteView.Listener {
         if (!connected) return
         val d = diagInfo
         val sb = StringBuilder()
-        val codec = if (videoMode) "H.264" else "JPEG"
+        val codec = if (videoMode) codecLabel() else "JPEG"
         val enc = serverEncoder.ifEmpty { "?" }
         sb.appendLine("Video: $codec ($enc) ${serverVw}x${serverVh}")
         if (d != null) {
@@ -2341,7 +2368,7 @@ class MainActivity : Activity(), RemoteView.Listener {
         if (!connected) return
         val parts = ArrayList<String>(4)
         if (deviceName.isNotEmpty()) parts.add(deviceName)
-        parts.add(if (videoMode) "H.264" else "JPEG")
+        parts.add(if (videoMode) codecLabel() else "JPEG")
         if (videoMode && requestedFps > 0) {
             // fps real / fps pedido: deixa claro quando o PC nao acompanha.
             parts.add("$fpsNow/$requestedFps fps")

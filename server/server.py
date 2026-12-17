@@ -24,7 +24,12 @@ Protocolo (os dois sentidos): [4 bytes tamanho][1 byte tipo][payload]
   0x15 CHALLENGE: JSON {"nonce","salt","iter","kdf"} enviado antes do HELLO
   0x16 PAIR_OK  : JSON {"id","key","name"} apos pareamento por QR (so uma vez)
   0x17 VIDEO_H264: 2 bytes cursorX + 2 bytes cursorY + 1 byte flags + Annex-B
-  0x18 VIDEO_CFG : 2 bytes largura + 2 bytes altura + SPS/PPS (Annex-B)
+                  (o mesmo tipo carrega H.264 ou HEVC; o codec vem do SCREEN
+                  e do marcador opcional no VIDEO_CFG)
+  0x18 VIDEO_CFG : 2 bytes largura + 2 bytes altura + CSD (Annex-B);
+                  H.264: SPS+PPS (formato historico, sem marcador);
+                  HEVC : byte 0x01 + VPS+SPS+PPS (so' para apps que anunciam
+                  "hevc" no HELLO; apps antigos nunca recebem)
   0x19 FILE_READY: JSON do canal de arquivos (limite, chunk, pasta de destino)
   0x1A CLIP     : JSON {"text":...} nos dois sentidos; {"pull":true} pede ao PC;
                   {"auto":bool} liga/desliga a sincronizacao automatica
@@ -43,8 +48,11 @@ o backlog e o controle de fluxo do video nunca sao afetados. App antigo e
 servidor antigo continuam exatamente como antes.
 
 Quando o app anuncia "h264" no HELLO e ha encoder disponivel, o video sai em
-H.264 (0x17/0x18) em vez de JPEG (0x01). App antigo, servidor sem PyAV ou
-encoder indisponivel continuam no JPEG, sem mudanca de comportamento.
+H.264 (0x17/0x18) em vez de JPEG (0x01). Se o app tambem anunciar "hevc" e o
+servidor tiver encoder HEVC (e nao estiver em --video h264/jpeg), o HEVC e'
+preferido, com queda automatica para H.264 e depois JPEG. App antigo, servidor
+sem PyAV ou encoder indisponivel continuam no JPEG, sem mudanca de
+comportamento.
 
 O PIN nunca trafega: o servidor manda um nonce novo a cada conexao e o app
 responde com HMAC-SHA256(chave_derivada_do_PIN, nonce). O pin.txt guarda apenas
@@ -352,7 +360,7 @@ class RawFrame:
 
 
 class VideoUnavailable(RuntimeError):
-    """O encoder H.264 falhou; a sessao deve voltar para JPEG."""
+    """O encoder de video (H.264/HEVC) falhou; a sessao deve cair de codec."""
 
 
 class Grabber:
@@ -409,10 +417,13 @@ class Grabber:
         self.backend = "gdi" if self._gpu_disabled else "dxgi"
         self._cache: bytes | None = None
         self._cache_kw: tuple[int, int] = (0, 0)
-        # H.264: um encoder por Grabber, sempre usado na thread do pool.
-        # `h264_name` e' definido pelo servidor (None = so JPEG).
+        # H.264/HEVC: um encoder por Grabber, sempre usado na thread do pool.
+        # `h264_name`/`hevc_name` sao definidos pelo servidor (None = sem o
+        # codec). O stream ativo escolhe o codec via `codec=` no encode.
         self.h264_name: str | None = None
+        self.hevc_name: str | None = None
         self._video = None
+        self._video_codec: str | None = None
         self._last_arr = None
         self._last_is_bgr = True
         # Depois de um erro do DXGI (ACCESS_LOST quando o Windows troca para a
@@ -490,6 +501,7 @@ class Grabber:
             except Exception:  # noqa: BLE001
                 pass
             self._video = None
+        self._video_codec = None
 
     def _release(self) -> None:
         self._drop_camera()
@@ -824,15 +836,21 @@ class Grabber:
             self._feeder_notify = None
 
     def cached_keyframe(
-        self, width: int, height: int, max_age: float = KEY_CACHE_AGE
+        self,
+        width: int,
+        height: int,
+        max_age: float = KEY_CACHE_AGE,
+        codec: str = "h264",
     ) -> tuple[list[bytes], bytes] | None:
-        """Ultimo IDR + CSD, se ainda for recente e da mesma resolucao."""
+        """Ultimo IDR/IRAP + CSD, se ainda for recente, da resolucao e codec."""
         cache = self._key_cache
         if not cache:
             return None
         if time.monotonic() - cache["at"] > max_age:
             return None
         if abs(cache["width"] - width) > 2 or abs(cache["height"] - height) > 2:
+            return None
+        if cache.get("codec", "h264") != codec:
             return None
         csd = cache.get("csd")
         packets = cache.get("packets")
@@ -885,6 +903,7 @@ class Grabber:
         bitrate: int,
         force_key: bool,
         low_latency: bool = False,
+        codec: str = "h264",
     ) -> VideoChunk:
         loop = asyncio.get_running_loop()
         return await loop.run_in_executor(
@@ -896,6 +915,7 @@ class Grabber:
             bitrate,
             force_key,
             low_latency,
+            codec,
         )
 
     def _feed_loop(self, gen: int, stop: threading.Event) -> None:
@@ -994,6 +1014,7 @@ class Grabber:
             if self._video is not None:
                 self._video.close()
                 self._video = None
+            self._video_codec = None
 
         try:
             self._enc_pool.submit(_drop).result(5)
@@ -1251,8 +1272,11 @@ class Grabber:
         bitrate: int,
         force_key: bool,
         low_latency: bool = False,
+        codec: str = "h264",
     ) -> VideoChunk:
         t0 = time.perf_counter()
+        codec = codec if codec in ("h264", "hevc") else "h264"
+        rotulo = "HEVC" if codec == "hevc" else "H.264"
         arr, is_bgr, mudou = raw.arr, raw.is_bgr, raw.changed
         if not mudou:
             if force_key and self._last_arr is not None:
@@ -1264,11 +1288,23 @@ class Grabber:
 
         if arr is None:
             return VideoChunk([], None, False, 0, 0, (time.perf_counter() - t0) * 1000.0)
-        if self.h264_name is None or h264 is None:
-            raise VideoUnavailable("encoder H.264 indisponivel")
+        nome_encoder = self.hevc_name if codec == "hevc" else self.h264_name
+        if nome_encoder is None or h264 is None:
+            raise VideoUnavailable(f"encoder {rotulo} indisponivel")
 
+        if (
+            self._video is not None
+            and self._video_codec is not None
+            and self._video_codec != codec
+        ):
+            # Sessao mudou de codec (HEVC <-> H.264): o stream antigo nao serve.
+            self._release_encoder()
+            self._key_cache = None
         if self._video is None:
-            self._video = h264.H264Stream(self.h264_name)
+            self._video = h264.H264Stream(nome_encoder, codec=codec)
+            self._video_codec = codec
+        elif self._video_codec is None:
+            self._video_codec = codec
 
         src_h, src_w = arr.shape[:2]
         out_w = width if 0 < width < src_w else src_w
@@ -1276,7 +1312,7 @@ class Grabber:
         out_h = int(round(src_h * out_w / max(1, src_w)))
         out_h -= out_h % 2
         if out_w < 16 or out_h < 16:
-            raise VideoUnavailable(f"resolucao H.264 invalida ({out_w}x{out_h})")
+            raise VideoUnavailable(f"resolucao de video invalida ({out_w}x{out_h})")
 
         try:
             reconfigurou = self._video.configure(
@@ -1286,21 +1322,22 @@ class Grabber:
                 self.reset_cache()
             packets = self._video.encode(arr, is_bgr, force_key=force_key)
             if force_key:
-                # QSV com async_depth=2 devolve o IDR alguns quadros depois:
-                # repete o mesmo quadro ate' o keyframe sair (no maximo 3).
+                # QSV com async_depth=2 devolve o keyframe alguns quadros
+                # depois: repete o mesmo quadro ate' ele sair (no maximo 3).
                 for _ in range(3):
-                    if any(h264.is_keyframe(p) for p in packets):
+                    if any(h264.is_keyframe(p, codec) for p in packets):
                         break
                     packets += self._video.encode(arr, is_bgr, force_key=True)
         except Exception as exc:  # noqa: BLE001
-            raise VideoUnavailable(f"falha ao codificar H.264: {exc!r}") from exc
+            raise VideoUnavailable(f"falha ao codificar {rotulo}: {exc!r}") from exc
 
         csd = self._video.take_csd()
-        key = any(h264.is_keyframe(p) for p in packets)
+        key = any(h264.is_keyframe(p, codec) for p in packets)
         if key:
-            # Guarda do IDR em diante: o primeiro pacote pode ser um P-frame
-            # atrasado da fila assincrona do QSV, que nao serve de referencia.
-            idx = next(i for i, p in enumerate(packets) if h264.is_keyframe(p))
+            # Guarda do IDR/IRAP em diante: o primeiro pacote pode ser um
+            # P-frame atrasado da fila assincrona do QSV, que nao serve de
+            # referencia.
+            idx = next(i for i, p in enumerate(packets) if h264.is_keyframe(p, codec))
             csd_now = csd or self._video.current_csd()
             if csd_now:
                 self._key_cache = {
@@ -1308,6 +1345,7 @@ class Grabber:
                     "csd": csd_now,
                     "width": out_w,
                     "height": out_h,
+                    "codec": codec,
                     "at": time.monotonic(),
                 }
         elif reconfigurou:
@@ -1474,7 +1512,8 @@ class Session:
     quality: int = 70
     fps: int = 30
     monitor: int = 1
-    video: str = "jpeg"          # "h264" ou "jpeg"
+    video: str = "jpeg"          # "h264", "hevc" ou "jpeg"
+    video_offers: tuple[str, ...] = ()  # codecs anunciados pelo app no HELLO
     low_latency: bool = False    # perfil "Latencia minima" (encoder sem fila)
     bitrate: int = 4_000_000
     preset_width: int = 0        # largura pedida pelo app (topo da escada)
@@ -1549,12 +1588,41 @@ def _mod_list(value: object) -> list[str]:
     return limpos
 
 
-def _offers_h264(hello: dict) -> bool:
-    """O app anunciou suporte a H.264? (apps antigos nao mandam `video`)."""
+def _video_offers(hello: dict) -> tuple[str, ...]:
+    """Codecs de video anunciados pelo app no HELLO, sem duplicatas."""
     offered = hello.get("video")
     if not isinstance(offered, list):
-        return False
-    return any(str(item).strip().lower() == "h264" for item in offered)
+        return ()
+    codecs: list[str] = []
+    for item in offered:
+        if isinstance(item, str):
+            codec = item.strip().lower()
+            if codec in ("h264", "hevc", "jpeg") and codec not in codecs:
+                codecs.append(codec)
+    return tuple(codecs)
+
+
+def _offers_codec(hello: dict, codec: str) -> bool:
+    """O app anunciou suporte a este codec? (apps antigos nao mandam `video`)."""
+    return codec in _video_offers(hello)
+
+
+def _offers_h264(hello: dict) -> bool:
+    """O app anunciou suporte a H.264? (mantido para compatibilidade)."""
+    return _offers_codec(hello, "h264")
+
+
+def _selected_encoder(server: object, codec: str) -> str | None:
+    """Nome do encoder escolhido para o codec (ou None se indisponivel)."""
+    if codec == "hevc":
+        return getattr(server, "encoder_hevc", None)
+    if codec == "h264":
+        return getattr(server, "encoder", None)
+    return None
+
+
+def _codec_label(codec: str) -> str:
+    return "HEVC" if codec == "hevc" else "H.264"
 
 
 MOD_KEYS = ("ctrl", "alt", "shift", "win")
@@ -1641,16 +1709,36 @@ class Server:
         self.tls_enabled = tls_enabled
         self.grabber = Grabber(use_gpu=not args.no_gpu)
         self.grabber.monitor_index = args.monitor
-        # Encoder H.264: detectado uma vez, usado por todas as sessoes. Sem
-        # PyAV/encoder (ou com --video jpeg) o video continua em JPEG.
+        # Encoders de video: detectados uma vez, usados por todas as sessoes.
+        # Sem PyAV/encoder (ou com --video jpeg) o video continua em JPEG.
+        # `encoder` e' o H.264 (nome historico); `encoder_hevc` e' o opcional.
         self.encoder: str | None = None
-        if h264 is not None and getattr(args, "video", "auto") != "jpeg":
-            try:
-                self.encoder = h264.detect(getattr(args, "encoder", "auto"))
-            except Exception as exc:  # noqa: BLE001
-                log(f"aviso: deteccao do H.264 falhou ({exc!r})")
-                self.encoder = None
+        self.encoder_hevc: str | None = None
+        pref_video = str(getattr(args, "video", "auto") or "auto").strip().lower()
+        pref_encoder = str(getattr(args, "encoder", "auto") or "auto")
+        if h264 is not None and pref_video != "jpeg":
+            h264_pref = (
+                pref_encoder if pref_encoder in h264.ENCODER_CANDIDATES else "auto"
+            )
+            hevc_pref = (
+                pref_encoder
+                if pref_encoder in h264.HEVC_ENCODER_CANDIDATES
+                else "auto"
+            )
+            if pref_video in ("auto", "h264", "hevc"):
+                try:
+                    self.encoder = h264.detect(h264_pref, codec="h264")
+                except Exception as exc:  # noqa: BLE001
+                    log(f"aviso: deteccao do H.264 falhou ({exc!r})")
+                    self.encoder = None
+            if pref_video in ("auto", "hevc"):
+                try:
+                    self.encoder_hevc = h264.detect(hevc_pref, codec="hevc")
+                except Exception as exc:  # noqa: BLE001
+                    log(f"aviso: deteccao do HEVC falhou ({exc!r})")
+                    self.encoder_hevc = None
         self.grabber.h264_name = self.encoder
+        self.grabber.hevc_name = self.encoder_hevc
         self.mouse = wininput.Mouse()
         self.keyboard = wininput.Keyboard()
         # Instante da ultima entrada: usado so' para medir a latencia da
@@ -2014,6 +2102,24 @@ class Server:
         out_h = max(16, cls._even(int(round(src_h * out_w / src_w))))
         return out_w, out_h
 
+    def _choose_video(self, pref: str, offers: tuple[str, ...]) -> str:
+        """Codec inicial: HEVC quando app/servidor aceitam, senao H.264/JPEG."""
+        pref = str(pref or "auto").strip().lower()
+        if pref == "jpeg":
+            return "jpeg"
+        tem_h264 = _selected_encoder(self, "h264") is not None
+        tem_hevc = _selected_encoder(self, "hevc") is not None
+        if pref == "h264":
+            return "h264" if tem_h264 and "h264" in offers else "jpeg"
+        # auto (e hevc, que tambem aceita cair para H.264): o HEVC so' e'
+        # escolhido se o app anunciou "hevc" e existe encoder na maquina.
+        if pref in ("auto", "hevc"):
+            if tem_hevc and "hevc" in offers:
+                return "hevc"
+            if tem_h264 and "h264" in offers:
+                return "h264"
+        return "jpeg"
+
     def _screen_payload(
         self, session: Session, monitors: list[dict], *, auto: bool = False
     ) -> dict:
@@ -2042,7 +2148,7 @@ class Server:
             "monitors": max(0, len(monitors) - 1),
             "tls": self.tls_enabled,
             "codec": session.video,
-            "encoder": self.encoder or "",
+            "encoder": _selected_encoder(self, session.video) or "",
             "fps": session.fps,
             "bitrate": session.bitrate,
             "vw": view_w,
@@ -2208,33 +2314,47 @@ class Server:
             pass
 
     async def stream(self, conn: Conn, session: Session) -> None:
-        """Escolhe H.264 ou JPEG e mantem o video ate' a conexao cair.
+        """Escolhe H.264/HEVC ou JPEG e mantem o video ate' a conexao cair.
 
-        Se o encoder H.264 falhar no meio da sessao (driver/GPU), a sessao cai
-        automaticamente para JPEG e o app e' avisado por SCREEN.
+        Se o encoder falhar no meio da sessao (driver/GPU), a sessao cai
+        automaticamente: HEVC tenta H.264 (se o app suportar) e depois JPEG;
+        H.264 vai para JPEG. O app e' avisado por SCREEN.
         """
         while True:
             # UAC: o quadro vem do agente em JPEG, mesmo que o app tenha
-            # escolhido H.264. Ao voltar ao desktop normal, o codec preferido
-            # e' retomado (o encoder recebe um keyframe novo).
+            # escolhido H.264/HEVC. Ao voltar ao desktop normal, o codec
+            # preferido e' retomado (o encoder recebe um keyframe novo).
             if self.secure is not None and self.secure.video_active():
                 await self._stream_jpeg(conn, session, force_secure=True)
                 continue
-            if session.video == "h264" and self.encoder is not None:
+            codec = session.video
+            if codec in ("h264", "hevc") and _selected_encoder(self, codec) is not None:
                 try:
                     await self._stream_h264(conn, session)
                 except VideoUnavailable as exc:
-                    log(f"video H.264 falhou ({exc}); continuando em JPEG")
-                    session.video = "jpeg"
+                    rotulo = _codec_label(codec)
+                    # HEVC e' opcional: se falhou, tenta H.264 antes do JPEG.
+                    proximo = "jpeg"
+                    if (
+                        codec == "hevc"
+                        and "h264" in session.video_offers
+                        and _selected_encoder(self, "h264") is not None
+                    ):
+                        proximo = "h264"
+                    if proximo == "h264":
+                        log(f"video {rotulo} falhou ({exc}); tentando H.264")
+                    else:
+                        log(f"video {rotulo} falhou ({exc}); continuando em JPEG")
+                    session.video = proximo
                     try:
                         await self.grabber.stop_feeder_now()
-                    except Exception:  # noqa: BLE001 - segue em JPEG de qualquer jeito
+                    except Exception:  # noqa: BLE001 - segue no fallback de qualquer jeito
                         pass
                     try:
                         await asyncio.wait_for(
                             asyncio.to_thread(self.grabber.invalidate_video), timeout=6.0
                         )
-                    except Exception:  # noqa: BLE001 - segue em JPEG de qualquer jeito
+                    except Exception:  # noqa: BLE001 - segue de qualquer jeito
                         pass
                     try:
                         await conn.send_json(
@@ -2245,7 +2365,7 @@ class Server:
                     except (ConnectionError, OSError):
                         return
                     continue
-                # Saiu do loop H.264: o app pediu JPEG (`{"t":"r","video":"jpeg"}`).
+                # Saiu do loop de video: o app pediu outro codec/JPEG.
                 continue
             await self._stream_jpeg(conn, session)
 
@@ -2292,8 +2412,10 @@ class Server:
             ):
                 # O UAC terminou: o dispatcher retoma o codec preferido.
                 return
-            if not force_secure and session.video == "h264" and self.encoder is not None:
-                # O app pediu H.264: volta para o dispatcher de codec.
+            if not force_secure and session.video in ("h264", "hevc") and (
+                _selected_encoder(self, session.video) is not None
+            ):
+                # O app pediu H.264/HEVC: volta para o dispatcher de codec.
                 return
             t0 = time.perf_counter()
             # O preset pode mudar em tempo real (`{"t":"r","fps":...}`): reler
@@ -2410,7 +2532,10 @@ class Server:
             await asyncio.sleep(wait if wait > 0 else 0.01)
 
     async def _stream_h264(self, conn: Conn, session: Session) -> None:
-        """Video H.264: captura sobreposta ao encode, sempre no quadro mais novo."""
+        """Video H.264/HEVC: captura sobreposta ao encode, sempre no quadro mais novo."""
+        codec = session.video if session.video in ("h264", "hevc") else "h264"
+        rotulo = _codec_label(codec)
+        encoder_name = _selected_encoder(self, codec) or "auto"
         interval = 1.0 / max(1, session.fps)
         frames = 0
         mark = time.perf_counter()
@@ -2437,7 +2562,7 @@ class Server:
         ultimo_pacote = time.perf_counter()
 
         log(
-            f"video H.264: {self.encoder} | {session.width}px "
+            f"video {rotulo}: {encoder_name} | {session.width}px "
             f"{session.fps}fps {session.bitrate // 1000} kbps"
         )
         # Consome o quadro mais novo deixado pela thread de captura. Se ela ja'
@@ -2482,7 +2607,7 @@ class Server:
                 try:
                     mon = session.monitors[session.monitor]
                     vw, vh = self._target_size(session, mon)
-                    cached = self.grabber.cached_keyframe(vw, vh)
+                    cached = self.grabber.cached_keyframe(vw, vh, codec=codec)
                 except Exception:  # noqa: BLE001 - cache e' opcional
                     cached = None
                 if cached is not None and h264 is not None:
@@ -2490,7 +2615,7 @@ class Server:
                     nx, ny = self._cursor_norm(self.grabber.bbox)
                     await conn.send(
                         MSG_VIDEO_CONFIG,
-                        h264.csd_for(vw, vh, csd),
+                        h264.csd_for(vw, vh, csd, codec=codec),
                         drain=False,
                     )
                     header = struct.pack(">HHB", nx, ny, 1)
@@ -2500,8 +2625,8 @@ class Server:
                     ultimo_pacote = time.perf_counter()
 
             while True:
-                if session.video != "h264":
-                    # O app pediu JPEG: sai para o dispatcher trocar de codec.
+                if session.video != codec:
+                    # O app pediu outro codec/JPEG: sai para o dispatcher trocar.
                     return
                 if self.secure is not None and self.secure.video_active():
                     # UAC: o dispatcher passa a usar os quadros do agente.
@@ -2595,6 +2720,7 @@ class Server:
                             session.bitrate,
                             force_key,
                             low_latency=session.low_latency,
+                            codec=codec,
                         ),
                         timeout=CAPTURE_TIMEOUT,
                     )
@@ -2604,7 +2730,7 @@ class Server:
                     erros_encode += 1
                     if erros_encode >= 3:
                         raise VideoUnavailable(
-                            "encoder H.264 parou de responder"
+                            f"encoder {rotulo} parou de responder"
                         ) from None
                     force_key = True
                     continue
@@ -2617,7 +2743,7 @@ class Server:
                     key_idx = None
                     if h264 is not None:
                         for i, pacote in enumerate(chunk.packets):
-                            if h264.is_keyframe(pacote):
+                            if h264.is_keyframe(pacote, codec):
                                 key_idx = i
                                 break
                     if key_idx is None:
@@ -2640,7 +2766,7 @@ class Server:
                 if csd is not None and h264 is not None and chunk.width >= 16:
                     await conn.send(
                         MSG_VIDEO_CONFIG,
-                        h264.csd_for(chunk.width, chunk.height, csd),
+                        h264.csd_for(chunk.width, chunk.height, csd, codec=codec),
                         drain=False,
                     )
                     resend_csd = False
@@ -2682,7 +2808,7 @@ class Server:
                         elapsed = time.perf_counter() - mark
                         kb = bytes_bloco / 1024
                         log(
-                            f"video H.264: {frames / max(elapsed, 0.001):4.1f} fps "
+                            f"video {rotulo}: {frames / max(elapsed, 0.001):4.1f} fps "
                             f"| {chunk.width}x{chunk.height} "
                             f"| {self.grabber.backend} "
                             f"| {chunk.work_ms:4.1f} ms | {kb:5.1f} KB/bloco"
@@ -2777,7 +2903,7 @@ class Server:
             # Troca para JPEG/UAC encerra na hora (o pool/GDI precisa da
             # camera); queda de conexao mantem a captura viva pela graca para
             # a reconexao sair no primeiro quadro.
-            keep_alive = session.video == "h264" and not (
+            keep_alive = session.video == codec and not (
                 self.secure is not None and self.secure.video_active()
             )
             await self.grabber.release_h264_feeder(
@@ -2873,7 +2999,7 @@ class Server:
             "queue": conn.backlog(),
             "rtt": round(rtt, 1),
             "codec": session.video,
-            "enc": self.encoder or "",
+            "enc": _selected_encoder(self, session.video) or "",
             "w": vw,
             "h": vh,
         }
@@ -3072,9 +3198,15 @@ class Server:
             novo_video = None
             if "video" in msg:
                 escolha = str(msg["video"]).strip().lower()
-                if escolha not in ("h264", "jpeg"):
+                if escolha not in ("h264", "hevc", "jpeg"):
                     escolha = ""
-                if escolha == "h264" and self.encoder is None:
+                if escolha == "h264" and _selected_encoder(self, "h264") is None:
+                    escolha = "jpeg"
+                if escolha == "hevc" and (
+                    _selected_encoder(self, "hevc") is None
+                    or "hevc" not in session.video_offers
+                ):
+                    # HEVC nunca vai para app que nao anunciou suporte no HELLO.
                     escolha = "jpeg"
                 if escolha and escolha != session.video:
                     session.video = escolha
@@ -3119,7 +3251,7 @@ class Server:
                     pass
                 log(f"codec alterado para {novo_video}")
             self._send_screen(conn, session)
-        elif kind == "key":  # pede um keyframe (IDR) ao encoder H.264
+        elif kind == "key":  # pede um keyframe (IDR/IRAP) ao encoder de video
             session.key_request = True
         elif kind == "display":  # apaga/acende o monitor fisico do PC
             off = bool(msg.get("off", True))
@@ -3596,13 +3728,13 @@ class Server:
                 in ("min", "minimum", "low")
                 or hello.get("low_latency") is True
             )
-            # H.264 so quando o app anuncia suporte E existe encoder. Qualquer
-            # outro caso (app antigo, PyAV ausente, --video jpeg) fica em JPEG.
-            pref = getattr(self.args, "video", "auto")
-            if pref != "jpeg" and self.encoder is not None and _offers_h264(hello):
-                session.video = "h264"
-            else:
-                session.video = "jpeg"
+            # H.264/HEVC so' quando o app anuncia suporte E existe encoder.
+            # Qualquer outro caso (app antigo, PyAV ausente, --video jpeg) fica
+            # em JPEG. Apps antigos nunca anunciam "hevc", entao nunca recebem.
+            session.video_offers = _video_offers(hello)
+            session.video = self._choose_video(
+                getattr(self.args, "video", "auto"), session.video_offers
+            )
 
             session_key = self._session_started(session.name, ip)
             # Enquanto houver sessao, o PC nao suspende nem apaga o monitor por
@@ -3647,9 +3779,10 @@ class Server:
                 f"app conectado: {session.name} ({ip}) | {session.width}px "
                 f"q{session.quality} {session.fps}fps | video {session.video}"
             )
-            if session.video == "h264":
+            if session.video in ("h264", "hevc"):
                 log(
-                    f"video H.264 ativo ({self.encoder}) a "
+                    f"video {_codec_label(session.video)} ativo "
+                    f"({_selected_encoder(self, session.video)}) a "
                     f"{session.bitrate // 1000} kbps"
                 )
 
@@ -3952,14 +4085,20 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--fps", type=int, default=30, help="fps inicial")
     parser.add_argument(
         "--video",
-        choices=("auto", "h264", "jpeg"),
+        choices=("auto", "h264", "hevc", "jpeg"),
         default="auto",
-        help="video: h264 quando o app suportar, jpeg forcado, ou auto (padrao)",
+        help=(
+            "video: auto (HEVC se o app suportar, senao H.264), hevc preferido, "
+            "h264 forcado, jpeg forcado"
+        ),
     )
     parser.add_argument(
         "--encoder",
         default="auto",
-        help="encoder H.264: auto, h264_qsv, h264_nvenc, h264_amf ou libx264",
+        help=(
+            "encoder de video: auto, h264_qsv, h264_nvenc, h264_amf, libx264, "
+            "hevc_qsv, hevc_nvenc, hevc_amf ou libx265"
+        ),
     )
     parser.add_argument("--no-gpu", action="store_true", help="forcar captura GDI (mss)")
     parser.add_argument(
@@ -4158,8 +4297,13 @@ def main() -> None:
         )
         if server.encoder is not None:
             log(f"video H.264 disponivel ({server.encoder}); padrao do app: 30 fps")
-        else:
-            log("video: JPEG (encoder H.264 indisponivel ou desativado)")
+        if server.encoder_hevc is not None:
+            log(
+                f"video HEVC disponivel ({server.encoder_hevc}); "
+                "usado quando o app anuncia suporte"
+            )
+        if server.encoder is None and server.encoder_hevc is None:
+            log("video: JPEG (encoder H.264/HEVC indisponivel ou desativado)")
         asyncio.run(server.run(ssl_ctx))
     except KeyboardInterrupt:
         print()
