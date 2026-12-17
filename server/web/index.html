@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <title>Poltergeist — cliente web</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <main id="stage">
+    <canvas id="screen" width="1280" height="720" aria-label="Tela do PC"></canvas>
+    <canvas id="cursorLayer" width="1280" height="720" aria-hidden="true"></canvas>
+
+    <div id="hud" class="hidden">
+      <div class="hud-info">
+        <strong id="pcName">PC</strong>
+        <span id="netStats"></span>
+      </div>
+      <div class="hud-actions">
+        <button id="kbdBtn" type="button" title="Abrir teclado no celular">Teclado</button>
+        <button id="monBtn" type="button" title="Trocar de monitor" class="hidden">Monitor</button>
+        <button id="fsBtn" type="button" title="Tela cheia">⛶</button>
+        <button id="discBtn" type="button" title="Desconectar">Sair</button>
+      </div>
+    </div>
+
+    <div id="overlay">
+      <section class="card">
+        <h1>Poltergeist <span>web</span></h1>
+        <p id="statusMsg">Conecte-se ao PC pelo navegador.</p>
+        <form id="connectForm" autocomplete="off">
+          <label for="pin">PIN do PC</label>
+          <input id="pin" name="pin" type="password" inputmode="numeric"
+                 maxlength="32" required autocomplete="current-password">
+
+          <label for="devName">Nome deste dispositivo</label>
+          <input id="devName" name="devName" type="text" maxlength="32" value="Navegador">
+
+          <div class="row">
+            <div>
+              <label for="quality">Qualidade</label>
+              <select id="quality" name="quality">
+                <option value="45">Leve (45)</option>
+                <option value="65" selected>Normal (65)</option>
+                <option value="80">Alta (80)</option>
+              </select>
+            </div>
+            <div>
+              <label for="fps">FPS</label>
+              <select id="fps" name="fps">
+                <option value="15">15</option>
+                <option value="30" selected>30</option>
+                <option value="45">45</option>
+                <option value="60">60</option>
+              </select>
+            </div>
+          </div>
+
+          <button id="connectBtn" type="submit">Conectar</button>
+        </form>
+        <p id="errorMsg" class="error" role="alert" aria-live="assertive"></p>
+        <p class="hint">
+          O navegador vai avisar que o certificado do PC é local: aceite para
+          continuar. O PIN é conferido no PC, dentro desta conexão TLS.
+        </p>
+      </section>
+    </div>
+
+    <textarea id="hiddenKbd" aria-hidden="true" tabindex="-1"
+              autocomplete="off" autocorrect="off" autocapitalize="off"
+              spellcheck="false"></textarea>
+    <div id="toast" class="hidden" role="status"></div>
+  </main>
+  <script src="/app.js"></script>
+</body>
+</html>

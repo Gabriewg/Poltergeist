@@ -109,6 +109,7 @@ import magicdns
 import power
 import quality
 import trust
+import webclient
 from files import FileService, MSG_FILES_AVAILABLE
 
 try:
@@ -3832,6 +3833,20 @@ class Server:
     ) -> None:
         peer = writer.get_extra_info("peername") or ("?", 0)
         ip = str(peer[0])
+
+        # Navegador (ALPN http/1.1) na mesma porta TLS do app: HTTP/WSS com o
+        # cliente web, que depois entra no fluxo normal via transporte virtual.
+        ssl_obj = writer.get_extra_info("ssl_object")
+        if ssl_obj is not None:
+            try:
+                alpn = ssl_obj.selected_alpn_protocol()
+            except Exception:  # noqa: BLE001
+                alpn = None
+            if alpn == "http/1.1":
+                porta = int(peer[1]) if isinstance(peer, tuple) and len(peer) > 1 else 0
+                await webclient.handle_http(reader, writer, self, ip, porta)
+                return
+
         conn = Conn(reader, writer)
         conn.ip = ip
 
@@ -4305,6 +4320,11 @@ class Server:
             "USB: rode  adb reverse tcp:%d tcp:%d  e use 127.0.0.1"
             % (self.args.port, self.args.port)
         )
+        if ssl_ctx is not None:
+            log(
+                "cliente web: https://%s:%d/ (aceite o certificado local "
+                "no navegador)" % (self.pairing_host(), self.args.port)
+            )
 
         self.start_tray()
         self.start_console()

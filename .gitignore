@@ -12,6 +12,7 @@ server/server.err.log
 server/pin.txt
 server/auth_state.json
 server/devices.json
+server/trust.json
 server/pair.png
 server/files.json
 frame.jpg

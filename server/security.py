@@ -688,4 +688,8 @@ def build_ssl_context(cert_path: Path, key_path: Path):
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.minimum_version = ssl.TLSVersion.TLSv1_3
     ctx.load_cert_chain(str(cert_path), str(key_path))
+    # O navegador anuncia ALPN http/1.1 e cai no cliente web (na mesma porta);
+    # o app Android e os clientes antigos nao anunciam ALPN e continuam no
+    # protocolo binario de sempre, sem mudar nada para eles.
+    ctx.set_alpn_protocols(["http/1.1"])
     return ctx

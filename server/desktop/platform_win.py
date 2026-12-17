@@ -396,7 +396,7 @@ def open_path(path: str | Path) -> None:
 
 
 def open_url(url: str) -> None:
-    """Abre um link no navegador padrao. So' para URLs oficiais do projeto."""
+    """Abre um link no navegador padrao (releases ou cliente web local)."""
     try:
         webbrowser.open(url)
     except Exception:  # noqa: BLE001

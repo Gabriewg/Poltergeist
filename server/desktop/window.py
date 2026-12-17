@@ -479,6 +479,12 @@ class MainWindow:
         ).pack(side="left", padx=(T.px(20), 0))
 
         LinkButton(
+            linha, "Abrir no navegador",
+            lambda: platform_win.open_url(self._web_url()),
+            bg=T.BG_DEEP,
+        ).pack(side="left", padx=(T.px(20), 0))
+
+        LinkButton(
             linha, "Atualizações",
             lambda: platform_win.open_url(
                 "https://github.com/Gabriewg/Poltergeist/releases/latest"
@@ -523,6 +529,10 @@ class MainWindow:
         self.addr_label = self._info_row(
             body, "ENDERECO", f"{self.host.guess_host()}:{self.host.port}",
             mono=True, action=self._copy_address,
+        )
+        self.web_label = self._info_row(
+            body, "NO NAVEGADOR", self._web_url(),
+            mono=True, action=self._copy_web,
         )
         self.pin_label = self._info_row(
             body, "PIN",
@@ -1798,8 +1808,14 @@ class MainWindow:
             self.root, port=self.host.port, post=self.post, notify=self.show_toast,
         ).show()
 
+    def _web_url(self) -> str:
+        return f"https://{self.host.guess_host()}:{self.host.port}/"
+
     def _copy_address(self) -> None:
         self._copy(f"{self.host.guess_host()}:{self.host.port}", "Endereco")
+
+    def _copy_web(self) -> None:
+        self._copy(self._web_url(), "Endereco do cliente web")
 
     def _copy_fingerprint(self) -> None:
         self._copy(security.format_fingerprint(self.host.fingerprint), "Chave publica")
@@ -2057,6 +2073,7 @@ class MainWindow:
         elif tipo == "ready":
             self._set_state("on")
             self.addr_label.configure(text=f"{evento[1]}:{evento[2]}")
+            self.web_label.configure(text=f"https://{evento[1]}:{evento[2]}/")
             self.generate_qr()
             self._refresh_devices(force=True)
             self._refresh_sessions()

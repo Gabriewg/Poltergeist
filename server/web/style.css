@@ -1,0 +1,277 @@
+:root {
+  --bg: #090509;
+  --panel: rgba(18, 9, 16, 0.92);
+  --panel-border: rgba(214, 64, 92, 0.35);
+  --text: #f6eef2;
+  --muted: #b59aa8;
+  --accent: #d6405c;
+  --accent-strong: #f25d78;
+  --error: #ff8a9d;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--bg);
+  color: var(--text);
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+
+button,
+input,
+select {
+  font: inherit;
+}
+
+#stage {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background:
+    radial-gradient(circle at 50% 35%, #25101b 0%, #0d060b 55%, #050305 100%);
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: none;
+}
+
+#screen,
+#cursorLayer {
+  position: absolute;
+  left: 0;
+  top: 0;
+  display: block;
+  background: transparent;
+  touch-action: none;
+  outline: none;
+}
+
+#screen {
+  background: #000;
+  cursor: none;
+}
+
+#screen.live {
+  cursor: crosshair;
+}
+
+#cursorLayer {
+  z-index: 2;
+  pointer-events: none;
+}
+
+#hud {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: max(8px, env(safe-area-inset-top)) 12px 8px;
+  background: linear-gradient(180deg, rgba(5, 2, 5, 0.85), rgba(5, 2, 5, 0));
+  pointer-events: none;
+  font-size: 13px;
+}
+
+#hud.hidden,
+.hidden {
+  display: none !important;
+}
+
+.hud-info {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  text-shadow: 0 1px 2px #000;
+}
+
+#pcName {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 45vw;
+}
+
+#netStats {
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.hud-actions {
+  display: flex;
+  flex-shrink: 0;
+  gap: 6px;
+  pointer-events: auto;
+}
+
+.hud-actions button {
+  padding: 6px 10px;
+  border: 1px solid var(--panel-border);
+  border-radius: 8px;
+  background: rgba(18, 9, 16, 0.82);
+  color: var(--text);
+  cursor: pointer;
+}
+
+.hud-actions button:hover {
+  background: rgba(52, 18, 33, 0.95);
+}
+
+#overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 18px;
+  overflow-y: auto;
+  background: rgba(6, 3, 6, 0.72);
+  backdrop-filter: blur(7px);
+}
+
+.card {
+  width: min(410px, 100%);
+  padding: 24px 22px 18px;
+  border: 1px solid var(--panel-border);
+  border-radius: 18px;
+  background: var(--panel);
+  box-shadow: 0 22px 60px rgba(0, 0, 0, 0.55);
+}
+
+.card h1 {
+  margin: 0 0 6px;
+  font-size: 25px;
+  letter-spacing: 0.01em;
+}
+
+.card h1 span {
+  color: var(--accent-strong);
+  font-weight: 500;
+}
+
+#statusMsg {
+  margin: 0 0 16px;
+  color: var(--muted);
+  font-size: 14px;
+  min-height: 20px;
+}
+
+label {
+  display: block;
+  margin: 12px 0 5px;
+  color: var(--muted);
+  font-size: 12px;
+  letter-spacing: 0.02em;
+}
+
+input,
+select {
+  width: 100%;
+  padding: 10px 11px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 10px;
+  outline: none;
+  background: #140b11;
+  color: var(--text);
+}
+
+input:focus,
+select:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px rgba(214, 64, 92, 0.18);
+}
+
+.row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+
+#connectBtn {
+  width: 100%;
+  margin-top: 18px;
+  padding: 12px 14px;
+  border: 0;
+  border-radius: 11px;
+  background: linear-gradient(135deg, var(--accent), #a82d45);
+  color: #fff;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+#connectBtn:hover {
+  filter: brightness(1.1);
+}
+
+#connectBtn:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+.error {
+  margin: 12px 0 0;
+  min-height: 18px;
+  color: var(--error);
+  font-size: 13px;
+}
+
+.hint {
+  margin: 12px 0 0;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+#hiddenKbd {
+  position: absolute;
+  left: -9999px;
+  top: 0;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+}
+
+#toast {
+  position: absolute;
+  left: 50%;
+  bottom: max(22px, env(safe-area-inset-bottom));
+  z-index: 20;
+  max-width: min(520px, calc(100% - 32px));
+  transform: translateX(-50%);
+  padding: 10px 14px;
+  border: 1px solid var(--panel-border);
+  border-radius: 12px;
+  background: rgba(18, 9, 16, 0.94);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+  font-size: 13px;
+  text-align: center;
+  pointer-events: none;
+}
+
+@media (max-width: 560px) {
+  .hud-actions button {
+    padding: 7px 9px;
+  }
+
+  #netStats {
+    display: none;
+  }
+
+  .card {
+    padding: 20px 16px 15px;
+  }
+}

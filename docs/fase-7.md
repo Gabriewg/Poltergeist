@@ -212,3 +212,60 @@ fase.
     `test_version.py` (10), `test_power.py` (12) e `test_stats.py` (22)
     passam; `ruff check .` limpo e `:app:compileDebugKotlin` passa.
 - **Próximos itens**: cliente web e Wake-on-LAN.
+
+---
+
+### 7.5 Cliente web no navegador (mesma porta TLS) — concluído
+
+- **Mesma porta, dois protocolos** (`server/security.py`, `server/server.py`):
+  - `build_ssl_context` passa a anunciar ALPN `http/1.1`.
+  - Em `Server.handle_client`, se o TLS negociou `http/1.1` (navegador), a
+    conexão vai para `webclient.handle_http`; o app Android e clientes antigos
+    não anunciam ALPN e continuam exatamente no protocolo binário de sempre.
+  - `--no-tls` continua só binário (WebCrypto do navegador exige contexto
+    seguro HTTPS).
+- **HTTP + WebSocket sem dependências novas** (`server/webclient.py`):
+  - HTTP/1.1 mínimo com GET/HEAD, `/health`, páginas estáticas de
+    `server/web/` (`index.html`, `app.js`, `style.css`, `favicon.svg`),
+    `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`,
+    `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer` e CSP restritiva;
+    POST → 405 e rota fora da pasta → 404.
+  - Upgrade WebSocket RFC 6455 em `/ws`: valida `Upgrade`, `Connection`,
+    versão 13, chave e `Origin` (bloqueia página de outro site → 403);
+    aceita frames binários mascarados, fragmentação, ping/pong e close;
+    recusa frames de texto (1003) e mensagens acima de 2 MiB.
+  - Depois do upgrade, `_VirtualReader`/`_VirtualWriter` ligam o WebSocket ao
+    **`Server.handle_client`**, então PIN, bloqueio, aprovação no PC, modo
+    viagem, limites de sessão e alerta de rede nova valem sem duplicar lógica.
+    O IP real do cliente chega em `_sessions`/`device_id` e o fluxo de vídeo
+    continua com `drain`/backlog (contrapressão).
+- **Página do cliente** (`server/web/`):
+  - Formulário de PIN, nome do dispositivo, qualidade e FPS; aceita o
+    certificado local no aviso do navegador e conecta em `wss://<host>/ws`.
+  - Deriva a chave do PIN no navegador com **WebCrypto PBKDF2-SHA256 +
+    HMAC-SHA256** sobre o desafio do servidor (mesmo esquema do app, o PIN
+    nunca sai em claro).
+  - Vídeo JPEG (`0x01`) em `<canvas>` com cursor desenhado por cima, mouse por
+    toque/clique, roda de rolagem, botão direito, teclado físico e teclado
+    escondido para digitação no celular, troca de monitor, tela cheia, ping/RTT
+    e avisos (aprovação pendente com contagem, tela protegida, display).
+  - Só anuncia `video: ["jpeg"]`, então o servidor usa JPEG mesmo quando há
+    H.264/HEVC no PC.
+- **Desktop e empacotamento**:
+  - Servidor mostra no boot o endereço `https://<host>:<porta>/` do cliente web.
+  - Janela desktop ganhou a linha **NO NAVEGADOR** (copiar) e o link **Abrir no
+    navegador**; `Poltergeist.spec` inclui a pasta `web` nos dados.
+- **Testes** (`server/test_web.py`, novo):
+  - HTTP real sobre TLS com ALPN: página, JS, CSS, HEAD, 404, path traversal,
+    POST 405, `/ws` sem upgrade 400, origem externa 403; cliente sem ALPN
+    continua recebendo `CHALLENGE` binário.
+  - Sessão completa por WebSocket: `CHALLENGE` → `HELLO` (PBKDF2/HMAC) →
+    `SCREEN`, sessão com IP real/nome, `PING`/`PONG`, ping de controle do
+    WebSocket, fechar o WebSocket encerra a sessão, PIN errado devolve erro e
+    não deixa sessão ativa.
+  - Controles de confiança no cliente web: com aprovação obrigatória o
+    navegador recebe `approval/pending`, o pedido chega ao PC e aprovar libera
+    o `SCREEN`.
+- **Validação**: `test_web.py` (27 verificações) passa; `ruff check .` limpo;
+  `node --check server/web/app.js` ok.
+- **Próximo item**: Wake-on-LAN.
