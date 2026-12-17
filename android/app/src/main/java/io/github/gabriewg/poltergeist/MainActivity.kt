@@ -200,6 +200,7 @@ class MainActivity : Activity(), RemoteView.Listener {
     private lateinit var filesCloseBtn: TextView
     private lateinit var clipBtn: TextView
     private lateinit var audioBtn: TextView
+    private lateinit var displayBtn: TextView
     private lateinit var macrosBtn: TextView
     private lateinit var recentesBtn: TextView
     private lateinit var recentesCardBtn: TextView
@@ -298,6 +299,10 @@ class MainActivity : Activity(), RemoteView.Listener {
     private var audioLegacyServer = false
     private var audioOn = false
     private var audioStarting = false
+
+    // tela do PC apagada a pedido do celular (o monitor fisico nao acende so
+    // porque o video continua)
+    private var pcMonitorOff = false
     private val clipboardManager by lazy {
         getSystemService(ClipboardManager::class.java)
     }
@@ -476,6 +481,10 @@ class MainActivity : Activity(), RemoteView.Listener {
             closeMenus()
             toggleAudio()
         }
+        displayBtn.setOnClickListener {
+            closeMenus()
+            togglePcMonitor()
+        }
         macrosBtn.setOnClickListener {
             closeMenus()
             showMacrosDialog()
@@ -568,6 +577,7 @@ class MainActivity : Activity(), RemoteView.Listener {
         filesCloseBtn = findViewById(R.id.filesCloseBtn)
         clipBtn = findViewById(R.id.clipBtn)
         audioBtn = findViewById(R.id.audioBtn)
+        displayBtn = findViewById(R.id.displayBtn)
         macrosBtn = findViewById(R.id.macrosBtn)
         recentesBtn = findViewById(R.id.recentesBtn)
         recentesCardBtn = findViewById(R.id.recentesCardBtn)
@@ -2225,6 +2235,7 @@ class MainActivity : Activity(), RemoteView.Listener {
         connectBtn.isEnabled = true
         pairBtn.isEnabled = true
         remoteView.resetZoom()
+        resetPcMonitor()
         resetTransientUi()
         resetVideo()
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
@@ -3722,6 +3733,22 @@ class MainActivity : Activity(), RemoteView.Listener {
     // ------------------------------------------------------------- som do PC
 
     /** Liga/desliga o som do PC nesta sessao (desligado por padrao). */
+    /** Liga/desliga o monitor fisico do PC sem interromper o video. */
+    private fun togglePcMonitor() {
+        if (!connected) return
+        val off = !pcMonitorOff
+        client?.setDisplay(off)
+        pcMonitorOff = off
+        displayBtn.text = getString(if (off) R.string.display_on else R.string.display_off)
+    }
+
+    private fun resetPcMonitor() {
+        pcMonitorOff = false
+        if (::displayBtn.isInitialized) {
+            displayBtn.text = getString(R.string.display_off)
+        }
+    }
+
     private fun toggleAudio() {
         if (!audioSupported) {
             toast(

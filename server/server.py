@@ -96,6 +96,7 @@ import stallwatch
 import wininput
 import clipboard
 import magicdns
+import power
 import quality
 from files import FileService, MSG_FILES_AVAILABLE
 
@@ -2792,6 +2793,13 @@ class Server:
             self._send_screen(conn, session)
         elif kind == "key":  # pede um keyframe (IDR) ao encoder H.264
             session.key_request = True
+        elif kind == "display":  # apaga/acende o monitor fisico do PC
+            off = bool(msg.get("off", True))
+            ok = power.monitor_off() if off else power.monitor_on()
+            log(f"monitor do PC {'apagado' if off else 'aceso'} por {session.ip}")
+            await conn.send_json(
+                MSG_INFO, {"t": "display", "off": off, "ok": ok}, drain=False
+            )
         elif kind == "mon":  # trocar de monitor
             index = _clamp_int(msg.get("i"), 1, 1, 16)
             try:
@@ -3154,6 +3162,10 @@ class Server:
         log(f"conexao de {ip}")
 
         stream_task: asyncio.Task | None = None
+        # Energia: a sessao segura a suspensao/monitor acordado. A flag garante
+        # que o `allow_sleep` case com o `keep_awake` mesmo se a abertura falhar
+        # no meio.
+        awake = False
         clip_task: asyncio.Task | None = None
         session: Session | None = None
         session_key: int | None = None
@@ -3248,6 +3260,12 @@ class Server:
                 session.video = "jpeg"
 
             session_key = self._session_started(session.name, ip)
+            # Enquanto houver sessao, o PC nao suspende nem apaga o monitor por
+            # inatividade local. Sem isso, o caso classico "cheguei fora de casa
+            # e o PC dormiu" acontece justamente quando nao ha ninguem para
+            # acordar a maquina.
+            power.keep_awake()
+            awake = True
             self._controls[ip] = conn
             # Fora do loop: enumerar monitores usa o worker de captura e pode
             # esperar a tela segura. Atualiza tambem as capacidades do servico
@@ -3330,6 +3348,8 @@ class Server:
                     except BaseException:
                         pass
                     session.audio_task = None
+            if awake:
+                power.allow_sleep()
             if session_key is not None:
                 self._session_ended(session_key)
             if self._controls.get(ip) is conn:

@@ -805,6 +805,11 @@ class RemoteClient(
         sendInput("{\"t\":\"mon\",\"i\":$index}")
     }
 
+    /** Pede ao PC para apagar/acender o monitor fisico (a sessao continua). */
+    fun setDisplay(off: Boolean) {
+        sendInput("{\"t\":\"display\",\"off\":$off}")
+    }
+
     // ------------------------------------------------ area de transferencia
 
     /** Envia texto do celular para o clipboard do PC (limite de 16 KiB). */
