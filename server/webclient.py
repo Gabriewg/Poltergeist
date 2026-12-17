@@ -39,6 +39,9 @@ _ASSETS = {
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/style.css": ("style.css", "text/css; charset=utf-8"),
     "/favicon.svg": ("favicon.svg", "image/svg+xml"),
+    "/fantasma.png": ("fantasma.png", "image/png"),
+    "/icone.png": ("icone.png", "image/png"),
+    "/pixelify-sans.ttf": ("pixelify-sans.ttf", "font/ttf"),
 }
 
 _CONTENT_SECURITY_POLICY = (

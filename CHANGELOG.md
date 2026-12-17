@@ -25,11 +25,13 @@ O histórico detalhado de cada mudança fica no `git log`.
     app via ALPN `http/1.1` (`https://IP-DO-PC:8765/`), com WebCrypto para o
     PIN, vídeo JPEG, mouse/teclado/rolagem e os mesmos controles de confiança,
     bloqueio, modo viagem e limites do app Android; assets em `server/web/` e
-    linha **NO NAVEGADOR** / **Abrir no navegador** na janela desktop.
+    linha **NO NAVEGADOR** / **Abrir no navegador** na janela desktop, com a
+    mesma identidade visual do site e do app (azul-noite, fantasma em pixel art,
+    estrelas e Pixelify Sans local).
   - **Wake-on-LAN**: o servidor anuncia `wol_macs` no `SCREEN` e na descoberta
     UDP; o app guarda os MACs por perfil e oferece o botão **Ligar PC
     (Wake-on-LAN)**, enviando o pacote mágico em broadcast (portas 9 e 7).
-- Testes novos `test_trust.py` (114 verificações), `test_web.py` (27) e
+- Testes novos `test_trust.py` (114 verificações), `test_web.py` (28) e
   `test_wol.py` (27); CI atualizado.
 
 ### Alterado

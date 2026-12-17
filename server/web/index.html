@@ -4,8 +4,11 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#0b0c15">
   <title>Poltergeist — cliente web</title>
-  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="icon" type="image/png" href="/icone.png">
+  <link rel="apple-touch-icon" href="/icone.png">
+  <link rel="preload" href="/pixelify-sans.ttf" as="font" type="font/ttf" crossorigin>
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
@@ -21,14 +24,20 @@
       <div class="hud-actions">
         <button id="kbdBtn" type="button" title="Abrir teclado no celular">Teclado</button>
         <button id="monBtn" type="button" title="Trocar de monitor" class="hidden">Monitor</button>
-        <button id="fsBtn" type="button" title="Tela cheia">⛶</button>
+        <button id="fsBtn" type="button" title="Tela cheia">Tela cheia</button>
         <button id="discBtn" type="button" title="Desconectar">Sair</button>
       </div>
     </div>
 
     <div id="overlay">
-      <section class="card">
-        <h1>Poltergeist <span>web</span></h1>
+      <section class="card" aria-labelledby="brandTitle">
+        <div class="brand">
+          <img class="brand__ghost" src="/fantasma.png" width="148" height="148" alt="">
+          <p class="brand__eyebrow">Controle remoto local</p>
+          <h1 id="brandTitle">Poltergeist</h1>
+          <p class="brand__tagline">Assombre seu PC</p>
+        </div>
+
         <p id="statusMsg">Conecte-se ao PC pelo navegador.</p>
         <form id="connectForm" autocomplete="off">
           <label for="pin">PIN do PC</label>
@@ -65,6 +74,7 @@
           O navegador vai avisar que o certificado do PC é local: aceite para
           continuar. O PIN é conferido no PC, dentro desta conexão TLS.
         </p>
+        <p class="card__meta">Windows • Android • Sem nuvem • Sem conta</p>
       </section>
     </div>
 

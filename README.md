@@ -1143,7 +1143,7 @@ celular):
 
 Testes do cliente web (HTTP/HTTPS + WebSocket na mesma porta TLS, ALPN,
 arquivos estáticos, origem bloqueada, PIN via PBKDF2/HMAC, sessão completa,
-`PING`/`PONG`, PIN errado e aprovação no PC; 27 verificações):
+`PING`/`PONG`, PIN errado e aprovação no PC; 28 verificações):
 
 ```powershell
 .venv\Scripts\python.exe test_web.py
@@ -1212,11 +1212,11 @@ Lint (as mesmas regras que rodam no CI):
 ```
 
 O CI (`.github/workflows/ci.yml`) roda o lint, a checagem de sintaxe, os
-imports, o `test_version.py` e os demais conjuntos: os **525** sem celular
+imports, o `test_version.py` e os demais conjuntos: os **526** sem celular
 (28 do pareamento, 22 do canal de arquivos, 5 da área de transferência,
 14 do áudio, 19 do pipeline H.264, 79 do encoder H.264/HEVC e conversão,
 69 da qualidade adaptativa, 21 das macros, 38 do MagicDNS, 114 dos controles
-de confiança, 27 do cliente web, 27 do Wake-on-LAN, 12 de energia,
+de confiança, 28 do cliente web, 27 do Wake-on-LAN, 12 de energia,
 4 do cursor, 22 do diagnóstico e 24 da reconexão) e os **157** testes do
 serviço (Fases 1-4), em cada PR e push na `main`.
 

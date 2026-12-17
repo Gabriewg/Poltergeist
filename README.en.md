@@ -921,7 +921,7 @@ cd server
 .venv\Scripts\python.exe test_macro.py                     # macros (steps, limits)
 .venv\Scripts\python.exe test_magicdns.py                  # Tailscale name parsing
 .venv\Scripts\python.exe test_trust.py                     # trust controls (114 checks)
-.venv\Scripts\python.exe test_web.py                       # browser client over TLS/WebSocket (27 checks)
+.venv\Scripts\python.exe test_web.py                       # browser client over TLS/WebSocket (28 checks)
 .venv\Scripts\python.exe test_wol.py                       # Wake-on-LAN MACs/SCREEN/discovery (27 checks)
 .venv\Scripts\python.exe test_service.py                   # service phases 1-4 (no admin needed)
 .venv\Scripts\python.exe test_version.py                   # version matches server, exe, app, changelog
@@ -991,7 +991,7 @@ Verified scenarios:
   capture grace, IDR cache per codec, first frame from cache), trust tests (114:
   approval, temporary trust, block by device/IP, session/duration limits,
   travel mode, new-network alerts and web/discovery checks), web client tests
-  (27: HTTP/static assets, CSP, traversal, WebSocket upgrade/origin, full PIN
+  (28: HTTP/static assets, CSP, traversal, WebSocket upgrade/origin, full PIN
   session, PING/PONG, wrong PIN and PC approval) and Wake-on-LAN tests (27: MAC
   normalization, 102-byte magic packet, physical/virtual adapter filter and
   `wol_macs` in SCREEN/UDP discovery) and power tests (12: session counter,

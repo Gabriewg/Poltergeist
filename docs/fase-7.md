@@ -251,7 +251,8 @@ fase.
     seguro HTTPS).
 - **HTTP + WebSocket sem dependências novas** (`server/webclient.py`):
   - HTTP/1.1 mínimo com GET/HEAD, `/health`, páginas estáticas de
-    `server/web/` (`index.html`, `app.js`, `style.css`, `favicon.svg`),
+    `server/web/` (`index.html`, `app.js`, `style.css`, `favicon.svg`,
+    `fantasma.png`, `icone.png`, `pixelify-sans.ttf`),
     `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`,
     `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer` e CSP restritiva;
     POST → 405 e rota fora da pasta → 404.
@@ -265,6 +266,13 @@ fase.
     O IP real do cliente chega em `_sessions`/`device_id` e o fluxo de vídeo
     continua com `drain`/backlog (contrapressão).
 - **Página do cliente** (`server/web/`):
+  - Página com a **mesma identidade visual do site e do app** (paleta azul-noite
+    de `docs/assets/css/estilo.css`, fantasma em pixel art, ícone oficial,
+    estrelas no fundo e fonte **Pixelify Sans** local em
+    `server/web/pixelify-sans.ttf`, sem depender de internet): arte em
+    `fantasma.png`/`icone.png`, cartão de conexão com o fantasminha flutuando,
+    título e assinatura **Assombre seu PC**, campos escuros e botão azul-claro.
+    O vermelho ficou só para erros e para **Sair**.
   - Formulário de PIN, nome do dispositivo, qualidade e FPS; aceita o
     certificado local no aviso do navegador e conecta em `wss://<host>/ws`.
   - Deriva a chave do PIN no navegador com **WebCrypto PBKDF2-SHA256 +
@@ -291,8 +299,9 @@ fase.
   - Controles de confiança no cliente web: com aprovação obrigatória o
     navegador recebe `approval/pending`, o pedido chega ao PC e aprovar libera
     o `SCREEN`.
-- **Validação**: `test_web.py` (27 verificações) passa; `ruff check .` limpo;
-  `node --check server/web/app.js` ok.
+- **Validação**: `test_web.py` (28 verificações) passa; `ruff check .` limpo;
+  `node --check server/web/app.js` ok; página e assets testados com o IP real
+  da rede local (e pelo Tailscale) no Edge headless, em desktop e celular.
 - **Próximo item**: Wake-on-LAN.
 
 ---

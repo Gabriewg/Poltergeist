@@ -307,6 +307,34 @@ async def main() -> int:
         )
         check("style.css 200", st_css == 200 and b"#stage" in corpo_css)
 
+        st_ghost, hd_ghost, _ = parse_http(
+            await http_request(
+                port,
+                f"GET /fantasma.png HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n".encode(),
+            )
+        )
+        st_icon, hd_icon, _ = parse_http(
+            await http_request(
+                port,
+                f"GET /icone.png HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n".encode(),
+            )
+        )
+        st_font, hd_font, _ = parse_http(
+            await http_request(
+                port,
+                f"GET /pixelify-sans.ttf HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n".encode(),
+            )
+        )
+        check(
+            "assets visuais (fantasma, icone e fonte Pixelify)",
+            st_ghost == 200
+            and hd_ghost.get("content-type") == "image/png"
+            and st_icon == 200
+            and hd_icon.get("content-type") == "image/png"
+            and st_font == 200
+            and "font" in hd_font.get("content-type", ""),
+        )
+
         st_head, hd_head, corpo_head = parse_http(
             await http_request(
                 port,
