@@ -1477,14 +1477,14 @@ class Session:
     video: str = "jpeg"          # "h264" ou "jpeg"
     low_latency: bool = False    # perfil "Latencia minima" (encoder sem fila)
     bitrate: int = 4_000_000
+    preset_width: int = 0        # largura pedida pelo app (topo da escada)
     preset_fps: int = 30         # o que o app pediu (teto da adaptacao)
     preset_bitrate: int = 4_000_000
     rtt_ms: float = 0.0          # ultima latencia medida pelo app
     rtt_at: float = 0.0          # quando essa medida chegou
-    gov: "quality.LatencyGovernor" = field(
-        default_factory=lambda: quality.LatencyGovernor()
+    gov: "quality.QualityGovernor" = field(
+        default_factory=lambda: quality.QualityGovernor()
     )
-    auto_level: int = 0          # 0 = original; 1 = 720p60; 2 = 720p30
     monitors: list[dict] = field(default_factory=list)
     key_request: bool = False    # app pediu IDR (perda/reconexao do decoder)
     clip: bool = False           # app anunciou suporte a area de transferencia
@@ -1497,6 +1497,10 @@ class Session:
     stat_frames: int = 0
     stat_bytes: int = 0
     stat_encode_ms: float = 0.0
+
+    def __post_init__(self) -> None:
+        if self.preset_width <= 0:
+            self.preset_width = self.width
 
 
 def _clamp_int(value: object, default: int, low: int, high: int) -> int:
@@ -2422,14 +2426,14 @@ class Server:
         # nunca sai do lugar (tela congelada no ultimo quadro).
         resend_csd = True
 
-        # Experimento 1080p60: se o trabalho nao caber no intervalo, cai para
-        # 720p60 e depois para 720p30. Duas janelas de 2 s evitam reacao a um
-        # pico isolado. Nao conta frames pulados por rede (isso nao e' encoder).
+        # Adaptacao automatica: duas janelas de 2 s evitam reagir a um pico
+        # isolado. O custo do encoder, a vazao medida e o backlog entram junto
+        # com o RTT no mesmo governador (escada de resolucao antes dos fps).
         janela = time.perf_counter()
         janela_frames = 0
+        janela_bytes = 0
         janela_work = 0.0
         janela_congestionada = False
-        strikes = 0
         ultimo_pacote = time.perf_counter()
 
         log(
@@ -2656,12 +2660,13 @@ class Server:
                         log(f"resposta a entrada: {atraso:.0f} ms ({self.grabber.backend})")
                         self._input_at = 0.0
                     ultimo_pacote = agora_pacote
+                    bytes_bloco = sum(len(p) for p in chunk.packets)
                     header = struct.pack(">HHB", nx, ny, 1 if chunk.keyframe else 0)
                     for pacote in chunk.packets:
                         await conn.send(MSG_VIDEO_H264, header + pacote, drain=False)
                     frames += len(chunk.packets)
                     session.stat_frames += 1
-                    session.stat_bytes += sum(len(p) for p in chunk.packets)
+                    session.stat_bytes += bytes_bloco
                     if session.stat_encode_ms <= 0:
                         session.stat_encode_ms = chunk.work_ms
                     else:
@@ -2670,11 +2675,12 @@ class Server:
                         )
 
                     janela_frames += 1
+                    janela_bytes += bytes_bloco
                     janela_work += chunk.work_ms
 
                     if frames >= 120:
                         elapsed = time.perf_counter() - mark
-                        kb = sum(len(p) for p in chunk.packets) / 1024
+                        kb = bytes_bloco / 1024
                         log(
                             f"video H.264: {frames / max(elapsed, 0.001):4.1f} fps "
                             f"| {chunk.width}x{chunk.height} "
@@ -2684,77 +2690,88 @@ class Server:
                         frames = 0
                         mark = time.perf_counter()
 
-                # ---- adaptacao automatica (so em 60 fps acima de 720p)
+                # ---- adaptacao automatica (RTT, vazao medida e custo)
                 agora = time.perf_counter()
-                if agora - janela >= 2.0:
-                    # Latencia medida no app (RTT do ping). Sem medida recente
-                    # fica None e a congestao local vale como sinal.
-                    rtt = None
-                    if session.rtt_at and agora - session.rtt_at <= 6.0:
-                        rtt = session.rtt_ms
-                    comando = session.gov.feed(rtt, congested=janela_congestionada)
-                    if comando:
-                        fps_alvo, bit_alvo = quality.target(
-                            session.preset_fps,
-                            session.preset_bitrate,
-                            session.gov.step,
-                        )
-                        if session.auto_level >= 2:
-                            # O encoder ja' pediu 30 fps: a latencia nao sobe isso.
-                            fps_alvo = min(fps_alvo, 30)
-                        if (fps_alvo, bit_alvo) != (session.fps, session.bitrate):
-                            mudou_fps = fps_alvo != session.fps
-                            session.fps, session.bitrate = fps_alvo, bit_alvo
-                            interval = 1.0 / max(1, session.fps)
-                            force_key = True
-                            sinal = f"{rtt:.0f} ms" if rtt else "rede congestionada"
-                            log(
-                                f"video: latencia {sinal}; degrau "
-                                f"{session.gov.step} = {session.fps} fps "
-                                f"{session.bitrate // 1000} kbps"
-                            )
-                            # So' avisa no app quando algo visivel muda.
-                            self._send_screen(conn, session, auto=mudou_fps)
-                    janela_congestionada = False
-
+                duracao_janela = agora - janela
+                if duracao_janela >= 2.0:
+                    # Custo de captura/encode: se o maior dos dois nao cabe no
+                    # intervalo, o governador desce a escada de resolucao (e o
+                    # fps so' depois do ultimo degrau).
+                    custo_alto = False
                     if janela_frames > 0:
                         media = janela_work / janela_frames
-                        # Captura e encode agora correm em paralelo: o custo do
-                        # quadro e' o maior dos dois, nao a soma.
                         media = max(media, self.grabber.last_capture_ms)
                         # margem de 10%: 1080p60 nesta classe de maquina fica em
                         # 9-17 ms sem escala e estoura com frequencia.
-                        ruim = media > interval * 1000.0 * 0.90
-                        if ruim:
-                            strikes += 1
-                        else:
-                            strikes = 0
-                    pode_cair = session.fps >= 60 and (
-                        session.width > 1280 or session.auto_level == 1
-                    ) and session.auto_level < 2
-                    if strikes >= 2 and pode_cair:
-                        if session.auto_level == 0:
-                            session.width = 1280
-                            session.bitrate = 6_000_000
-                            session.auto_level = 1
-                            destino = "720p60"
-                        else:
-                            session.fps = 30
-                            session.bitrate = 4_000_000
-                            session.auto_level = 2
-                            destino = "720p30"
-                        # Nova base: a latencia escala a partir daqui.
-                        session.preset_bitrate = session.bitrate
-                        session.preset_fps = session.fps
-                        session.gov.reset()
-                        interval = 1.0 / max(1, session.fps)
-                        strikes = 0
-                        force_key = True
-                        log(f"video: nao acompanhou 60 fps; caindo para {destino}")
-                        self._send_screen(conn, session, auto=True)
+                        custo_alto = media > interval * 1000.0 * 0.90
+                    # Vazao medida (bytes de video realmente enviados / tempo).
+                    # So' vale com video de verdade: tela parada gera poucos
+                    # quadros e nao diz nada sobre a capacidade da rede.
+                    vazao_kbps: float | None = None
+                    minimo_frames = max(
+                        2, int(max(1, session.fps) * duracao_janela * 0.3)
+                    )
+                    if janela_frames >= minimo_frames:
+                        vazao_kbps = (
+                            janela_bytes
+                            * 8.0
+                            / max(duracao_janela, 0.001)
+                            / 1000.0
+                        )
+                    # Latencia medida no app (RTT do ping). Sem medida recente
+                    # fica None e congestao/custo local valem como sinal.
+                    rtt = None
+                    if session.rtt_at and agora - session.rtt_at <= 6.0:
+                        rtt = session.rtt_ms
+                    comando = session.gov.feed(
+                        rtt,
+                        congested=janela_congestionada,
+                        cost_high=custo_alto,
+                        throughput_kbps=vazao_kbps,
+                        preset_width=session.preset_width,
+                        preset_fps=session.preset_fps,
+                        preset_bitrate=session.preset_bitrate,
+                    )
+                    if comando:
+                        larg_alvo, fps_alvo, bit_alvo = session.gov.plan(
+                            session.preset_width,
+                            session.preset_fps,
+                            session.preset_bitrate,
+                        )
+                        if (larg_alvo, fps_alvo, bit_alvo) != (
+                            session.width,
+                            session.fps,
+                            session.bitrate,
+                        ):
+                            mudou_visivel = (
+                                larg_alvo != session.width
+                                or fps_alvo != session.fps
+                            )
+                            session.width = larg_alvo
+                            session.fps = fps_alvo
+                            session.bitrate = bit_alvo
+                            interval = 1.0 / max(1, session.fps)
+                            force_key = True
+                            if rtt is not None:
+                                sinal = f"latencia {rtt:.0f} ms"
+                            elif custo_alto:
+                                sinal = "custo alto"
+                            else:
+                                sinal = "rede congestionada"
+                            if vazao_kbps is not None:
+                                sinal += f", vazao {vazao_kbps:.0f} kbps"
+                            log(
+                                f"video: {sinal}; nivel {session.gov.rung} "
+                                f"= {session.width}px {session.fps} fps "
+                                f"{session.bitrate // 1000} kbps"
+                            )
+                            # So' avisa no app quando algo visivel muda.
+                            self._send_screen(conn, session, auto=mudou_visivel)
                     janela = agora
                     janela_frames = 0
+                    janela_bytes = 0
                     janela_work = 0.0
+                    janela_congestionada = False
         finally:
             self.grabber.clear_feeder_notify(_novo_quadro)
             # Troca para JPEG/UAC encerra na hora (o pool/GDI precisa da
@@ -3035,18 +3052,23 @@ class Server:
                 if tarefa is not None:
                     tarefa.cancel()
         elif kind == "r":  # reconfigurar qualidade/tamanho/fps/bitrate/codec
+            mudou_preset = False
             if "width" in msg:
                 session.width = _clamp_int(msg["width"], session.width, 320, 2560)
+                session.preset_width = session.width
+                mudou_preset = True
             if "quality" in msg:
                 session.quality = _clamp_int(msg["quality"], session.quality, 20, 95)
             if "fps" in msg:
                 session.fps = _clamp_int(msg["fps"], session.fps, 5, 60)
                 session.preset_fps = session.fps
+                mudou_preset = True
             if "bitrate" in msg:
                 session.bitrate = _clamp_int(
                     msg["bitrate"], session.bitrate, 500_000, 20_000_000
                 )
                 session.preset_bitrate = session.bitrate
+                mudou_preset = True
             novo_video = None
             if "video" in msg:
                 escolha = str(msg["video"]).strip().lower()
@@ -3057,6 +3079,7 @@ class Server:
                 if escolha and escolha != session.video:
                     session.video = escolha
                     novo_video = escolha
+                    mudou_preset = True
             if "low_latency" in msg:
                 session.low_latency = bool(msg["low_latency"])
             elif "latency" in msg:
@@ -3065,13 +3088,16 @@ class Server:
                     session.low_latency = True
                 elif perfil in ("normal", "off", "default"):
                     session.low_latency = False
-            # Troca de preset pelo usuario: volta ao topo da adaptacao (custo e
-            # latencia), com o novo preset como teto.
-            session.auto_level = 0
-            session.gov.reset()
-            session.fps, session.bitrate = quality.target(
-                session.preset_fps, session.preset_bitrate, 0
-            )
+            # Troca de preset pelo usuario: volta ao topo da escada (custo e
+            # latencia), com o novo preset como teto. Ajuste so' do perfil de
+            # latencia (sem preset novo) nao derruba a resolucao conquistada.
+            if mudou_preset:
+                session.gov.reset()
+                session.width, session.fps, session.bitrate = session.gov.plan(
+                    session.preset_width,
+                    session.preset_fps,
+                    session.preset_bitrate,
+                )
             # Pede um keyframe ja' na proxima captura. O encoder le a nova
             # resolucao/codec dentro de `capture_h264`; sem isso, com a tela
             # parada ele nao reconfigura e o app continua exibindo o ultimo
@@ -3555,7 +3581,8 @@ class Server:
                 500_000,
                 20_000_000,
             )
-            # Preset do app: teto da adaptacao por custo e por latencia.
+            # Preset do app: teto da adaptacao por custo, vazao e latencia.
+            session.preset_width = session.width
             session.preset_fps = session.fps
             session.preset_bitrate = session.bitrate
             # Area de transferencia: so' quando o app anuncia (0x1A). App

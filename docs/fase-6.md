@@ -174,4 +174,42 @@ ficou pendente. O roadmap oficial só é atualizado no `README.md` ao final da f
 
 ### 6.4 Conversão de cor mais rápida — pendente
 
-### 6.8 Vazão medida + escada de resolução — pendente
+### 6.8 Vazão medida + escada de resolução — concluído
+
+- **Servidor (`server/quality.py`)**
+  - `LatencyGovernor` virou `QualityGovernor` (alias antigo mantido) e
+    concentra RTT, congestionamento local, custo de captura/encode e vazão
+    medida numa única decisão por janela de 2 s.
+  - **Escada de resolução**: larguras do preset e, abaixo dele, `1280 → 960 →
+    640` (sem repetir/subir; presets menores ficam só com os degraus
+    inferiores). O bitrate base de cada degrau escala pela área
+    (`(largura/preset)²`) com piso de 1,5 Mbps.
+  - **AIMD**: sinal ruim (RTT > 220 ms, backlog ou custo alto) por 2 janelas
+    multiplica o bitrate por 0,7 até o multiplicador 0,5; ao chegar nele desce
+    um degrau de resolução, reorganizando o multiplicador para não haver
+    aumento de banda. Só depois do último degrau (640px) o fps cai para 30
+    (presets de 30 fps não mudam). Custo alto de captura/encode pula a etapa
+    de bitrate e desce a resolução direto, porque cortar bitrate não resolve
+    CPU.
+  - **Recuperação** (RTT < 90 ms, sem congestão e sem custo alto por 6
+    janelas): devolve o fps primeiro, depois sobe o bitrate aditivamente
+    (+0,2) e só por último a resolução (com multiplicador 0,7 para não dar
+    salto de banda). Zona morta entre 90 e 220 ms zera os contadores, como
+    antes; app antigo sem `rtt` reage a backlog/custo mas nunca sobe sozinho.
+  - **Vazão medida**: `_stream_h264` soma os bytes de vídeo realmente enviados
+    na janela e calcula kbps. A medida só entra quando houve vídeo de verdade
+    (pelo menos 30% dos quadros esperados, para tela parada não ser confundida
+    com rede ruim) e só limita o corte quando houve backlog local
+    (`congestionado`): nesse caso o novo alvo é o menor entre `bitrate × 0,7` e
+    `vazão × 0,9`, agarrado ao piso do multiplicador.
+  - `Session` ganhou `preset_width` (topo da escada) e `auto_level` foi
+    substituído pelo estado do governador. `"r"` com preset novo (width/fps/
+    bitrate/codec) zera a escada e aplica o plano; `"r"` só de perfil de
+    latência não derruba resolução/degradação já conquistada.
+- **Testes (`server/test_quality.py`)**
+  - Escada de larguras/bitrate por área, AIMD para baixo e para cima com
+    histerese, zona morta, app antigo sem RTT, ordem 1920→1280→960→640 (60
+    fps) e só então 30 fps, recuperação na ordem inversa (fps → bitrate →
+    resolução), custo alto descendo resolução direto, vazão medida limitando o
+    corte sob backlog (e ignorada sem backlog), reset e `"r"` preservando a
+    escada em ajuste só de latência. Ruff limpo.
