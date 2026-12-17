@@ -341,21 +341,53 @@ def extract_csd(data: bytes, codec: str = "h264") -> bytes | None:
 
 
 def _nv12_from_i420(yuv: np.ndarray, width: int, height: int) -> np.ndarray:
-    """I420 planar (cv2) -> NV12 intercalado (QSV/NVENC/AMF)."""
+    """I420 planar (cv2) -> NV12 intercalado (QSV/NVENC/AMF).
+
+    O OpenCV nao tem BGR->NV12 direto nesta versao: ele entrega I420 (planos
+    Y, U, V). O resultado NV12 e' montado direto no buffer final (Y copiado
+    uma vez; U/V intercalados por `cv2.merge` direto na view do plano UV),
+    sem copia extra de um buffer intercalado temporario.
+    """
     flat = yuv.reshape(-1)
     pixels = width * height
-    y = flat[:pixels].reshape(height, width)
+    out = np.empty((height * 3 // 2, width), np.uint8)
+    out[:height, :] = flat[:pixels].reshape(height, width)
     croma = flat[pixels:]
     meio = croma.size // 2
     u = croma[:meio].reshape(height // 2, width // 2)
     v = croma[meio:].reshape(height // 2, width // 2)
-    uv = np.empty((height // 2, width), np.uint8)
-    uv[:, 0::2] = u
-    uv[:, 1::2] = v
-    out = np.empty((height * 3 // 2, width), np.uint8)
-    out[:height, :] = y
-    out[height:, :] = uv
+    destino = out[height:, :].reshape(height // 2, width // 2, 2)
+    cv2.merge((u, v), dst=destino)
     return out
+
+
+def _resize_into_scratch(
+    arr: np.ndarray,
+    width: int,
+    height: int,
+    interp: int,
+    scratch: dict,
+) -> np.ndarray:
+    """Redimensiona reutilizando o buffer de resize guardado no `scratch`.
+
+    Evita alocar um array de ate' varios MB a cada quadro (30/60 vezes por
+    segundo). O buffer e' so' intermediario: a conversao de cor sempre gera
+    um array novo, porque o `VideoFrame` do PyAV referencia a memoria ate' o
+    encoder consumir o quadro.
+    """
+    chave = (width, height, arr.ndim, arr.shape[2] if arr.ndim == 3 else 0)
+    buf = scratch.get("resize")
+    if (
+        not isinstance(buf, np.ndarray)
+        or buf.shape != (height, width) + arr.shape[2:]
+        or buf.dtype != arr.dtype
+        or scratch.get("resize_key") != (chave, arr.dtype.str)
+    ):
+        buf = np.empty((height, width) + arr.shape[2:], dtype=arr.dtype)
+        scratch["resize"] = buf
+        scratch["resize_key"] = (chave, arr.dtype.str)
+    cv2.resize(arr, (width, height), dst=buf, interpolation=interp)
+    return buf
 
 
 def to_frame(
@@ -366,6 +398,7 @@ def to_frame(
     pix_fmt: str,
     *,
     fast: bool,
+    scratch: dict | None = None,
 ):
     """Converte a captura (BGR do dxcam, BGRA do mss) no formato do encoder.
 
@@ -373,11 +406,17 @@ def to_frame(
     gargalo e' o mesmo: 1366x768 -> 1280x720 cai de ~5,7 ms para ~1,7 ms, o que
     mantem o quadro inteiro dentro dos 33 ms. Sem `fast` sobra pouco para o
     encoder + rede, e o loop oscila abaixo de 30.
+
+    `scratch` (dict por stream, nunca compartilhado entre threads) reaproveita
+    o buffer intermediario do resize.
     """
     src_h, src_w = arr.shape[:2]
     if (width, height) != (src_w, src_h):
         interp = cv2.INTER_LINEAR if fast else cv2.INTER_AREA
-        img = cv2.resize(arr, (width, height), interpolation=interp)
+        if scratch is not None:
+            img = _resize_into_scratch(arr, width, height, interp, scratch)
+        else:
+            img = cv2.resize(arr, (width, height), interpolation=interp)
     else:
         img = arr
 
@@ -408,6 +447,8 @@ class H264Stream:
         self._csd: bytes | None = None
         self._pending_csd: bytes | None = None
         self._pending_key = True
+        # Buffer intermediario do resize; fica no stream (uma thread so').
+        self._scratch: dict = {}
 
     # -- ciclo de vida
 
@@ -456,6 +497,7 @@ class H264Stream:
     def close(self) -> None:
         self._release()
         self.config = None
+        self._scratch.clear()
 
     # -- codificacao
 
@@ -483,7 +525,15 @@ class H264Stream:
         # INTER_LINEAR tambem em 30 fps: o resize passa a custar ~1,7 ms em vez
         # de ~5,7 ms, folga necessaria para o encoder + envio caberem no quadro.
         fast = fps >= 30
-        plane = to_frame(arr, is_bgr, width, height, self._pix_fmt, fast=fast)
+        plane = to_frame(
+            arr,
+            is_bgr,
+            width,
+            height,
+            self._pix_fmt,
+            fast=fast,
+            scratch=self._scratch,
+        )
         frame = av.VideoFrame.from_ndarray(plane, format=self._pix_fmt)
 
         frame.pts = self._pts

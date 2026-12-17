@@ -237,7 +237,51 @@ ficou pendente. O roadmap oficial só é atualizado no `README.md` ao final da f
     fluxo volta para H.264/JPEG sem intervenção. NVENC/AMF HEVC usam apenas o
     mínimo de opções (não testáveis nesta máquina).
 
-### 6.4 Conversão de cor mais rápida — pendente
+### 6.4 Conversão de cor mais rápida — concluído (otimização em CPU)
+
+- **Servidor (`server/h264.py`)**
+  - O gargalo estava em duas alocações/cópias por quadro:
+    - `cv2.resize` alocava um frame inteiro novo a cada quadro. Agora
+      `to_frame(..., scratch=...)` reaproveita um buffer de resize por
+      `H264Stream` (`self._scratch`), recriado só quando muda resolução, canais
+      (BGR do dxcam / BGRA do mss) ou tipo. O buffer é apenas intermediário: a
+      conversão de cor continua gerando um array novo por quadro, porque o
+      `VideoFrame` do PyAV referencia essa memória até o encoder consumir.
+  - `_nv12_from_i420` (caminho QSV/NVENC/AMF) passou a montar o NV12 direto no
+    buffer final: Y copiado uma vez e U/V intercalados por `cv2.merge` na view
+    do plano UV, sem o buffer `uv` temporário nem a atribuição com passo
+    (`[:, 0::2]` / `[:, 1::2]`) que eram mais lentas.
+  - Mantido o recorte `INTER_LINEAR` já usado em `fast` (30/60 fps) e a
+    conversão direta `cv2.cvtColor` para I420, sem swscale (que custa ~2×
+    mais, ver `spike/RESULTS.md`).
+- **Ganho medido (só conversão, sem encode; mediana de 35 iterações,
+  `1920×1080` BGRA/BGR → `1280×720`, OpenCV 5.1 nesta máquina)**
+  - NV12 (QSV/HEVC QSV), BGRA: **3,02 → 2,07 ms** (−31%); BGR: **3,49 → 2,34 ms**
+    (−33%).
+  - I420/`yuv420p` (libx264/libx265), BGRA: **2,02 → 1,48 ms** (−27%).
+  - `1366×768` BGRA → `1280×720` NV12: **3,36 → 2,21 ms** (−34%);
+    `1280×720` → `960×540` NV12: **2,10 → 1,43 ms** (−32%).
+  - Em 30/60 fps isso devolve ~0,6–1,2 ms por quadro para encode/rede; o
+    custo agora fica em ~1,4–2,3 ms no pior caso típico.
+- **Limitações / o que não foi feito**
+  - Não foi adicionada conversão em GPU (D3D11 VideoProcessor/DXVA): o
+    caminho atual do `dxcam` já entrega o quadro em memória de CPU para o
+    `cv2`, e fazer resize+cor na GPU exigiria COM/D3D11 nativo (sem
+    dependência nova), criação de texturas/staging e leitura de volta para o
+    PyAV, com risco alto de fragilidade por driver para ganho pequeno frente
+    ao encode. OpenCL/UMat também não foi adotado por depender de drivers e
+    exigir upload/download no mesmo caminho. Se o encode algum dia virar
+    gargalo maior que ~2 ms, a opção é reavaliar o D3D11 ou um encoder que
+    aceite BGRA direto.
+  - Em GPU integrada/ULV, a variância entre execuções continua alta (mesma
+    observação do spike); o ganho relativo da conversão deve se manter.
+- **Testes**
+  - `server/test_encoder.py` ganhou a seção de conversão: igualdade do
+    resultado com/sem scratch para BGR/BGRA e I420/NV12, reutilização do
+    buffer, saída nova por quadro (sem corromper a anterior), recriação do
+    scratch ao trocar canais/resolução, ordem U/V do NV12 e dimensões pequenas
+    (2×2, 32×18, 640×360).
+  - Suíte do servidor e ruff passaram.
 
 ### 6.8 Vazão medida + escada de resolução — concluído
 

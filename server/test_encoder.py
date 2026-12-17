@@ -343,6 +343,52 @@ def main() -> int:
 
     asyncio.run(test_hevc_stream_fallback())
 
+    print("9) conversao de cor: I420/NV12 com scratch")
+    rng = np.random.default_rng(17)
+    for ch in (3, 4):
+        for fmt in ("yuv420p", "nv12"):
+            arr = rng.integers(0, 255, (180, 320, ch), dtype=np.uint8)
+            sem = h264.to_frame(arr, ch == 3, 160, 90, fmt, fast=True)
+            scratch: dict = {}
+            com = h264.to_frame(arr, ch == 3, 160, 90, fmt, fast=True, scratch=scratch)
+            check(
+                f"scratch nao muda o resultado ({ch}ch {fmt})",
+                np.array_equal(sem, com),
+            )
+    arr_a = rng.integers(0, 255, (180, 320, 4), dtype=np.uint8)
+    arr_b = rng.integers(0, 255, (180, 320, 4), dtype=np.uint8)
+    scratch = {}
+    out_a = h264.to_frame(arr_a, False, 160, 90, "nv12", fast=True, scratch=scratch)
+    buf = scratch.get("resize")
+    copia_a = out_a.copy()
+    out_b = h264.to_frame(arr_b, False, 160, 90, "nv12", fast=True, scratch=scratch)
+    check("buffer de resize e' reaproveitado", scratch.get("resize") is buf)
+    check("saida anterior nao e' corrompida", np.array_equal(out_a, copia_a))
+    check("cada quadro gera saida nova", out_a is not out_b and not np.array_equal(out_a, out_b))
+    arr_bgr = rng.integers(0, 255, (90, 160, 3), dtype=np.uint8)
+    out_bgr = h264.to_frame(arr_bgr, True, 80, 44, "yuv420p", fast=True, scratch=scratch)
+    ref_bgr = h264.to_frame(arr_bgr, True, 80, 44, "yuv420p", fast=True)
+    check("trocar para BGR/resolucao menor recria o scratch", np.array_equal(out_bgr, ref_bgr))
+
+    w, h = 160, 90
+    yuv = rng.integers(0, 255, (h * 3 // 2, w), dtype=np.uint8)
+    esperado = np.empty((h * 3 // 2, w), np.uint8)
+    flat = yuv.reshape(-1)
+    esperado[:h] = flat[: w * h].reshape(h, w)
+    u = flat[w * h : w * h + (w * h // 4)].reshape(h // 2, w // 2)
+    v = flat[w * h + (w * h // 4) :].reshape(h // 2, w // 2)
+    uv = np.empty((h // 2, w), np.uint8)
+    uv[:, 0::2] = u
+    uv[:, 1::2] = v
+    esperado[h:] = uv
+    check("NV12 intercala U/V na ordem certa", np.array_equal(
+        h264._nv12_from_i420(yuv, w, h), esperado
+    ))
+    for pw, ph in ((2, 2), (32, 18), (640, 360)):
+        yuv_p = rng.integers(0, 255, (ph * 3 // 2, pw), dtype=np.uint8)
+        nv = h264._nv12_from_i420(yuv_p, pw, ph)
+        check(f"NV12 {pw}x{ph} cabe no buffer", nv.shape == (ph * 3 // 2, pw))
+
     if not h264.available() or "libx265" not in h264.av.codecs_available:
         print("  (libx265 ausente; testes de encode HEVC pulados)")
     else:
