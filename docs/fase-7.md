@@ -11,6 +11,31 @@ Cada item concluído é registrado aqui com o que mudou, como foi testado e o qu
 ficou pendente. O roadmap oficial só é atualizado no `README.md` ao final da
 fase.
 
+## Em linguagem simples
+
+- **Quem pode entrar**: o PC agora pode pedir sua autorização quando um
+  aparelho novo tenta conectar. Você escolhe liberar só desta vez, liberar por
+  um tempo, bloquear o aparelho ou o endereço dele e definir quantas sessões
+  podem ficar abertas ao mesmo tempo e por quanto tempo.
+- **Mais segurança no celular**: o app pode pedir sua digital ou rosto antes de
+  conectar e mostra uma contagem regressiva enquanto o PC espera você aprovar.
+- **Modo viagem**: quando você está fora de casa, o PC pode aceitar somente
+  conexões pelo Tailscale ou pelo cabo USB, e a busca automática na rede local
+  fica desligada.
+- **Aviso de rede nova**: se um aparelho conhecido aparecer conectando de uma
+  rede diferente, o PC avisa na janela e na bandeja; o celular também avisa
+  quando você troca de Wi-Fi, dados móveis ou liga/desliga o Tailscale.
+- **Pelo navegador**: dá para controlar o PC sem instalar o app. Você abre o
+  endereço que o servidor mostra, aceita o aviso de certificado local, digita o
+  PIN e usa mouse, teclado, rolagem e monitores. As regras de segurança são as
+  mesmas do app.
+- **Ligar o PC desligado**: o app guarda os dados da placa de rede e oferece o
+  botão **Ligar PC (Wake-on-LAN)**. Funciona na mesma rede local e depende de a
+  BIOS e o driver da placa estarem configurados para acordar o computador.
+- **Compatibilidade**: tudo foi feito com cuidados para que app e servidor
+  antigos continuem funcionando; quem não tem os recursos novos simplesmente
+  não os vê.
+
 ## Andamento
 
 ### 7.1 Controles de confiança no PC — concluído

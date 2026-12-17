@@ -509,6 +509,11 @@ no web client) because browser WebCrypto only works in a secure context. The
 desktop window has **Open in browser** and the **IN THE BROWSER** row to copy
 the address.
 
+If the page opens **unstyled** (plain text, gray buttons), make sure you are on
+`https://PC-IP:8765/` and not opening `server/web/index.html` directly from
+Explorer; reload with **Ctrl+F5**. To check, open
+`https://PC-IP:8765/style.css`: it should show the CSS source, not a 404.
+
 **Wake the off PC (Wake-on-LAN).** Once connected with the PC on, the server
 announces the physical NIC MACs (Ethernet/Wi-Fi) in `SCREEN` and UDP discovery;
 the app stores them per profile and shows **Wake PC (Wake-on-LAN)** on the home

@@ -673,6 +673,12 @@ web), pois o WebCrypto do navegador só funciona em contexto seguro (HTTPS). A
 janela desktop tem o link **Abrir no navegador** e a linha **NO NAVEGADOR**
 para copiar o endereço.
 
+Se a página abrir **sem estilo** (texto solto, botões cinza), confira se você
+está no endereço `https://IP-DO-PC:8765/` e não abrindo o arquivo
+`server/web/index.html` direto pelo Explorer; recarregue com **Ctrl+F5**. Para
+testar, abra `https://IP-DO-PC:8765/style.css`: deve aparecer o código do CSS,
+não um erro 404.
+
 ### Ligar o PC desligado (Wake-on-LAN)
 
 Com o PC ligado uma vez, o servidor anuncia os MACs das placas físicas
