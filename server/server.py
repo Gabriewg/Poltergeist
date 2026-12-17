@@ -176,6 +176,12 @@ SECURE_VIDEO_IDLE = 8.0
 # Thread de captura sem dar sinal de vida por este tempo: o vigia despeja as
 # pilhas e recomeca a captura em uma geracao nova.
 CAPTURE_STALL = 4.0
+# Reconexao instantanea: depois que a ultima conexao H.264 cai, a thread de
+# captura e o encoder ficam vivos por este tempo. Se o app voltar dentro da
+# janela, o primeiro quadro sai na hora (IDR em cache) em vez de reabrir tudo.
+FEEDER_GRACE = 10.0
+# Validade do ultimo IDR guardado para o primeiro quadro da reconexao.
+KEY_CACHE_AGE = 10.0
 
 # Controle de fluxo. Se o cliente nao acompanha (4G, Wi-Fi ruim), o buffer de
 # escrita do socket cresce e cada frame novo entra atras de varios antigos: a
@@ -368,6 +374,13 @@ class Grabber:
         self._feeder_seq = 0
         self._feeder_fps = 60
         self._feeder_notify = None
+        # Quantos streams H.264 usam a captura agora; quando zera, a parada e'
+        # adiada por FEEDER_GRACE para a reconexao ser instantanea.
+        self._feeder_refs = 0
+        self._feeder_grace_task: asyncio.Task | None = None
+        self._feeder_stopping = False
+        # Ultimo IDR (com o CSD da epoca) para o primeiro quadro ao reconectar.
+        self._key_cache: dict | None = None
         # Geracao da thread de captura: uma thread presa em uma chamada nativa
         # (dxcam/GDI na tela segura) pode ficar viva para sempre. Ao reiniciar,
         # a geracao sobe e a antiga para de publicar quadros.
@@ -681,6 +694,67 @@ class Grabber:
             return
         await asyncio.to_thread(self._stop_feeder_blocking)
 
+    async def acquire_h264_feeder(self) -> None:
+        """Registra um stream H.264 e cancela a parada adiada, se houver."""
+        # Se a parada adiada ja' comecou (join em andamento), espera terminar:
+        # duas threads de captura no mesmo dxcam travaria o video.
+        while self._feeder_stopping:
+            await asyncio.sleep(0.01)
+        self._feeder_refs += 1
+        task = self._feeder_grace_task
+        self._feeder_grace_task = None
+        if task is not None and not task.done():
+            task.cancel()
+
+    async def release_h264_feeder(self, grace: float = FEEDER_GRACE) -> None:
+        """Solta um uso da captura H.264.
+
+        Com `grace > 0` a thread/encoder continuam vivos por algum tempo (se o
+        app reconectar logo, o video volta no primeiro quadro). `grace <= 0`
+        encerra na hora (troca para JPEG/UAC ou falha do encoder).
+        """
+        self._feeder_refs = max(0, self._feeder_refs - 1)
+        if self._feeder_refs > 0 or self._feeder is None:
+            return
+        task = self._feeder_grace_task
+        self._feeder_grace_task = None
+        if task is not None and not task.done():
+            task.cancel()
+        if grace <= 0:
+            self.set_feeder_notify(None)
+            await self.stop_h264_feeder()
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+
+        async def _stop_later() -> None:
+            try:
+                await asyncio.sleep(grace)
+            except asyncio.CancelledError:
+                return
+            if self._feeder_refs > 0:
+                return
+            self._feeder_stopping = True
+            try:
+                self.set_feeder_notify(None)
+                await self.stop_h264_feeder()
+            finally:
+                self._feeder_stopping = False
+
+        self._feeder_grace_task = loop.create_task(_stop_later())
+
+    async def stop_feeder_now(self) -> None:
+        """Encerra a captura H.264 sem periodo de graca (troca de codec)."""
+        self._feeder_refs = 0
+        task = self._feeder_grace_task
+        self._feeder_grace_task = None
+        if task is not None and not task.done():
+            task.cancel()
+        self.set_feeder_notify(None)
+        await self.stop_h264_feeder()
+
     def _release_capture_objects(self, gen: int | None = None) -> None:
         """Fecha camera e mss na thread atual (deve ser a dona deles).
 
@@ -698,8 +772,10 @@ class Grabber:
             self._mss = None
 
     def _stop_feeder_blocking(self) -> None:
-        self._feeder_stop.set()
-        thread = self._feeder
+        with self._feeder_lock:
+            stop = self._feeder_stop
+            thread = self._feeder
+        stop.set()
         if (
             thread is not None
             and thread.is_alive()
@@ -711,12 +787,16 @@ class Grabber:
                 # ela voltar, nao feche a camera/mss que outra captura ja' usa.
                 log("thread de captura H.264 nao encerrou a tempo")
                 with self._feeder_lock:
-                    self._feeder_gen += 1
-                self._cam = None
-                self._cam_output = None
-                self._mss = None
-        self._feeder = None
-        self._cap_owner = None
+                    if self._feeder is thread:
+                        self._feeder_gen += 1
+                        self._cam = None
+                        self._cam_output = None
+                        self._mss = None
+        # So' limpa se nenhuma captura nova assumiu nesse meio-tempo.
+        with self._feeder_lock:
+            if self._feeder is thread:
+                self._feeder = None
+                self._cap_owner = None
 
     def feeder_heartbeat(self) -> float:
         """Instante da ultima volta da thread de captura (para o vigia)."""
@@ -737,6 +817,28 @@ class Grabber:
         inteiro e poderia consumir so' metade dos quadros a 60 fps.
         """
         self._feeder_notify = callback
+
+    def clear_feeder_notify(self, callback) -> None:
+        """Desregistra o aviso so' se ele ainda for o desta conexao."""
+        if self._feeder_notify == callback:
+            self._feeder_notify = None
+
+    def cached_keyframe(
+        self, width: int, height: int, max_age: float = KEY_CACHE_AGE
+    ) -> tuple[list[bytes], bytes] | None:
+        """Ultimo IDR + CSD, se ainda for recente e da mesma resolucao."""
+        cache = self._key_cache
+        if not cache:
+            return None
+        if time.monotonic() - cache["at"] > max_age:
+            return None
+        if abs(cache["width"] - width) > 2 or abs(cache["height"] - height) > 2:
+            return None
+        csd = cache.get("csd")
+        packets = cache.get("packets")
+        if not csd or not packets:
+            return None
+        return list(packets), csd
 
     def latest_h264_frame(self) -> tuple[RawFrame | None, int]:
         with self._feeder_lock:
@@ -881,6 +983,7 @@ class Grabber:
         """Forca a proxima captura H.264 a reabrir o encoder (troca de codec)."""
 
         def _drop() -> None:
+            self._key_cache = None
             if self._video is not None:
                 self._video.close()
                 self._video = None
@@ -1184,6 +1287,21 @@ class Grabber:
 
         csd = self._video.take_csd()
         key = any(h264.is_keyframe(p) for p in packets)
+        if key:
+            # Guarda do IDR em diante: o primeiro pacote pode ser um P-frame
+            # atrasado da fila assincrona do QSV, que nao serve de referencia.
+            idx = next(i for i, p in enumerate(packets) if h264.is_keyframe(p))
+            csd_now = csd or self._video.current_csd()
+            if csd_now:
+                self._key_cache = {
+                    "packets": list(packets[idx:]),
+                    "csd": csd_now,
+                    "width": out_w,
+                    "height": out_h,
+                    "at": time.monotonic(),
+                }
+        elif reconfigurou:
+            self._key_cache = None
         self.last_grab_ms = (time.perf_counter() - t0) * 1000.0
         return VideoChunk(
             packets, csd, key, out_w, out_h, self.last_grab_ms
@@ -2094,6 +2212,10 @@ class Server:
                     log(f"video H.264 falhou ({exc}); continuando em JPEG")
                     session.video = "jpeg"
                     try:
+                        await self.grabber.stop_feeder_now()
+                    except Exception:  # noqa: BLE001 - segue em JPEG de qualquer jeito
+                        pass
+                    try:
                         await asyncio.wait_for(
                             asyncio.to_thread(self.grabber.invalidate_video), timeout=6.0
                         )
@@ -2303,15 +2425,6 @@ class Server:
             f"video H.264: {self.encoder} | {session.width}px "
             f"{session.fps}fps {session.bitrate // 1000} kbps"
         )
-        try:
-            # O pool de captura pode estar preso num encode que nao voltou
-            # (troca para o desktop seguro). O limite evita congelar a tela.
-            await asyncio.wait_for(self.grabber.prepare_h264_capture(), timeout=5.0)
-        except TimeoutError as exc:
-            raise VideoUnavailable("thread de captura nao subiu a tempo") from exc
-        except Exception as exc:  # noqa: BLE001 - sem a thread, cai para JPEG
-            raise VideoUnavailable(f"captura em thread falhou: {exc!r}") from exc
-
         # Consome o quadro mais novo deixado pela thread de captura. Se ela ja'
         # tiver capturado outro durante o encode, o antigo e' descartado: o
         # atraso nunca acumula e captura/encode ficam sobrepostos.
@@ -2326,8 +2439,51 @@ class Server:
                 # Loop fechado: a conexao ja' caiu.
                 pass
 
-        self.grabber.set_feeder_notify(_novo_quadro)
+        # Reconexao instantanea: a captura H.264 fica viva por um tempo de
+        # graca depois que a conexao cai (release no finally).
+        await self.grabber.acquire_h264_feeder()
         try:
+            # O pool de captura pode estar preso num encode que nao voltou
+            # (troca para o desktop seguro). O limite evita congelar a tela.
+            try:
+                await asyncio.wait_for(
+                    self.grabber.prepare_h264_capture(), timeout=5.0
+                )
+            except TimeoutError as exc:
+                raise VideoUnavailable(
+                    "thread de captura nao subiu a tempo"
+                ) from exc
+            except Exception as exc:  # noqa: BLE001 - sem a thread, cai para JPEG
+                raise VideoUnavailable(f"captura em thread falhou: {exc!r}") from exc
+
+            self.grabber.set_feeder_notify(_novo_quadro)
+
+            # Primeiro quadro instantaneo: se o encoder rodou ha' pouco, manda
+            # o ultimo IDR + SPS/PPS guardados antes de pedir um IDR novo. O
+            # app mostra a imagem na hora e o decoder se alinha no keyframe
+            # fresco que vem em seguida (os P-frames velhos sao descartados).
+            if session.monitors:
+                cached = None
+                try:
+                    mon = session.monitors[session.monitor]
+                    vw, vh = self._target_size(session, mon)
+                    cached = self.grabber.cached_keyframe(vw, vh)
+                except Exception:  # noqa: BLE001 - cache e' opcional
+                    cached = None
+                if cached is not None and h264 is not None:
+                    packets, csd = cached
+                    nx, ny = self._cursor_norm(self.grabber.bbox)
+                    await conn.send(
+                        MSG_VIDEO_CONFIG,
+                        h264.csd_for(vw, vh, csd),
+                        drain=False,
+                    )
+                    header = struct.pack(">HHB", nx, ny, 1)
+                    for pacote in packets:
+                        await conn.send(MSG_VIDEO_H264, header + pacote, drain=False)
+                    resend_csd = False
+                    ultimo_pacote = time.perf_counter()
+
             while True:
                 if session.video != "h264":
                     # O app pediu JPEG: sai para o dispatcher trocar de codec.
@@ -2414,6 +2570,7 @@ class Server:
                     # Tela parada e sem keyframe pendente: nao ha' o que codificar.
                     continue
 
+                pediu_key = force_key
                 try:
                     chunk = await asyncio.wait_for(
                         self.grabber.encode_h264_frame(
@@ -2432,6 +2589,29 @@ class Server:
                     force_key = True
                     continue
                 erros_encode = 0
+                if pediu_key:
+                    # A fila assincrona do encoder (QSV) pode devolver P-frames
+                    # da sequencia antiga antes do IDR novo. Quem acabou de
+                    # (re)conectar nao tem essas referencias: descarta ate' o
+                    # keyframe chegar (continua pedindo).
+                    key_idx = None
+                    if h264 is not None:
+                        for i, pacote in enumerate(chunk.packets):
+                            if h264.is_keyframe(pacote):
+                                key_idx = i
+                                break
+                    if key_idx is None:
+                        force_key = True
+                        continue
+                    if key_idx > 0 or not chunk.keyframe:
+                        chunk = VideoChunk(
+                            chunk.packets[key_idx:],
+                            chunk.csd,
+                            True,
+                            chunk.width,
+                            chunk.height,
+                            chunk.work_ms,
+                        )
                 force_key = False
 
                 csd = chunk.csd
@@ -2560,8 +2740,16 @@ class Server:
                     janela_frames = 0
                     janela_work = 0.0
         finally:
-            self.grabber.set_feeder_notify(None)
-            await self.grabber.stop_h264_feeder()
+            self.grabber.clear_feeder_notify(_novo_quadro)
+            # Troca para JPEG/UAC encerra na hora (o pool/GDI precisa da
+            # camera); queda de conexao mantem a captura viva pela graca para
+            # a reconexao sair no primeiro quadro.
+            keep_alive = session.video == "h264" and not (
+                self.secure is not None and self.secure.video_active()
+            )
+            await self.grabber.release_h264_feeder(
+                FEEDER_GRACE if keep_alive else 0.0
+            )
 
     def _send_screen(self, conn: Conn, session: Session, *, auto: bool = False) -> None:
         """Agenda o SCREEN (a conexao ja existe); nao segura o loop de video."""

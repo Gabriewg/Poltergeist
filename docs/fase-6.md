@@ -71,7 +71,29 @@ ficou pendente. O roadmap oficial só é atualizado no `README.md` ao final da f
 - **Testes**
   - `:app:compileDebugKotlin` passou.
 
-### 6.10 Reconexão instantânea — pendente
+### 6.10 Reconexão instantânea — concluído
+
+- **Servidor**
+  - Período de graça (`FEEDER_GRACE = 10 s`): a captura H.264 e o encoder
+    não são mais derrubados assim que a conexão cai. `Grabber` ganhou
+    contador de usuários (`acquire_h264_feeder`/`release_h264_feeder`), que
+    adia a parada da thread de captura; se o app reconectar dentro da janela,
+    a thread já está rodando e o encoder continua configurado.
+  - Troca para JPEG/UAC ou falha do encoder (`stop_feeder_now` /
+    `release_h264_feeder(0)`) encerra na hora, para o caminho JPEG não
+    disputar câmera/mss com a thread H.264.
+  - Cache do último IDR (`Grabber._key_cache`): guarda os pacotes do IDR em
+    diante (descarta P-frames atrasados da fila assíncrona) + CSD + resolução
+    + instante. Na reconexão, se o cache tem menos de 10 s e a mesma
+    resolução, o servidor manda `VIDEO_CONFIG` + IDR em cache antes do loop,
+    para o app exibir o primeiro quadro na hora, e em seguida pede um IDR novo.
+  - Quando um keyframe é solicitado, pacotes anteriores ao IDR que vierem da
+    fila assíncrona são descartados (o app novo não tem essas referências).
+- **Testes**
+  - `server/test_reconnect.py`: graça com contador (dois usuários, volta
+    dentro da janela cancelando a parada), parada após a graça, troca de codec
+    imediata, cache (só IDR em diante, CSD, resolução, validade) e primeiro
+    quadro saindo do cache seguido do IDR novo.
 
 ### 6.7 HUD de diagnóstico — concluído
 
