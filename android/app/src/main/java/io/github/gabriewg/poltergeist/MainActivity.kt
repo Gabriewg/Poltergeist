@@ -201,6 +201,7 @@ class MainActivity : Activity(), RemoteView.Listener {
     private lateinit var clipBtn: TextView
     private lateinit var audioBtn: TextView
     private lateinit var displayBtn: TextView
+    private lateinit var diagBtn: TextView
     private lateinit var macrosBtn: TextView
     private lateinit var recentesBtn: TextView
     private lateinit var recentesCardBtn: TextView
@@ -228,6 +229,12 @@ class MainActivity : Activity(), RemoteView.Listener {
     private var monitorIndex = 1
     private var monitorCount = 1
     private var latencyMs = 0
+    private var inputLatencyMs = 0
+    private var diagInfo: JSONObject? = null
+    private var serverEncoder = ""
+    private var serverVw = 0
+    private var serverVh = 0
+    private var serverBitrate = 0
     private var fpsNow = 0
     private var requestedFps = 0
     private var deviceName = ""
@@ -485,6 +492,11 @@ class MainActivity : Activity(), RemoteView.Listener {
             closeMenus()
             togglePcMonitor()
         }
+        diagBtn.setOnClickListener {
+            closeMenus()
+            showDiagnosticsDialog()
+        }
+        statusText.setOnClickListener { showDiagnosticsDialog() }
         macrosBtn.setOnClickListener {
             closeMenus()
             showMacrosDialog()
@@ -578,6 +590,7 @@ class MainActivity : Activity(), RemoteView.Listener {
         clipBtn = findViewById(R.id.clipBtn)
         audioBtn = findViewById(R.id.audioBtn)
         displayBtn = findViewById(R.id.displayBtn)
+        diagBtn = findViewById(R.id.diagBtn)
         macrosBtn = findViewById(R.id.macrosBtn)
         recentesBtn = findViewById(R.id.recentesBtn)
         recentesCardBtn = findViewById(R.id.recentesCardBtn)
@@ -1776,6 +1789,10 @@ class MainActivity : Activity(), RemoteView.Listener {
                 monitorBtn.visibility = if (monitorCount > 1) View.VISIBLE else View.GONE
                 monitorBtn.text = "Monitor $monitorIndex"
                 requestedFps = info.optInt("fps", 0)
+                serverEncoder = info.optString("encoder", serverEncoder)
+                serverVw = info.optInt("vw", serverVw)
+                serverVh = info.optInt("vh", serverVh)
+                serverBitrate = info.optInt("bitrate", serverBitrate)
 
                 filesSupported = info.optBoolean("files_ok", false)
                 filesBtn.alpha = if (filesSupported) 1f else 0.45f
@@ -1838,6 +1855,24 @@ class MainActivity : Activity(), RemoteView.Listener {
                 fpsNow = fps
                 this@MainActivity.latencyMs = latencyMs
                 updateStatus()
+            }
+
+            override fun onDiagnostics(info: JSONObject) {
+                if (client !== c) return
+                diagInfo = info
+                if (info.has("enc")) serverEncoder = info.optString("enc", serverEncoder)
+                if (info.has("bitrate")) {
+                    serverBitrate = info.optInt("bitrate", serverBitrate)
+                }
+                if (info.has("w")) {
+                    serverVw = info.optInt("w", serverVw)
+                    serverVh = info.optInt("h", serverVh)
+                }
+            }
+
+            override fun onInputLatency(ms: Int) {
+                if (client !== c) return
+                inputLatencyMs = ms
             }
 
             override fun onWarning(
@@ -2236,6 +2271,8 @@ class MainActivity : Activity(), RemoteView.Listener {
         pairBtn.isEnabled = true
         remoteView.resetZoom()
         resetPcMonitor()
+        diagInfo = null
+        inputLatencyMs = 0
         resetTransientUi()
         resetVideo()
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
@@ -2245,6 +2282,47 @@ class MainActivity : Activity(), RemoteView.Listener {
         connectStatus.text = "Desconectado"
         syncLinkChips()
         updateLastPcCard()
+    }
+
+    /** Caixa de diagnostico: numeros reais do PC + RTT de entrada medido no app. */
+    private fun showDiagnosticsDialog() {
+        if (!connected) return
+        val d = diagInfo
+        val sb = StringBuilder()
+        val codec = if (videoMode) "H.264" else "JPEG"
+        val enc = serverEncoder.ifEmpty { "?" }
+        sb.appendLine("Video: $codec ($enc) ${serverVw}x${serverVh}")
+        if (d != null) {
+            sb.appendLine(
+                "FPS: ${d.optString("fps", "?")} (alvo ${d.optInt("target", requestedFps)})"
+            )
+            sb.appendLine(
+                "Bitrate: ${d.optString("kbps", "?")} kbps " +
+                    "(alvo ${d.optInt("bitrate", serverBitrate) / 1000} kbps)"
+            )
+            sb.appendLine(
+                "Encode: ${d.optString("enc_ms", "?")} ms  -  " +
+                    "Captura: ${d.optString("cap_ms", "?")} ms  -  " +
+                    "Grab: ${d.optString("grab_ms", "?")} ms"
+            )
+            sb.appendLine("Fila de envio: ${d.optInt("queue", 0) / 1024} KB")
+            val rtt = d.optDouble("rtt", -1.0)
+            sb.appendLine(
+                "RTT (ping): " + if (rtt >= 0) "${"%.0f".format(rtt)} ms" else "-"
+            )
+        } else {
+            sb.appendLine("Aguardando telemetria do PC (servidor antigo nao manda)...")
+        }
+        sb.appendLine(
+            "Entrada (ultimo evento): " +
+                if (inputLatencyMs > 0) "$inputLatencyMs ms" else "-"
+        )
+        sb.appendLine("FPS no app: $fpsNow  -  RTT do ping: $latencyMs ms")
+        AlertDialog.Builder(this)
+            .setTitle(R.string.diagnostics)
+            .setMessage(sb.toString().trim())
+            .setPositiveButton("OK", null)
+            .show()
     }
 
     private fun updateStatus() {

@@ -67,6 +67,12 @@ class RemoteClient(
         fun onFrame(bitmap: Bitmap, cursorNx: Float, cursorNy: Float)
         fun onCursor(cursorNx: Float, cursorNy: Float)
         fun onStats(fps: Int, latencyMs: Int)
+
+        /** Telemetria periodica do PC (MSG_STATS): fps real, encode, fila... */
+        fun onDiagnostics(info: JSONObject) {}
+
+        /** RTT de ida e volta de um evento discreto (clique/tecla/rolagem). */
+        fun onInputLatency(ms: Int) {}
         fun onError(message: String)
         fun onClosed()
 
@@ -438,6 +444,28 @@ class RemoteClient(
                             0
                         }
                         if (ts > 0) latency = (SystemClock.elapsedRealtime() - ts).toInt()
+                    }
+
+                    TYPE_STATS -> {
+                        val info = try {
+                            JSONObject(String(payload, Charsets.UTF_8))
+                        } catch (_: Exception) {
+                            JSONObject()
+                        }
+                        if (info.length() > 0) post { listener?.onDiagnostics(info) }
+                    }
+
+                    TYPE_INPUT_ACK -> {
+                        val ts = try {
+                            JSONObject(String(payload, Charsets.UTF_8)).optLong("ts", 0)
+                        } catch (_: Exception) {
+                            0
+                        }
+                        if (ts > 0) {
+                            val ms = (SystemClock.elapsedRealtime() - ts)
+                                .toInt().coerceAtLeast(0)
+                            post { listener?.onInputLatency(ms) }
+                        }
                     }
 
                     TYPE_FILES_AVAILABLE -> {
@@ -812,11 +840,11 @@ class RemoteClient(
     }
 
     fun button(btn: String, down: Boolean) {
-        sendInput("{\"t\":\"b\",\"btn\":\"$btn\",\"down\":$down}")
+        sendInput("{\"t\":\"b\",\"btn\":\"$btn\",\"down\":$down,\"ts\":${SystemClock.elapsedRealtime()}}")
     }
 
     fun click(btn: String, count: Int) {
-        sendInput("{\"t\":\"c\",\"btn\":\"$btn\",\"count\":$count}")
+        sendInput("{\"t\":\"c\",\"btn\":\"$btn\",\"count\":$count,\"ts\":${SystemClock.elapsedRealtime()}}")
     }
 
     fun scroll(dy: Float, dx: Float) {
@@ -825,7 +853,7 @@ class RemoteClient(
 
     fun key(key: String, mods: List<String>) {
         val modsJson = mods.joinToString(",") { "\"$it\"" }
-        sendInput("{\"t\":\"k\",\"key\":\"$key\",\"mods\":[$modsJson]}")
+        sendInput("{\"t\":\"k\",\"key\":\"$key\",\"mods\":[$modsJson],\"ts\":${SystemClock.elapsedRealtime()}}")
     }
 
     /**
@@ -843,7 +871,7 @@ class RemoteClient(
             .replace("\n", "\\n")
             .replace("\r", "\\r")
             .replace("\t", "\\t")
-        sendInput("{\"t\":\"kt\",\"text\":\"$escaped\"}")
+        sendInput("{\"t\":\"kt\",\"text\":\"$escaped\",\"ts\":${SystemClock.elapsedRealtime()}}")
     }
 
     fun configure(newWidth: Int, newQuality: Int, newFps: Int, newBitrate: Int) {
@@ -914,6 +942,8 @@ class RemoteClient(
         const val TYPE_UAC = 0x1B
         const val TYPE_AUDIO = 0x1C
         const val TYPE_AUDIO_CFG = 0x1D
+        const val TYPE_STATS = 0x1E
+        const val TYPE_INPUT_ACK = 0x1F
         const val TYPE_FILES_AVAILABLE = 0x28
 
         private const val MAX_INCOMING = 16 * 1024 * 1024

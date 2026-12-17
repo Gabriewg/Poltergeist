@@ -73,7 +73,34 @@ ficou pendente. O roadmap oficial só é atualizado no `README.md` ao final da f
 
 ### 6.10 Reconexão instantânea — pendente
 
-### 6.7 HUD de diagnóstico — pendente
+### 6.7 HUD de diagnóstico — concluído
+
+- **Servidor**
+  - Novas mensagens: `MSG_STATS = 0x1E` (JSON a cada 1 s) e
+    `MSG_INPUT_ACK = 0x1F`.
+  - `Server.stats_loop` + `_stats_payload` enviam: fps real da janela, fps
+    alvo, kbps real, bitrate alvo, encode médio (EMA do custo do bloco),
+    captura (DXGI/GDI), grab, fila de envio (backlog), RTT recente do ping,
+    codec, nome do encoder e resolução codificada.
+  - Contadores `stat_frames`/`stat_bytes` são alimentados pelos loops JPEG e
+    H.264 e zerados a cada relatório.
+  - Eventos discretos (`b`, `c`, `s`, `k`, `kt`) que trazem `"ts"` recebem o
+    eco em `MSG_INPUT_ACK` depois da injeção; movimento (`m`/`mr`) fica fora
+    para não gerar um ack por evento coalescido.
+- **App Android**
+  - `RemoteClient`: trata `TYPE_STATS` (`onDiagnostics`) e `TYPE_INPUT_ACK`
+    (`onInputLatency`); `button`, `click`, `key` e `text` passam a mandar `ts`.
+  - Menu "mais" ganhou **Diagnóstico** (e tocar no texto de status também
+    abre): mostra codec/encoder/resolução, fps real/alvo, bitrate real/alvo,
+    encode/captura/grab, fila de envio, RTT do ping, RTT do último evento de
+    entrada e fps medido no app.
+  - Campos de sessão (`encoder`, `vw/vh`, `bitrate`) são guardados do
+    `onScreenInfo` e atualizados pelo `onDiagnostics`.
+- **Testes**
+  - `server/test_stats.py`: payload (fps/kbps/encode/captura/fila/rtt),
+    RTT velho virando `-1`, contadores zerados, ack de clique/tecla, ausência
+    de ack para movimento/sem ts/ts malformado.
+  - `:app:compileDebugKotlin` passou.
 
 ### 6.1 Perfil "Latência mínima" — pendente
 

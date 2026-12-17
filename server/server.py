@@ -32,6 +32,8 @@ Protocolo (os dois sentidos): [4 bytes tamanho][1 byte tipo][payload]
                   botoes) e do app com {"t":"decide","approve":bool,"token":...}
   0x1C AUDIO    : pacote Opus mono/estéreo (48 kHz, 20 ms) do som do PC
   0x1D AUDIO_CFG: JSON {"ok":bool,"rate":48000,"ch":2,"codec":"opus"} e erros
+  0x1E STATS    : JSON periodico (1 s) com fps, kbps, encode/captura, fila, RTT
+  0x1F INPUT_ACK: JSON {"ts":...} eco do timestamp de um evento discreto
   0x20..0x28    : arquivos (OFFER/ACCEPT/DATA/ACK/END/RESULT/CANCEL/AVAILABLE)
   0x30..0x32    : reservados para navegar pastas do PC (v2, opt-in)
 
@@ -138,6 +140,8 @@ MSG_CLIP = 0x1A
 MSG_UAC = 0x1B
 MSG_AUDIO = 0x1C
 MSG_AUDIO_CFG = 0x1D
+MSG_STATS = 0x1E
+MSG_INPUT_ACK = 0x1F
 
 DISCOVERY_PORT = 8766
 DISCOVERY_MAGIC = b"POLTERGEIST_DISCOVER"
@@ -1360,6 +1364,10 @@ class Session:
     audio: bool = False          # app pediu o som do PC nesta sessao
     audio_task: asyncio.Task | None = None
     macro_running: bool = False  # uma macro de cada vez por conexao
+    # Telemetria da janela de 1 s do MSG_STATS (zerada a cada envio).
+    stat_frames: int = 0
+    stat_bytes: int = 0
+    stat_encode_ms: float = 0.0
 
 
 def _clamp_int(value: object, default: int, low: int, high: int) -> int:
@@ -2243,6 +2251,8 @@ class Server:
 
             if jpeg is not None and (changed or now - last_sent >= KEEPALIVE):
                 await conn.send(MSG_VIDEO, struct.pack(">HH", nx, ny) + jpeg, drain=drain)
+                session.stat_frames += 1
+                session.stat_bytes += len(jpeg)
                 last_sent = now
                 frames += 1
 
@@ -2454,6 +2464,14 @@ class Server:
                     for pacote in chunk.packets:
                         await conn.send(MSG_VIDEO_H264, header + pacote, drain=False)
                     frames += len(chunk.packets)
+                    session.stat_frames += 1
+                    session.stat_bytes += sum(len(p) for p in chunk.packets)
+                    if session.stat_encode_ms <= 0:
+                        session.stat_encode_ms = chunk.work_ms
+                    else:
+                        session.stat_encode_ms = (
+                            session.stat_encode_ms * 0.8 + chunk.work_ms * 0.2
+                        )
 
                     janela_frames += 1
                     janela_work += chunk.work_ms
@@ -2599,6 +2617,59 @@ class Server:
                     return
                 last = pos
             await self._sleep_until(time.perf_counter() + 1.0 / 60)
+
+    def _stats_payload(self, conn: Conn, session: Session, dt: float) -> dict:
+        """Monta o MSG_STATS e zera os contadores da janela."""
+        now = time.perf_counter()
+        frames = session.stat_frames
+        nbytes = session.stat_bytes
+        session.stat_frames = 0
+        session.stat_bytes = 0
+        rtt = -1.0
+        if session.rtt_at and now - session.rtt_at <= 6.0:
+            rtt = float(session.rtt_ms)
+        try:
+            cap_ms = float(self.grabber.last_capture_ms)
+            grab_ms = float(self.grabber.last_grab_ms)
+        except Exception:  # noqa: BLE001
+            cap_ms = 0.0
+            grab_ms = 0.0
+        try:
+            monitors = self.grabber.monitors_cached()
+            index = session.monitor
+            mon = monitors[index] if 0 <= index < len(monitors) else None
+            vw, vh = self._target_size(session, mon) if mon else (0, 0)
+        except Exception:  # noqa: BLE001
+            vw, vh = 0, 0
+        return {
+            "fps": round(frames / dt, 1),
+            "target": session.fps,
+            "kbps": round(nbytes * 8 / dt / 1000.0, 1),
+            "bitrate": session.bitrate,
+            "enc_ms": round(session.stat_encode_ms, 2),
+            "cap_ms": round(cap_ms, 2),
+            "grab_ms": round(grab_ms, 2),
+            "queue": conn.backlog(),
+            "rtt": round(rtt, 1),
+            "codec": session.video,
+            "enc": self.encoder or "",
+            "w": vw,
+            "h": vh,
+        }
+
+    async def stats_loop(self, conn: Conn, session: Session) -> None:
+        """Envia MSG_STATS a cada segundo para o HUD de diagnostico do app."""
+        last_at = time.perf_counter()
+        while True:
+            await asyncio.sleep(1.0)
+            now = time.perf_counter()
+            dt = max(0.001, now - last_at)
+            last_at = now
+            payload = self._stats_payload(conn, session, dt)
+            try:
+                await conn.send_json(MSG_STATS, payload, drain=False)
+            except (ConnectionError, OSError):
+                return
 
     async def input_loop(self, conn: Conn, session: Session) -> None:
         while True:
@@ -2845,6 +2916,13 @@ class Server:
             self.grabber.bump()
             if kind in ("b", "c", "k", "kt"):
                 self._input_at = time.perf_counter()
+            # RTT de entrada: o app manda o proprio relogio no evento discreto
+            # e recebe o eco depois de a injecao acontecer. Movimento fica de
+            # fora para nao virar um ack por evento coalescido.
+            if kind in ("b", "c", "s", "k", "kt"):
+                ts = msg.get("ts")
+                if isinstance(ts, (int, float)) and not isinstance(ts, bool):
+                    await conn.send_json(MSG_INPUT_ACK, {"ts": ts}, drain=False)
 
     async def run_macro(self, session: Session, steps: object) -> None:
         """Executa um atalho personalizado (sequencia de teclas/texto).
@@ -3181,6 +3259,7 @@ class Server:
 
         stream_task: asyncio.Task | None = None
         cursor_task: asyncio.Task | None = None
+        stats_task: asyncio.Task | None = None
         # Energia: a sessao segura a suspensao/monitor acordado. A flag garante
         # que o `allow_sleep` case com o `keep_awake` mesmo se a abertura falhar
         # no meio.
@@ -3331,6 +3410,7 @@ class Server:
             stream_task.add_done_callback(self._stream_done)
             clip_task = asyncio.create_task(self.clip_loop(conn, session))
             cursor_task = asyncio.create_task(self.cursor_loop(conn, session))
+            stats_task = asyncio.create_task(self.stats_loop(conn, session))
             await self.input_loop(conn, session)
 
         except asyncio.IncompleteReadError:
@@ -3363,6 +3443,12 @@ class Server:
                 cursor_task.cancel()
                 try:
                     await cursor_task
+                except BaseException:
+                    pass
+            if stats_task is not None:
+                stats_task.cancel()
+                try:
+                    await stats_task
                 except BaseException:
                     pass
             if session is not None:

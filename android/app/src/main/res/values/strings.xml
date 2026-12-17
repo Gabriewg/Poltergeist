@@ -62,6 +62,7 @@
     <string name="audio_off">Som do PC: desligado</string>
     <string name="display_off">Apagar tela do PC</string>
     <string name="display_on">Acender tela do PC</string>
+    <string name="diagnostics">Diagnóstico</string>
     <string name="audio_on">Som do PC: ligado</string>
     <string name="audio_starting">Som do PC: ligando…</string>
     <string name="audio_unavailable">Este PC não conseguiu capturar o som</string>

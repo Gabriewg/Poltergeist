@@ -855,6 +855,11 @@
                 android:text="@string/display_off" />
 
             <TextView
+                android:id="@+id/diagBtn"
+                style="@style/MenuRow"
+                android:text="@string/diagnostics" />
+
+            <TextView
                 android:id="@+id/recentesBtn"
                 style="@style/MenuRow"
                 android:text="@string/recentes" />
