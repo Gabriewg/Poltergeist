@@ -2,6 +2,7 @@
 
 Branch: `fase-6-latencia`  
 Base: `2.5.5`  
+Lançamento: `2.6.0` (2026-12-17)  
 Objetivo: mais FPS estáveis, menos latência percebida e uso confortável fora de casa.
 
 Cada item concluído é registrado aqui com o que mudou, como foi testado e o que
@@ -322,3 +323,36 @@ ficou pendente. O roadmap oficial só é atualizado no `README.md` ao final da f
     resolução), custo alto descendo resolução direto, vazão medida limitando o
     corte sob backlog (e ignorada sem backlog), reset e `"r"` preservando a
     escada em ajuste só de latência. Ruff limpo.
+
+## Resultado da fase (2.6.0)
+
+Todos os dez itens foram concluídos e lançados na **2.6.0**, com commits
+individuais na branch `fase-6-latencia`:
+
+| Item | Entrega | Commit |
+|---|---|---|
+| 6.9 | PC acordado durante sessões + apagar/acender monitor | `360278c` |
+| 6.6 | Cursor a ~60 Hz independente do vídeo | `77d5ac3` |
+| 6.5 | Entrada coalescida no app (movimentos + flush antes de eventos) | `0240c21` |
+| 6.7 | HUD de diagnóstico (`0x1E STATS` e `0x1F INPUT_ACK`) | `8f48d29` |
+| 6.10 | Reconexão instantânea (graça de 10 s + cache de IDR/IRAP) | `0634453` |
+| 6.1/6.2 | Perfil de latência mínima, VBV/CBR e intra-refresh | `ecd265d` |
+| 6.8 | Vazão medida + escada de resolução (`QualityGovernor`) | `a771fe6` |
+| 6.3 | HEVC opcional com queda para H.264/JPEG | `fcd7b30` |
+| 6.4 | Conversão de cor mais rápida (~27–34% em CPU) | `865facf` |
+
+- **Versão**: `2.6.0` (`server.py`, `version_info.txt`,
+  `service_version_info.txt`, `android/app/build.gradle.kts` com
+  `versionCode = 27`, `SECURITY.md`, `CHANGELOG.md`, `docs/index.html`).
+- **Compatibilidade**: todas as extensões são opcionais. O app antigo continua
+  recebendo H.264/JPEG sem `STATS`/`INPUT_ACK`/`CURSOR` novo; o servidor novo
+  aceita `PING` legado (0x13) e `HELLO` v4; o `VIDEO_CONFIG` do H.264
+  permanece sem marcador e o HEVC só é negociado quando o app anuncia `hevc`.
+- **Testes**: todos os conjuntos do servidor passaram — 357 verificações sem
+  celular (pair 28, files 22, clip 5, audio 14, pipeline 19, encoder 79,
+  quality 69, macro 21, magicdns 38, power 12, cursor 4, stats 22, reconnect
+  24) + 10 de versão + 157 do serviço. `ruff check .` limpo e
+  `:app:compileDebugKotlin` passou.
+- **Documentação**: `README.md`, `README.en.md`, `CHANGELOG.md` e `SECURITY.md`
+  atualizados com os recursos, protocolo, qualidade adaptativa e contagem de
+  testes da fase.
