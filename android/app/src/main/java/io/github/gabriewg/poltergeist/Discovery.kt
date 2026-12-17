@@ -15,7 +15,12 @@ object Discovery {
     const val PORT = 8766
     private const val MAGIC = "POLTERGEIST_DISCOVER"
 
-    data class Device(val name: String, val host: String, val port: Int)
+    data class Device(
+        val name: String,
+        val host: String,
+        val port: Int,
+        val macs: List<String> = emptyList()
+    )
 
     fun scan(timeoutMs: Int = 1500): List<Device> {
         val found = LinkedHashMap<String, Device>()
@@ -45,7 +50,8 @@ object Discovery {
                     val porta = json.optInt("port", 8765)
                     if (porta !in 1..65535) continue
                     val name = json.optString("name", host).take(64).ifBlank { host }
-                    found[host] = Device(name, host, porta)
+                    val macs = WakeOnLan.collect(json.optJSONArray("wol_macs"))
+                    found[host] = Device(name, host, porta, macs)
                 } catch (_: SocketTimeoutException) {
                 } catch (_: Exception) {
                 }
@@ -60,7 +66,7 @@ object Discovery {
         return found.values.toList()
     }
 
-    private fun broadcastAddresses(): Set<InetAddress> {
+    fun broadcastAddresses(): Set<InetAddress> {
         val list = LinkedHashSet<InetAddress>()
         try {
             list.add(InetAddress.getByName("255.255.255.255"))

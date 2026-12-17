@@ -9,6 +9,8 @@
     <string name="connect">Conectar</string>
     <string name="pair_qr">Parear com QR Code</string>
     <string name="scan">Procurar na rede</string>
+    <string name="wake_pc">Ligar PC (Wake-on-LAN)</string>
+    <string name="wake_sending">Enviando Wake-on-LAN para %1$s…</string>
     <string name="forget_pc">Esquecer este PC</string>
     <string name="bio_lock_off">Biometria ao conectar: desligada</string>
     <string name="bio_lock_on">Biometria ao conectar: ligada</string>

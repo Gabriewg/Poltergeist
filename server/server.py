@@ -110,6 +110,7 @@ import power
 import quality
 import trust
 import webclient
+import wol
 from files import FileService, MSG_FILES_AVAILABLE
 
 try:
@@ -1762,6 +1763,10 @@ class Server:
         # Nome MagicDNS do Tailscale, se houver: preenchido uma vez no `run()`
         # e anunciado no `SCREEN` para o app oferecer um endereco estavel.
         self.dns_name = ""
+        # MACs das placas fisicas para Wake-on-LAN (opcional, nunca derruba o
+        # boot). Anunciados no SCREEN e na descoberta; quem manda o pacote
+        # magico e' o app na mesma rede.
+        self.wol_macs = wol.local_macs()
 
         self.tokens = tokens or security.PairingTokens(
             getattr(args, "pair_ttl", security.PAIR_TTL)
@@ -2404,6 +2409,10 @@ class Server:
             # Nome estavel no Tailscale (`<maquina>.<tailnet>.ts.net`). App novo
             # guarda e oferece para conectar; app antigo ignora a chave.
             payload["dns"] = self.dns_name
+        macs_wol = getattr(self, "wol_macs", None) or []
+        if macs_wol:
+            # MACs para Wake-on-LAN. Chave opcional: app/servidor antigo ignora.
+            payload["wol_macs"] = list(macs_wol)
         return payload
 
     def _detect_dns(self) -> str:
@@ -4224,6 +4233,7 @@ class Server:
         trust_store = self.trust
         tls_enabled = self.tls_enabled
         hostname = socket.gethostname()
+        macs = list(self.wol_macs)
 
         class Protocol(asyncio.DatagramProtocol):
             def connection_made(self, transport) -> None:  # type: ignore[override]
@@ -4243,6 +4253,9 @@ class Server:
                     "version": VERSION,
                     "tls": tls_enabled,
                 }
+                if macs:
+                    # Usado pelo app para guardar o MAC antes mesmo de conectar.
+                    info["wol_macs"] = macs
                 self.transport.sendto(json.dumps(info).encode(), addr)
 
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)

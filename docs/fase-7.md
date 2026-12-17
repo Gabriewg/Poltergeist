@@ -269,3 +269,43 @@ fase.
 - **Validação**: `test_web.py` (27 verificações) passa; `ruff check .` limpo;
   `node --check server/web/app.js` ok.
 - **Próximo item**: Wake-on-LAN.
+
+---
+
+### 7.6 Wake-on-LAN no servidor e no app — concluído
+
+- **Servidor** (`server/wol.py`, `server/server.py`):
+  - `normalize_mac` valida o formato `aa:bb:cc:dd:ee:ff`, aceita `-`/maiúsculas
+    e recusa broadcast, tudo zero e multicast; `build_magic_packet` monta os
+    102 bytes (`6×FF` + 16 repetições do MAC); `adapter_usable` só aceita
+    Ethernet (tipo 6) e Wi-Fi (tipo 71) e descarta descrições de placas
+    virtuais, VPN/Tailscale/WireGuard, TAP, loopback, Bluetooth e túneis.
+  - `local_macs()` lê os adaptadores no Windows por `GetAdaptersInfo`
+    (`iphlpapi` via `ctypes`), sem dependência nova e sem falhar o boot se o
+    Windows negar a leitura.
+  - `SCREEN` ganha a chave opcional `wol_macs` (só quando há MACs) e a resposta
+    da descoberta UDP também leva `wol_macs`; app/servidor antigo ignora a
+    chave, então a compatibilidade continua.
+- **App Android** (`WakeOnLan.kt`, `Discovery.kt`, `MainActivity.kt`, layout e
+  strings):
+  - `WakeOnLan.kt` normaliza, monta o pacote mágico e envia em broadcast UDP
+    (portas 9 e 7, `255.255.255.255` + broadcast de cada interface) reutilizando
+    `Discovery.broadcastAddresses()`.
+  - `Discovery.Device` passa a carregar `macs`; `MainActivity` guarda por perfil
+    (`wol_macs_<perfil>`) os MACs recebidos no `SCREEN` e na descoberta UDP.
+  - Novo botão **Ligar PC (Wake-on-LAN)** na tela inicial, visível quando há MAC
+    salvo no perfil; avisa se não houver Wi-Fi/cabo na mesma rede e roda o envio
+    em thread própria, sem travar a UI. Nenhuma permissão nova no Android.
+- **Documentação**: README/README.en explicam o botão, os requisitos de
+  BIOS/UEFI e driver (Wake on Magic Packet/PME), a necessidade de a mesma rede
+  local e o fato de apenas MACs de placas físicas serem anunciados; protocolo
+  atualizado com `wol_macs?`.
+- **Testes** (`server/test_wol.py`, novo, 26 verificações):
+  - normalização/recusa de MACs, pacote mágico (102 bytes, prefixo e 16
+    repetições), filtro de adaptadores físicos/virtuais e `local_macs()` real;
+  - integração TLS: `SCREEN` anuncia `wol_macs`, descoberta UDP anuncia
+    `wol_macs` e, com a lista vazia, a chave fica ausente.
+- **Validação**: `test_wol.py` (26) passa; `ruff check .` limpo;
+  `:app:compileDebugKotlin` passa.
+- **Fase 7 concluída**: itens 7.1 a 7.6 implementados, testados e documentados;
+  versão `2.7.0`, README/README.en, CHANGELOG e roadmap atualizados.

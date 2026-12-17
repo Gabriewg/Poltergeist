@@ -156,6 +156,7 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
     private lateinit var pinInput: EditText
     private lateinit var connectBtn: TextView
     private lateinit var scanBtn: TextView
+    private lateinit var wakeBtn: TextView
     private lateinit var pairBtn: TextView
     private lateinit var forgetBtn: TextView
     private lateinit var bioBtn: TextView
@@ -489,6 +490,7 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
 
         connectBtn.setOnClickListener { doConnect() }
         scanBtn.setOnClickListener { scanNetwork() }
+        wakeBtn.setOnClickListener { wakeLastPc() }
         pairBtn.setOnClickListener { startQrScan() }
         forgetBtn.setOnClickListener { forgetPc() }
         bioBtn.setOnClickListener { toggleBioLock() }
@@ -579,6 +581,7 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
         pinInput = findViewById(R.id.pinInput)
         connectBtn = findViewById(R.id.connectBtn)
         scanBtn = findViewById(R.id.scanBtn)
+        wakeBtn = findViewById(R.id.wakeBtn)
         pairBtn = findViewById(R.id.pairBtn)
         forgetBtn = findViewById(R.id.forgetBtn)
         bioBtn = findViewById(R.id.bioBtn)
@@ -1441,6 +1444,7 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
      */
     private fun updateLastPcCard() {
         updateRecentesCard()
+        updateWakeButton()
         val chave = profileKeys[profile]
         val host = prefs.getString("host_" + chave, "").orEmpty()
         val visto = prefs.getLong("ultimo_" + chave, 0L)
@@ -1483,6 +1487,59 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
     private fun updateRecentesCard() {
         recentesCardBtn.visibility =
             if (loadRecentes().length() > 0) View.VISIBLE else View.GONE
+    }
+
+    // --------------------------------------------------- Wake-on-LAN
+
+    private fun wolMacsForProfile(): List<String> =
+        WakeOnLan.parseList(prefs.getString("wol_macs_" + profileKeys[profile], ""))
+
+    private fun saveWolMacs(macs: List<String>) {
+        val limpos = macs.mapNotNull { WakeOnLan.normalize(it) }.distinct()
+        if (limpos.isEmpty()) return
+        val chave = "wol_macs_" + profileKeys[profile]
+        val texto = limpos.joinToString(",")
+        if (prefs.getString(chave, "") != texto) {
+            prefs.edit().putString(chave, texto).apply()
+        }
+    }
+
+    private fun updateWakeButton() {
+        if (!::wakeBtn.isInitialized) return
+        wakeBtn.visibility = if (wolMacsForProfile().isNotEmpty()) View.VISIBLE else View.GONE
+    }
+
+    /** Envia o pacote magico em broadcast na rede local (o PC desligado nao responde). */
+    private fun wakeLastPc() {
+        val macs = wolMacsForProfile()
+        if (macs.isEmpty()) {
+            toast("Nenhum MAC salvo. Conecte uma vez com o PC ligado para guardar o Wake-on-LAN.")
+            return
+        }
+        if (!localNetworkAvailable()) {
+            toast("Ligue o Wi-Fi na mesma rede do PC para enviar o Wake-on-LAN.")
+            return
+        }
+        val nome = prefs.getString("nome_" + profileKeys[profile], "").orEmpty()
+            .ifEmpty { "o PC" }
+        wakeBtn.isEnabled = false
+        wakeBtn.text = getString(R.string.wake_sending, nome)
+        Thread {
+            val enviados = WakeOnLan.send(macs)
+            ui.post {
+                if (isFinishing || isDestroyed) return@post
+                wakeBtn.isEnabled = true
+                wakeBtn.text = getString(R.string.wake_pc)
+                if (enviados > 0) {
+                    connectStatus.text =
+                        "Wake-on-LAN enviado para $nome. O PC liga em alguns segundos."
+                    toast("Pacote mágico enviado para $nome. Aguarde ligar e toque em Conectar.")
+                } else {
+                    connectStatus.text = "Wake-on-LAN não saiu: verifique o Wi-Fi."
+                    toast("Não foi possível enviar o Wake-on-LAN.")
+                }
+            }
+        }.start()
     }
 
     // --------------------------------------------------- recentes (historico)
@@ -1980,6 +2037,9 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
                         .putString("dns_" + profileKeys[profile], dns)
                         .apply()
                 }
+                // Wake-on-LAN: guarda os MACs anunciados pelo servidor novo;
+                // servidor antigo nao manda a chave.
+                saveWolMacs(WakeOnLan.collect(info.optJSONArray("wol_macs")))
                 rememberRecent(
                     hostInput.text.toString().trim(),
                     portInput.text.toString().trim().ifEmpty { "8765" },
@@ -3642,6 +3702,10 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
                         hostInput.setText(found[0].host)
                         portInput.setText(found[0].port.toString())
                         connectStatus.text = "Encontrado: ${found[0].name}"
+                        if (found[0].macs.isNotEmpty()) {
+                            saveWolMacs(found[0].macs)
+                            updateWakeButton()
+                        }
                     }
 
                     else -> showDevicePicker(found)
@@ -3659,6 +3723,10 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
                 hostInput.setText(device.host)
                 portInput.setText(device.port.toString())
                 connectStatus.text = "Selecionado: ${device.name}"
+                if (device.macs.isNotEmpty()) {
+                    saveWolMacs(device.macs)
+                    updateWakeButton()
+                }
             }
             .setNegativeButton("Cancelar", null)
             .show()
