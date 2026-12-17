@@ -124,9 +124,51 @@ ficou pendente. O roadmap oficial só é atualizado no `README.md` ao final da f
     de ack para movimento/sem ts/ts malformado.
   - `:app:compileDebugKotlin` passou.
 
-### 6.1 Perfil "Latência mínima" — pendente
+### 6.1 Perfil "Latência mínima" — concluído
 
-### 6.2 CBR/VBV + intra-refresh — pendente
+- **Servidor**
+  - `Session.low_latency` (padrão desligado) negociado de forma opcional:
+    HELLO aceita `"latency": "min"` (ou `"low_latency": true`) e o comando
+    `{"t":"r","latency":"min"|"normal"}` / `"low_latency": true|false` alterna
+    em tempo real. Apps antigos não mandam o campo e ficam no comportamento
+    anterior.
+  - `h264.py`: com o perfil ligado, o QSV usa `async_depth=1` (sem fila
+    extra de quadros entre captura e encode); libx264/NVENC já operam em modo
+    zero-latency e não mudam. Trocar de perfil reabre o encoder e pede um IDR.
+  - `Grabber._encode_h264` / `encode_h264_frame` repassam `low_latency` até
+    `H264Stream.configure`, que inclui o perfil na chave de configuração.
+- **App Android**
+  - Menu "mais" ganhou **Latência mínima: ligada/desligada** (`latencyBtn`),
+    persistido em preferências e enviado no HELLO (`latency`) ao conectar.
+  - `RemoteClient.applyLowLatency(on)` manda o `"r"` correspondente sem
+    reconfigurar resolução/fps.
+- **Testes**
+  - `server/test_encoder.py`: sessão nasce no perfil padrão, comandos
+    `latency`/`low_latency` (incluindo valor inválido), repasse até o encoder
+    e troca de perfil reabrindo o encoder.
+  - `:app:compileDebugKotlin` passou.
+
+### 6.2 CBR/VBV + intra-refresh — concluído
+
+- **Servidor (`server/h264.py`)**
+  - VBV/CBR aproximado em todos os encoders gerenciados pelo PyAV:
+    `max_bit_rate = bitrate` e `rc_buffer_size = bitrate/2` (0,5 s), para
+    limitar picos — principalmente o IDR periódico do QSV — e evitar que o
+    stream estoure o alvo e enfileire no Wi-Fi/4G.
+  - `libx264` passou a usar `intra-refresh=1` (com `scenecut=0`,
+    `repeat-headers=1`, `sliced-threads=1` e `tune=zerolatency`): sem IDR
+    gigante periódico, as fatias são renovadas ao longo do GOP. Um keyframe
+    explícito (`pict_type=I`) continua saindo como IDR de verdade, usado por
+    reconexão/recuperação.
+  - QSV mantém `forced_idr=1` (keyframe pedido vira IDR) e ganhou o mesmo teto
+    de taxa/buffer.
+- **Testes**
+  - `server/test_encoder.py`: opções (x264 com intra-refresh, QSV
+    `async_depth`), atributos de VBV no encoder real, ausência de IDR
+    periódico no x264 (só o primeiro quadro), keyframe explícito virando IDR,
+    e reabertura ao trocar de perfil.
+  - `server/test_pipeline.py` e `server/test_reconnect.py` ajustados à nova
+    assinatura de `configure`/`encode`; ruff limpo.
 
 ### 6.3 HEVC opcional — pendente
 

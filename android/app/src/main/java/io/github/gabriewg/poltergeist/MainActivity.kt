@@ -180,6 +180,7 @@ class MainActivity : Activity(), RemoteView.Listener {
     private lateinit var kbBtn: TextView
     private lateinit var keysBtn: TextView
     private lateinit var qualityBtn: TextView
+    private lateinit var latencyBtn: TextView
     private lateinit var hideBtn: TextView
     private lateinit var keysPanel: View
     private lateinit var keysRow: LinearLayout
@@ -300,6 +301,8 @@ class MainActivity : Activity(), RemoteView.Listener {
     // area de transferencia (texto) pela conexao de controle
     private var clipSupported = false
     private var clipAuto = true
+    // perfil "latencia minima" do encoder (preferencia do aparelho)
+    private var lowLatency = false
 
     // som do PC (Opus) pela conexao de controle
     private var audioSupported = false
@@ -467,6 +470,7 @@ class MainActivity : Activity(), RemoteView.Listener {
             toggleKeysPanel()
         }
         qualityBtn.setOnClickListener { cycleQuality() }
+        latencyBtn.setOnClickListener { toggleLowLatency() }
         hideBtn.setOnClickListener { setBarsVisible(false) }
         showBtn.setOnClickListener { setBarsVisible(true) }
         monitorBtn.setOnClickListener { cycleMonitor() }
@@ -511,6 +515,12 @@ class MainActivity : Activity(), RemoteView.Listener {
         filesCloseBtn.setOnClickListener { hideFilesPanel() }
 
         clipAuto = prefs.getBoolean("clip_auto", true)
+        lowLatency = prefs.getBoolean("low_latency", false)
+        if (::latencyBtn.isInitialized) {
+            latencyBtn.text = getString(
+                if (lowLatency) R.string.latency_min_on else R.string.latency_min_off
+            )
+        }
         clipboardManager.addPrimaryClipChangedListener(onClipChanged)
 
         setupKeyboard()
@@ -570,6 +580,7 @@ class MainActivity : Activity(), RemoteView.Listener {
         kbBtn = findViewById(R.id.kbBtn)
         keysBtn = findViewById(R.id.keysBtn)
         qualityBtn = findViewById(R.id.qualityBtn)
+        latencyBtn = findViewById(R.id.latencyBtn)
         hideBtn = findViewById(R.id.hideBtn)
         keysPanel = findViewById(R.id.keysPanel)
         keysRow = findViewById(R.id.keysRow)
@@ -1720,6 +1731,7 @@ class MainActivity : Activity(), RemoteView.Listener {
         )
         c.offerH264 = h264Supported
         c.clipAuto = clipAuto
+        c.lowLatency = lowLatency
         c.listener = object : RemoteClient.Listener {
 
             override fun onConnected() {
@@ -3811,6 +3823,16 @@ class MainActivity : Activity(), RemoteView.Listener {
     // ------------------------------------------------------------- som do PC
 
     /** Liga/desliga o som do PC nesta sessao (desligado por padrao). */
+    /** Liga/desliga o perfil "Latencia minima" do encoder do PC. */
+    private fun toggleLowLatency() {
+        lowLatency = !lowLatency
+        prefs.edit().putBoolean("low_latency", lowLatency).apply()
+        latencyBtn.text = getString(
+            if (lowLatency) R.string.latency_min_on else R.string.latency_min_off
+        )
+        client?.applyLowLatency(lowLatency)
+    }
+
     /** Liga/desliga o monitor fisico do PC sem interromper o video. */
     private fun togglePcMonitor() {
         if (!connected) return

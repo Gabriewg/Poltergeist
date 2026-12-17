@@ -63,6 +63,8 @@
     <string name="display_off">Apagar tela do PC</string>
     <string name="display_on">Acender tela do PC</string>
     <string name="diagnostics">Diagnóstico</string>
+    <string name="latency_min_off">Latência mínima: desligada</string>
+    <string name="latency_min_on">Latência mínima: ligada</string>
     <string name="audio_on">Som do PC: ligado</string>
     <string name="audio_starting">Som do PC: ligando…</string>
     <string name="audio_unavailable">Este PC não conseguiu capturar o som</string>

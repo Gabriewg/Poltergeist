@@ -827,6 +827,11 @@
                 android:text="@string/quality_medium" />
 
             <TextView
+                android:id="@+id/latencyBtn"
+                style="@style/MenuRow"
+                android:text="@string/latency_min_off" />
+
+            <TextView
                 android:id="@+id/monitorBtn"
                 style="@style/MenuRow"
                 android:text="@string/monitor_one"

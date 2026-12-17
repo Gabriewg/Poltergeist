@@ -39,8 +39,8 @@ log = logging.getLogger("poltergeist")
 # Ordem de preferencia: GPU primeiro, CPU por ultimo.
 ENCODER_CANDIDATES = ("h264_qsv", "h264_nvenc", "h264_amf", "libx264")
 
-# Chave de configuracao: (largura, altura, fps, bitrate)
-Config = tuple[int, int, int, int]
+# Chave de configuracao: (largura, altura, fps, bitrate, perfil_latencia_minima)
+Config = tuple[int, int, int, int, bool]
 
 _detected: str | None | bool = False  # False = ainda nao detectado
 
@@ -61,25 +61,36 @@ def _encoder_order(preferred: str = "auto") -> list[str]:
     return nomes
 
 
-def _options(name: str, async_depth: int) -> tuple[str, dict]:
+def _options(
+    name: str,
+    async_depth: int,
+    low_latency: bool = False,
+) -> tuple[str, dict]:
     """Formato de pixel e opcoes de abertura do encoder.
 
     So usamos opcoes que existem nas versoes estaveis do FFmpeg. Opcao
     desconhecida faz o `open()` falhar e o encoder e' descartado, por isso
     NVENC/AMF ficam com o minimo necessario (nao da para testar aqui).
+
+    `low_latency` (perfil "Latencia minima"): tira o estagio extra de fila do
+    QSV (`async_depth=1`). O x264 sempre usa intra-refresh (ver abaixo).
     """
     if name == "libx264":
+        # intra-refresh: em vez de um IDR gigante a cada segundo (pico de
+        # bitrate/latencia), as fatias vao sendo renovadas ao longo do GOP.
+        # Um keyframe explicito (pict_type=I) ainda sai como IDR de verdade,
+        # que e' o que a reconexao/recuperacao do app usa.
         return "yuv420p", {
             "preset": "ultrafast",
             "tune": "zerolatency",
             "x264-params": (
-                "repeat-headers=1:scenecut=0:sliced-threads=1"
+                "repeat-headers=1:scenecut=0:sliced-threads=1:intra-refresh=1"
             ),
         }
     if name == "h264_qsv":
         return "nv12", {
             "preset": "veryfast",
-            "async_depth": str(max(1, async_depth)),
+            "async_depth": str(max(1, 1 if low_latency else async_depth)),
             # Faz o keyframe pedido por `pict_type = I` virar IDR de verdade.
             "forced_idr": "1",
         }
@@ -88,8 +99,16 @@ def _options(name: str, async_depth: int) -> tuple[str, dict]:
     return "nv12", {}
 
 
-def _open_codec(name: str, width: int, height: int, fps: int, bitrate: int, async_depth: int = 2):
-    pix_fmt, options = _options(name, async_depth)
+def _open_codec(
+    name: str,
+    width: int,
+    height: int,
+    fps: int,
+    bitrate: int,
+    async_depth: int = 2,
+    low_latency: bool = False,
+):
+    pix_fmt, options = _options(name, async_depth, low_latency)
     ctx = av.CodecContext.create(name, "w")
     ctx.width = width
     ctx.height = height
@@ -97,6 +116,11 @@ def _open_codec(name: str, width: int, height: int, fps: int, bitrate: int, asyn
     ctx.time_base = Fraction(1, max(1, fps))
     ctx.framerate = Fraction(max(1, fps), 1)
     ctx.bit_rate = int(bitrate)
+    # VBV/CBR aproximado: teto de taxa + buffer de 0,5 s limitam os picos
+    # (principalmente o IDR periodico que ainda sobra no QSV). Sem isso o
+    # encoder estoura o proprio alvo e enfileira pacotes no Wi-Fi/4G.
+    ctx.max_bit_rate = int(bitrate)
+    ctx.rc_buffer_size = max(1, int(bitrate) // 2)
     # 1 keyframe por segundo: recuperacao rapida sem gastar banda demais.
     ctx.gop_size = max(1, fps)
     ctx.max_b_frames = 0
@@ -287,16 +311,26 @@ class H264Stream:
 
     # -- ciclo de vida
 
-    def configure(self, width: int, height: int, fps: int, bitrate: int) -> bool:
+    def configure(
+        self,
+        width: int,
+        height: int,
+        fps: int,
+        bitrate: int,
+        low_latency: bool = False,
+    ) -> bool:
         """(Re)abre o encoder. Devolve True quando a configuracao mudou."""
         width = max(2, width - (width % 2))
         height = max(2, height - (height % 2))
-        cfg = (width, height, max(1, fps), int(bitrate))
+        cfg = (width, height, max(1, fps), int(bitrate), bool(low_latency))
         if self._ctx is not None and self.config == cfg:
             return False
         self._release()
-        self._pix_fmt, _ = _options(self.name, 2)
-        self._ctx = _open_codec(self.name, width, height, fps, bitrate)
+        depth = 1 if low_latency else 2
+        self._pix_fmt, _ = _options(self.name, depth, low_latency)
+        self._ctx = _open_codec(
+            self.name, width, height, fps, bitrate, depth, low_latency
+        )
         self.config = cfg
         self._pts = 0
         # QSV expoe SPS/PPS no extradata logo apos abrir; o x264 manda junto do
@@ -340,7 +374,7 @@ class H264Stream:
         """Converte e codifica um quadro. Devolve pacotes Annex-B (0..N)."""
         if self._ctx is None or self.config is None:
             raise H264Unavailable("encoder H.264 nao configurado")
-        width, height, fps, _ = self.config
+        width, height, fps, _, _ = self.config
         # INTER_LINEAR tambem em 30 fps: o resize passa a custar ~1,7 ms em vez
         # de ~5,7 ms, folga necessaria para o encoder + envio caberem no quadro.
         fast = fps >= 30

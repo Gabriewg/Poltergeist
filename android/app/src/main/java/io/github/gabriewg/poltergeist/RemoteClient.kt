@@ -143,6 +143,13 @@ class RemoteClient(
     @Volatile
     var clipAuto = true
 
+    /**
+     * Perfil "Latencia minima": manda o encoder sem fila extra (QSV
+     * async_depth=1). Vai no HELLO; trocar depois usa `setLowLatency`.
+     */
+    @Volatile
+    var lowLatency = false
+
     // Sink H.264: o `pendingConfig` guarda SPS/PPS que chegaram antes do
     // TextureView existir; o app reaplica ao anexar o decoder.
     private val videoLock = Any()
@@ -259,6 +266,7 @@ class RemoteClient(
                 )
                 .put("clip", true)
                 .put("clip_auto", clipAuto)
+                .put("latency", if (lowLatency) "min" else "normal")
 
             val token = pairToken
             val savedId = deviceId
@@ -892,6 +900,13 @@ class RemoteClient(
     /** Pede ao PC para apagar/acender o monitor fisico (a sessao continua). */
     fun setDisplay(off: Boolean) {
         sendInput("{\"t\":\"display\",\"off\":$off}")
+    }
+
+    /** Liga/desliga o perfil "Latencia minima" do encoder na sessao. */
+    fun applyLowLatency(on: Boolean) {
+        lowLatency = on
+        val perfil = if (on) "min" else "normal"
+        sendInput("{\"t\":\"r\",\"latency\":\"$perfil\"}")
     }
 
     // ------------------------------------------------ area de transferencia

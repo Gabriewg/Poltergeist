@@ -878,7 +878,13 @@ class Grabber:
             self._resume_pending = True
 
     async def encode_h264_frame(
-        self, raw: RawFrame, width: int, fps: int, bitrate: int, force_key: bool
+        self,
+        raw: RawFrame,
+        width: int,
+        fps: int,
+        bitrate: int,
+        force_key: bool,
+        low_latency: bool = False,
     ) -> VideoChunk:
         loop = asyncio.get_running_loop()
         return await loop.run_in_executor(
@@ -889,6 +895,7 @@ class Grabber:
             fps,
             bitrate,
             force_key,
+            low_latency,
         )
 
     def _feed_loop(self, gen: int, stop: threading.Event) -> None:
@@ -1243,6 +1250,7 @@ class Grabber:
         fps: int,
         bitrate: int,
         force_key: bool,
+        low_latency: bool = False,
     ) -> VideoChunk:
         t0 = time.perf_counter()
         arr, is_bgr, mudou = raw.arr, raw.is_bgr, raw.changed
@@ -1271,7 +1279,9 @@ class Grabber:
             raise VideoUnavailable(f"resolucao H.264 invalida ({out_w}x{out_h})")
 
         try:
-            reconfigurou = self._video.configure(out_w, out_h, fps, bitrate)
+            reconfigurou = self._video.configure(
+                out_w, out_h, fps, bitrate, low_latency=low_latency
+            )
             if reconfigurou:
                 self.reset_cache()
             packets = self._video.encode(arr, is_bgr, force_key=force_key)
@@ -1465,6 +1475,7 @@ class Session:
     fps: int = 30
     monitor: int = 1
     video: str = "jpeg"          # "h264" ou "jpeg"
+    low_latency: bool = False    # perfil "Latencia minima" (encoder sem fila)
     bitrate: int = 4_000_000
     preset_fps: int = 30         # o que o app pediu (teto da adaptacao)
     preset_bitrate: int = 4_000_000
@@ -2574,7 +2585,12 @@ class Server:
                 try:
                     chunk = await asyncio.wait_for(
                         self.grabber.encode_h264_frame(
-                            raw, session.width, session.fps, session.bitrate, force_key
+                            raw,
+                            session.width,
+                            session.fps,
+                            session.bitrate,
+                            force_key,
+                            low_latency=session.low_latency,
                         ),
                         timeout=CAPTURE_TIMEOUT,
                     )
@@ -3041,6 +3057,14 @@ class Server:
                 if escolha and escolha != session.video:
                     session.video = escolha
                     novo_video = escolha
+            if "low_latency" in msg:
+                session.low_latency = bool(msg["low_latency"])
+            elif "latency" in msg:
+                perfil = str(msg["latency"]).strip().lower()
+                if perfil in ("min", "minimum", "low"):
+                    session.low_latency = True
+                elif perfil in ("normal", "off", "default"):
+                    session.low_latency = False
             # Troca de preset pelo usuario: volta ao topo da adaptacao (custo e
             # latencia), com o novo preset como teto.
             session.auto_level = 0
@@ -3056,7 +3080,8 @@ class Server:
             log(
                 f"qualidade ajustada: {session.width}px q{session.quality} "
                 f"{session.fps}fps {session.bitrate // 1000} kbps "
-                f"({session.video})"
+                f"({session.video}"
+                f"{', latencia minima' if session.low_latency else ''})"
             )
             if novo_video is not None:
                 # Recria o encoder na proxima captura (troca de resolucao/codec).
@@ -3537,6 +3562,13 @@ class Server:
             # antigo continua sem receber nada deste canal.
             session.clip = bool(hello.get("clip")) and clipboard.available()
             session.clip_auto = bool(hello.get("clip_auto", True))
+            # Perfil "Latencia minima" (opcional): apps antigos nao mandam e
+            # ficam no perfil padrao, que ja' e' de baixa latencia.
+            session.low_latency = (
+                str(hello.get("latency", "")).strip().lower()
+                in ("min", "minimum", "low")
+                or hello.get("low_latency") is True
+            )
             # H.264 so quando o app anuncia suporte E existe encoder. Qualquer
             # outro caso (app antigo, PyAV ausente, --video jpeg) fica em JPEG.
             pref = getattr(self.args, "video", "auto")

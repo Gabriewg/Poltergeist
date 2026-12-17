@@ -61,7 +61,7 @@ class FakeConn:
 class FakeVideo:
     csd = b"\x00\x00\x00\x01\x67\x42\x00\x1e\x00\x00\x00\x01\x68\xce"
 
-    def configure(self, width, height, fps, bitrate) -> bool:
+    def configure(self, width, height, fps, bitrate, low_latency=False) -> bool:
         return False
 
     def encode(self, arr, is_bgr, *, force_key: bool = False):
@@ -179,7 +179,7 @@ async def test_cache_and_stream() -> None:
             async def _send_warning(self, conn, warning_seq, warning_sent):
                 return warning_seq, warning_sent
 
-        async def fake_encode(raw, width, fps, bitrate, force_key):
+        async def fake_encode(raw, width, fps, bitrate, force_key, low_latency=False):
             await asyncio.sleep(0.05)
             return server.VideoChunk(
                 [b"\x00\x00\x00\x01\x65fresh"], None, True, 32, 18, 1.0
