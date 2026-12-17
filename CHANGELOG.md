@@ -3,6 +3,18 @@
 Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 O histórico detalhado de cada mudança fica no `git log`.
 
+## [2.5.5] - 2026-12-16
+
+### Corrigido
+
+- **Menu ⋯ na horizontal**: com 7 itens (Qualidade, Monitor, Teclas de atalho,
+  Área de transferência, Som do PC, Recentes e Macros), o menu passava da
+  altura da tela em paisagem e a última linha (**Macros**) ficava esmagada e
+  invisível. O menu agora rola, mantendo todas as linhas clicáveis.
+- **Página do site**: instrução de pareamento corrigida (**Parear com QR Code**)
+  e prints da janela do PC e do celular atualizados sem dados pessoais (nomes,
+  IPs, chave pública, QR e log substituídos por dados genéricos).
+
 ## [2.5.4] - 2026-12-16
 
 ### Adicionado

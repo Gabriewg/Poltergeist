@@ -32,8 +32,8 @@ android {
         applicationId = "io.github.gabriewg.poltergeist"
         minSdk = 29
         targetSdk = 34
-        versionCode = 25
-        versionName = "2.5.4"
+        versionCode = 26
+        versionName = "2.5.5"
     }
 
     // A chave de release fica FORA do repositorio. No CI ela vem dos GitHub

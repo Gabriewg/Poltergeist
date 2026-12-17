@@ -14,8 +14,8 @@ Observações:
 - O `app-conectado.png` foi feito com a área de trabalho limpa (ícones e barra
   de tarefas escondidos) e um fundo de estrelas com o fantasminha, para ficar
   no clima da marca. Nada foi alterado no app: é o vídeo real do servidor.
-- O `janela-pc.png` mostra dados reais de uma sessão de teste (`DESKTOP-HNUJHQV`
-  e `moto g86 5G` por USB em `127.0.0.1`). Não há nome, e-mail nem chave privada
+- O `janela-pc.png` mostra dados de uma sessão de teste (computador e celular
+  de teste por USB em `127.0.0.1`). Não há nome, e-mail nem chave privada
   visível; o QR é de uso único e já expirou.
 - Para gerar de novo: abra o app no celular e o `Poltergeist.exe` no PC, deixe a
   janela em foco e capture só o cliente (sem a barra de título) para o PC. No

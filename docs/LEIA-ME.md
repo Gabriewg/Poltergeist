@@ -48,9 +48,11 @@ Mantenha a proporção parecida com a atual para o layout não quebrar. Os texto
 alternativos das imagens estão no `index.html` (atributo `alt`) — atualize se o
 conteúdo mudar.
 
-Os prints atuais são capturas reais do app e do servidor, sem nome, e-mail,
-chave privada ou outro dado pessoal visível: computador `DESKTOP-HNUJHQV`,
-aparelho `moto g86 5G` pareado por USB em `127.0.0.1` e QR do momento. As
+Os prints atuais são capturas reais do app e do servidor, mas com os dados
+pessoais removidos: nomes do computador e do celular foram trocados por
+`MEU-PC`/`Meu celular`, IPs por endereços de exemplo, chave pública omitida,
+QR desfocado e log substituído por linhas genéricas. Nenhum nome, e-mail,
+chave privada ou dado de rede real fica visível nos arquivos publicados. As
 originais em resolução cheia ficam em `../capturas/`, fora do site.
 
 ### Fantasma do topo
