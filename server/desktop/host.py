@@ -13,6 +13,7 @@ from pathlib import Path
 
 import security
 import server as srv
+import trust
 
 log = logging.getLogger("poltergeist")
 
@@ -45,6 +46,9 @@ class ServerHost:
         self.devices = security.DeviceStore(self.data_dir / "devices.json")
         self.limiter = security.RateLimiter(self.data_dir / "auth_state.json")
         self.tokens = security.PairingTokens(180)
+        # Politica de confianca compartilhada com a janela (mesma instancia
+        # lida pelo servidor e pelos controles do PC).
+        self.trust = trust.TrustStore(self.data_dir / "trust.json")
 
         self.server: srv.Server | None = None
         self.thread: threading.Thread | None = None
@@ -172,6 +176,8 @@ class ServerHost:
             activity_cb=self._on_activity,
             ready_cb=self._on_ready,
             file_cb=self._on_file,
+            approval_cb=self._on_approval,
+            trust_store=self.trust,
         )
         self.host = servidor.pairing_host()
         self.server = servidor
@@ -205,6 +211,9 @@ class ServerHost:
     def _on_file(self, evento: dict) -> None:
         self.events.put(("file", evento))
 
+    def _on_approval(self, info: dict) -> None:
+        self.events.put(("approval", info))
+
     # ------------------------------------------------------------ acoes
 
     def _in_loop(self, fn, timeout: float = 6.0):
@@ -236,6 +245,38 @@ class ServerHost:
             return self._in_loop(lambda: self.server.session_list(), timeout=2.0)
         except Exception:  # noqa: BLE001
             return []
+
+    # ------------------------------------------------------------ confianca
+
+    def answer_approval(
+        self, req_id: int, approved: bool, mode: str = "approve"
+    ) -> bool:
+        """Responde a um pedido de aprovacao: approve/once/deny/block."""
+        trust_it = mode == "approve"
+        block = mode == "block"
+        try:
+            return bool(
+                self._in_loop(
+                    lambda: self.server.answer_approval(
+                        req_id, approved, trust_it=trust_it, block=block
+                    ),
+                    timeout=3.0,
+                )
+            )
+        except Exception:  # noqa: BLE001
+            return False
+
+    def block_session(
+        self, ip: str, device_id: str = "", minutes: int | None = None
+    ) -> float:
+        """Bloqueia o aparelho/IP no PC e derruba conexoes ativas dele."""
+
+        def bloquear() -> float:
+            return self.server.block_connection(  # type: ignore[union-attr]
+                device_id, ip, minutes=minutes
+            )
+
+        return float(self._in_loop(bloquear, timeout=4.0))
 
     # ------------------------------------------------------------ arquivos
 

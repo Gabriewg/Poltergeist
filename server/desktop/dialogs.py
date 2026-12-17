@@ -151,6 +151,101 @@ class ConfirmModal(Modal):
             callback()
 
 
+class ApprovalModal(Modal):
+    """Conexao aguardando aprovacao no PC ("exigir aprovacao" opt-in)."""
+
+    def __init__(
+        self,
+        parent,
+        *,
+        name: str,
+        ip: str,
+        trust_minutes: int,
+        timeout: int,
+        on_decision,
+    ) -> None:
+        super().__init__(
+            parent,
+            "Aprovar conexao?",
+            f"{name} quer controlar este PC.",
+            width=T.px(500),
+        )
+        self._on_decision = on_decision
+        self._decided = False
+        self._trust_minutes = max(1, int(trust_minutes))
+        self._timeout = max(1, int(timeout))
+        self._after = None
+
+        _label(
+            self.content,
+            f"Aparelho: {name}\nIP: {ip}\n\n"
+            f"Aprovar confia no aparelho por {self._trust_minutes} min. "
+            "So' desta vez libera esta conexao sem guardar confianca. "
+            f"Sem resposta em {self._timeout}s, a conexao e' negada.",
+            T.F_SMALL, T.TEXT_MUTED, wraplength=T.px(430), justify="left",
+        ).pack(anchor="w", fill="x")
+
+        acoes = tk.Frame(self.content, bg=T.CARD)
+        acoes.pack(fill="x", pady=(T.px(18), 0))
+        Button(
+            acoes, f"Aprovar por {self._trust_minutes} min", self._trust,
+            variant="primary", height=T.px(36), bg=T.CARD, font=T.F_SMALL_BOLD,
+        ).pack(side="right")
+        Button(
+            acoes, "So' desta vez", self._once,
+            variant="secondary", height=T.px(36), bg=T.CARD, font=T.F_SMALL_BOLD,
+        ).pack(side="right", padx=(0, T.px(8)))
+
+        baixo = tk.Frame(self.content, bg=T.CARD)
+        baixo.pack(fill="x", pady=(T.px(10), 0))
+        Button(
+            baixo, "Negar e bloquear", self._block,
+            variant="danger", height=T.px(34), bg=T.CARD, font=T.F_SMALL_BOLD,
+        ).pack(side="left")
+        Button(
+            baixo, "Negar", self._deny,
+            variant="ghost", height=T.px(34), bg=T.CARD, font=T.F_SMALL_BOLD,
+        ).pack(side="left", padx=(T.px(8), 0))
+
+        self._after = self.after((self._timeout + 1) * 1000, self._expire)
+
+    def _finish(self, mode: str) -> None:
+        if self._decided:
+            return
+        self._decided = True
+        if self._after is not None:
+            try:
+                self.after_cancel(self._after)
+            except Exception:  # noqa: BLE001
+                pass
+            self._after = None
+        callback = self._on_decision
+        self._on_decision = None
+        self.destroy()
+        if callback is not None:
+            callback(mode)
+
+    def _trust(self) -> None:
+        self._finish("approve")
+
+    def _once(self) -> None:
+        self._finish("once")
+
+    def _deny(self) -> None:
+        self._finish("deny")
+
+    def _block(self) -> None:
+        self._finish("block")
+
+    def _expire(self) -> None:
+        # O servidor ja' negou pelo timeout; fecha a janela e libera a fila.
+        self._finish("timeout")
+
+    def cancel(self) -> None:
+        # Fechar pela X/Esc nega a conexao.
+        self._finish("deny")
+
+
 class UsbModal(Modal):
     """Tunel USB (adb reverse) com o resultado na propria janela."""
 

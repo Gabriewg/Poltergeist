@@ -17,7 +17,7 @@ from typing import Callable
 
 from . import platform_win
 from . import theme as T
-from .dialogs import ConfirmModal, PinModal, UsbModal
+from .dialogs import ApprovalModal, ConfirmModal, PinModal, UsbModal
 from .host import HostError, ServerHost
 from .tray import GuiTray
 from .widgets import (
@@ -80,6 +80,30 @@ def _short_fingerprint(fingerprint: str) -> str:
     return " ".join(grupos[:3]) + (" ..." if len(grupos) > 3 else "")
 
 
+_TRUST_MIN_CYCLE = (15, 30, 60, 120, 240, 480, 1440)
+_BLOCK_MIN_CYCLE = (5, 10, 15, 30, 60, 120, 240)
+_MAX_SESSIONS_CYCLE = (0, 1, 2, 3, 4)
+_SESSION_MIN_CYCLE = (0, 30, 60, 120, 240, 480)
+
+
+def _fmt_span(minutes: int) -> str:
+    minutos = int(minutes)
+    if minutos <= 0:
+        return "sem limite"
+    if minutos < 60:
+        return f"{minutos} min"
+    horas, resto = divmod(minutos, 60)
+    return f"{horas} h" if resto == 0 else f"{horas} h {resto:02d}"
+
+
+def _cycle_value(current, options):
+    try:
+        indice = options.index(int(current))
+    except ValueError:
+        indice = -1
+    return options[(indice + 1) % len(options)]
+
+
 class MainWindow:
     def __init__(
         self,
@@ -110,8 +134,10 @@ class MainWindow:
         self._qr_expired = False
         self._qr_used = False
         self._sessions_sig = None
-        self._session_rows: dict[tuple[str, str], tk.Label] = {}
+        self._session_rows: dict[tuple[str, str, str], tk.Label] = {}
         self._devices_sig = None
+        self._approval_queue: list[dict] = []
+        self._approval_modal: ApprovalModal | None = None
         self._state = "off"
         self._quitting = False
         self._toast_after = None
@@ -245,6 +271,7 @@ class MainWindow:
 
         self._build_server_card(esquerda)
         self._build_usb_card(esquerda)
+        self._build_trust_card(esquerda)
         self._build_qr_card(centro)
         self._build_sessions_card(centro)
         self._build_devices_card(direita)
@@ -546,6 +573,123 @@ class MainWindow:
             card.body, "Configurar tunel USB", self._open_usb,
             variant="secondary", height=self._m(36, 34), bg=T.CARD,
         ).pack(fill="x", pady=(0 if not self._compact else self._m(0, 10), 0))
+
+    # ---------------------------------------------------------------- confianca
+
+    def _build_trust_card(self, parent: tk.Frame) -> None:
+        card = Card(parent, pad=self._m(T.PAD, 15))
+        card.pack(fill="x", pady=(self._m(14, 12), 0))
+        body = card.body
+        _section(body, "CONFIANCA").pack(anchor="w")
+
+        linha = tk.Frame(body, bg=T.CARD)
+        linha.pack(fill="x", pady=(self._m(12, 10), 0))
+        self.trust_approval_toggle = Toggle(
+            linha,
+            value=self.host.trust.require_approval,
+            command=self._toggle_require_approval,
+            width=T.px(40), height=T.px(23), bg=T.CARD,
+        )
+        self.trust_approval_toggle.pack(side="left")
+        textos = tk.Frame(linha, bg=T.CARD)
+        textos.pack(side="left", padx=(T.px(10), 0), fill="x", expand=True)
+        _label(textos, "Exigir aprovacao no PC", T.F_SMALL_BOLD, T.TEXT).pack(anchor="w")
+        _label(
+            textos, "Nova conexao espera Aprovar/Negar aqui.",
+            T.F_TINY, T.TEXT_DIM, wraplength=T.px(190), justify="left",
+        ).pack(anchor="w")
+
+        self.trust_trust_link = LinkButton(
+            body, "", self._cycle_trust_minutes, bg=T.CARD,
+        )
+        self.trust_trust_link.pack(anchor="w", pady=(self._m(10, 8), 0))
+        self.trust_block_link = LinkButton(
+            body, "", self._cycle_block_minutes, bg=T.CARD,
+        )
+        self.trust_block_link.pack(anchor="w", pady=(T.px(4), 0))
+        self.trust_limit_link = LinkButton(
+            body, "", self._cycle_max_sessions, bg=T.CARD,
+        )
+        self.trust_limit_link.pack(anchor="w", pady=(T.px(4), 0))
+        self.trust_duration_link = LinkButton(
+            body, "", self._cycle_session_minutes, bg=T.CARD,
+        )
+        self.trust_duration_link.pack(anchor="w", pady=(T.px(4), 0))
+
+        resumo = tk.Frame(body, bg=T.CARD)
+        resumo.pack(fill="x", pady=(self._m(10, 8), 0))
+        self.trust_summary = _label(resumo, "", T.F_TINY, T.TEXT_DIM, anchor="w")
+        self.trust_summary.pack(side="left")
+        self.trust_clear_link = LinkButton(resumo, "Limpar", self._clear_trust, bg=T.CARD)
+        self.trust_clear_link.pack(side="right")
+        self._refresh_trust()
+
+    def _refresh_trust(self) -> None:
+        tr = self.host.trust
+        self.trust_trust_link.configure(
+            text=f"Confianca temporaria: {_fmt_span(tr.trust_minutes)}"
+        )
+        self.trust_block_link.configure(
+            text=f"Bloqueio ao clicar Bloquear: {_fmt_span(tr.block_minutes)}"
+        )
+        limite = int(tr.max_sessions or 0)
+        self.trust_limit_link.configure(
+            text=(
+                "Limite de sessoes: sem limite"
+                if limite <= 0
+                else f"Limite de sessoes: {limite}"
+            )
+        )
+        self.trust_duration_link.configure(
+            text=f"Duracao maxima da sessao: {_fmt_span(tr.session_minutes)}"
+        )
+        snap = tr.snapshot()
+        confiados = len(snap.get("trusted") or {})
+        bloqueados = len(snap.get("blocked") or {})
+        self.trust_summary.configure(
+            text=f"Confiados agora: {confiados}  -  Bloqueados: {bloqueados}"
+        )
+        self.trust_clear_link.configure(text="Limpar" if (confiados or bloqueados) else "")
+
+    def _toggle_require_approval(self) -> None:
+        valor = bool(self.trust_approval_toggle.get())
+        self.host.trust.set_require_approval(valor)
+        self._refresh_trust()
+        self.show_toast(
+            "Aprovacao no PC ligada." if valor else "Aprovacao no PC desligada.",
+            "ok" if valor else "info",
+        )
+
+    def _cycle_trust_minutes(self) -> None:
+        tr = self.host.trust
+        tr.set_trust_minutes(_cycle_value(tr.trust_minutes, _TRUST_MIN_CYCLE))
+        self._refresh_trust()
+
+    def _cycle_block_minutes(self) -> None:
+        tr = self.host.trust
+        tr.set_block_minutes(_cycle_value(tr.block_minutes, _BLOCK_MIN_CYCLE))
+        self._refresh_trust()
+
+    def _cycle_max_sessions(self) -> None:
+        tr = self.host.trust
+        tr.set_max_sessions(_cycle_value(tr.max_sessions, _MAX_SESSIONS_CYCLE))
+        self._refresh_trust()
+
+    def _cycle_session_minutes(self) -> None:
+        tr = self.host.trust
+        tr.set_session_minutes(
+            _cycle_value(tr.session_minutes, _SESSION_MIN_CYCLE)
+        )
+        self._refresh_trust()
+
+    def _clear_trust(self) -> None:
+        tr = self.host.trust
+        confiados = tr.clear_trust()
+        bloqueados = tr.unblock_all()
+        self._refresh_trust()
+        self.show_toast(
+            f"{confiados} confianca(s) e {bloqueados} bloqueio(s) removidos.", "ok"
+        )
 
     # ---------------------------------------------------------------- QR
 
@@ -925,7 +1069,9 @@ class MainWindow:
 
     def _refresh_sessions(self) -> None:
         sessoes = self.host.session_list() if self.host.ready else []
-        assinatura = tuple((s["name"], s["ip"]) for s in sessoes)
+        assinatura = tuple(
+            (s["name"], s["ip"], s.get("device_id", "")) for s in sessoes
+        )
         self._set_badge(self.sessions_count, str(len(sessoes)) if sessoes else "")
 
         if assinatura != self._sessions_sig:
@@ -939,14 +1085,24 @@ class MainWindow:
                     T.F_SMALL, T.TEXT_DIM,
                 ).pack(anchor="w", pady=(T.px(4), 0))
             for sessao in sessoes:
-                self._session_rows[(sessao["name"], sessao["ip"])] = self._session_row(sessao)
+                chave = (
+                    sessao["name"],
+                    sessao["ip"],
+                    sessao.get("device_id", ""),
+                )
+                self._session_rows[chave] = self._session_row(sessao)
 
         self.sessions_card.fit(T.px(90))
         self.root.after_idle(self._fit_content)
         self.root.after(80, self._fit_content)
 
         for sessao in sessoes:
-            label = self._session_rows.get((sessao["name"], sessao["ip"]))
+            chave = (
+                sessao["name"],
+                sessao["ip"],
+                sessao.get("device_id", ""),
+            )
+            label = self._session_rows.get(chave)
             if label is not None:
                 label.configure(text=_fmt_uptime(sessao["seconds"]))
 
@@ -976,7 +1132,26 @@ class MainWindow:
             lambda ip=sessao["ip"]: self.send_folder_to(ip),
             bg=T.CARD_SOFT,
         ).pack(side="right", padx=(0, T.px(14)))
+        LinkButton(
+            interno, "Bloquear",
+            lambda s=sessao: self._block_session(s),
+            bg=T.CARD_SOFT,
+        ).pack(side="right", padx=(0, T.px(14)))
         return tempo
+
+    def _block_session(self, sessao: dict) -> None:
+        try:
+            expiry = self.host.block_session(
+                str(sessao["ip"]), str(sessao.get("device_id", ""))
+            )
+        except Exception as exc:  # noqa: BLE001
+            self.show_toast(f"Nao foi possivel bloquear: {exc}", "error")
+            return
+        minutos = max(1, int(round((expiry - time.time()) / 60.0)))
+        self.show_toast(f"{sessao['name']} bloqueado por {minutos} min.", "ok")
+        self._sessions_sig = None
+        self._refresh_sessions()
+        self._refresh_trust()
 
     # ---------------------------------------------------------------- arquivos
 
@@ -1763,6 +1938,7 @@ class MainWindow:
             return
         self._tick_qr()
         self._refresh_sessions()
+        self._refresh_trust()
         self._refresh_fingerprint()
         if self.host.ready:
             self._refresh_devices()
@@ -1777,6 +1953,63 @@ class MainWindow:
             return bool(self.root.winfo_exists())
         except tk.TclError:
             return False
+
+    # ---------------------------------------------------------------- aprovacao
+
+    def _queue_approval(self, info: dict) -> None:
+        self._approval_queue.append(dict(info))
+        if self._tray is not None:
+            self._tray.notify(
+                "Conexao aguardando aprovacao",
+                f"{info.get('name', 'aparelho')} ({info.get('ip', '')})",
+            )
+        self._show_next_approval()
+
+    def _show_next_approval(self) -> None:
+        if self._approval_modal is not None or not self._approval_queue:
+            return
+        if not self._alive():
+            self._approval_queue.clear()
+            return
+        info = self._approval_queue.pop(0)
+        self.show_window()
+        nome = str(info.get("name", "aparelho"))
+
+        def decidir(mode: str) -> None:
+            self._approval_modal = None
+            aprovado = mode in ("approve", "once")
+            try:
+                self.host.answer_approval(
+                    int(info.get("id", 0)),
+                    aprovado,
+                    mode if mode != "timeout" else "deny",
+                )
+            except Exception:  # noqa: BLE001
+                pass
+            if mode == "block":
+                self.show_toast(f"{nome} bloqueado.", "ok")
+                self._refresh_trust()
+            elif mode == "approve":
+                self.show_toast(f"{nome} aprovado.", "ok")
+                self._refresh_trust()
+            elif mode == "once":
+                self.show_toast(f"{nome} aprovado so' desta vez.", "ok")
+            elif mode == "timeout":
+                self.show_toast(f"Aprovacao de {nome} expirou.", "info")
+            else:
+                self.show_toast(f"{nome} negado.", "info")
+            self._show_next_approval()
+
+        modal = ApprovalModal(
+            self.root,
+            name=nome,
+            ip=str(info.get("ip", "")),
+            trust_minutes=self.host.trust.trust_minutes,
+            timeout=int(info.get("timeout", 30)),
+            on_decision=decidir,
+        )
+        self._approval_modal = modal
+        modal.show()
 
     def _on_event(self, evento: tuple) -> None:
         tipo = evento[0]
@@ -1799,6 +2032,8 @@ class MainWindow:
                 self.show_toast(f"{nomes} conectado.", "ok")
         elif tipo == "file":
             self._on_file_event(evento[1])
+        elif tipo == "approval":
+            self._queue_approval(evento[1])
         elif tipo == "error":
             self._set_state("off")
             self.show_toast(str(evento[1]), "error")

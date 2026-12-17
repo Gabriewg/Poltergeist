@@ -108,6 +108,7 @@ import clipboard
 import magicdns
 import power
 import quality
+import trust
 from files import FileService, MSG_FILES_AVAILABLE
 
 try:
@@ -166,6 +167,9 @@ MAX_CLIP_BYTES = 16 * 1024
 CLIP_POLL = 0.5
 # Tempo para o app responder ao desafio e mandar o HELLO.
 HELLO_TIMEOUT = 5.0
+# Tempo que uma conexao espera o usuario clicar Aprovar/Negar no PC quando
+# "exigir aprovacao no PC" esta ligado.
+APPROVAL_TIMEOUT = 30.0
 KEEPALIVE = 1.0  # reenvia o ultimo quadro parado a cada 1s (seguranca)
 
 # Tela parada: o Desktop Duplication pode ficar "preso" e nao avisar quando o
@@ -223,6 +227,7 @@ CERT_PATH = BASE_DIR / "cert.pem"
 KEY_PATH = BASE_DIR / "key.pem"
 STATE_PATH = BASE_DIR / "auth_state.json"
 DEVICES_PATH = BASE_DIR / "devices.json"
+TRUST_PATH = BASE_DIR / "trust.json"
 PAIR_IMAGE_PATH = BASE_DIR / "pair.png"
 LOG_MAX_BYTES = 1_000_000
 LOG_BACKUPS = 3
@@ -235,7 +240,7 @@ def set_data_dir(path: Path) -> None:
     PyInstaller o diretorio do server.py e' temporario e some a cada execucao.
     """
     global BASE_DIR, LOG_PATH, PIN_PATH, CERT_PATH, KEY_PATH, STATE_PATH
-    global DEVICES_PATH, PAIR_IMAGE_PATH
+    global DEVICES_PATH, TRUST_PATH, PAIR_IMAGE_PATH
     pasta = Path(path).expanduser().resolve()
     pasta.mkdir(parents=True, exist_ok=True)
     BASE_DIR = pasta
@@ -245,6 +250,7 @@ def set_data_dir(path: Path) -> None:
     KEY_PATH = pasta / "key.pem"
     STATE_PATH = pasta / "auth_state.json"
     DEVICES_PATH = pasta / "devices.json"
+    TRUST_PATH = pasta / "trust.json"
     PAIR_IMAGE_PATH = pasta / "pair.png"
 
 
@@ -1477,6 +1483,9 @@ class Conn:
         # Preenchido quando a autenticacao e' por chave/pareamento do aparelho;
         # permite derrubar a conexao na hora ao revogar.
         self.device_id: str | None = None
+        # IP de origem (preenchido em handle_client) e usado no bloqueio pelo
+        # PC e nos controles de confianca.
+        self.ip: str = ""
 
     async def send(self, mtype: int, payload: bytes = b"", *, drain: bool = True) -> None:
         async with self._lock:
@@ -1508,6 +1517,8 @@ class Conn:
 class Session:
     name: str = "celular"
     ip: str = ""
+    device_id: str = ""          # credencial de aparelho (vazio = conexao por PIN)
+    started_at: float = 0.0      # epoch do inicio (limite de duracao)
     width: int = 1600
     quality: int = 70
     fps: int = 30
@@ -1702,6 +1713,8 @@ class Server:
         activity_cb=None,
         ready_cb=None,
         file_cb=None,
+        approval_cb=None,
+        trust_store: trust.TrustStore | None = None,
     ) -> None:
         self.args = args
         self.pin_record = pin_record
@@ -1756,6 +1769,12 @@ class Server:
         self.activity_cb = activity_cb
         self.ready_cb = ready_cb
         self._file_cb = file_cb
+        self.approval_cb = approval_cb
+        self.trust = trust_store or trust.TrustStore(TRUST_PATH)
+        self._approvals: dict[int, dict] = {}
+        self._approval_seq = 0
+        self._pending_sessions = 0
+        self._bg_tasks: set[asyncio.Task] = set()
         self._controls: dict[str, Conn] = {}
         # Canal de arquivos: socket proprio, com o proprio limite de banda.
         self.files = FileService(
@@ -1775,7 +1794,7 @@ class Server:
         self._beat = time.monotonic()
         self._beat_task: asyncio.Task | None = None
         self._vigia: stallwatch.StallWatchdog | None = None
-        self._sessions: dict[int, tuple[str, str, float]] = {}
+        self._sessions: dict[int, Session] = {}
         self._session_seq = 0
         # Conexoes autenticadas vivas (controle + canal de arquivos). Usado para
         # revogar um aparelho e encerrar a sessao aberta sem esperar o app sair.
@@ -1798,7 +1817,7 @@ class Server:
     def _activity_changed(self) -> None:
         """Atualiza o icone/notificacao do PC quando alguem conecta ou sai."""
         count = len(self._sessions)
-        nomes = ", ".join(sorted({name for name, _ip, _t in self._sessions.values()}))
+        nomes = ", ".join(sorted({s.name for s in self._sessions.values()}))
         if self.activity_cb is not None:
             try:
                 self.activity_cb(count, nomes)
@@ -1812,17 +1831,192 @@ class Server:
         else:
             _set_console_title(count, nomes)
 
-    def _session_started(self, name: str, ip: str) -> int:
+    def _session_started(self, session: Session) -> int:
         self._session_seq += 1
         key = self._session_seq
-        self._sessions[key] = (name, ip, time.time())
-        log(f">>> CONEXAO ATIVA: {name} ({ip}) | {len(self._sessions)} ativa(s)")
+        session.started_at = time.time()
+        self._sessions[key] = session
+        log(
+            f">>> CONEXAO ATIVA: {session.name} ({session.ip}) | "
+            f"{len(self._sessions)} ativa(s)"
+        )
         self._activity_changed()
         return key
 
     def _session_ended(self, key: int) -> None:
         self._sessions.pop(key, None)
         self._activity_changed()
+
+    # -------------------------------------------------------------- confianca
+
+    async def _ask_approval(self, name: str, ip: str, device_id: str) -> str:
+        """Pede ao usuario do PC para aprovar a conexao (opt-in).
+
+        Devolve "approved", "denied", "timeout" ou "blocked". Sem interface
+        para perguntar (console/servidor sem janela, ou callback que falhou),
+        libera a conexao e registra no log: exigir aprovacao nao pode virar
+        um bloqueio silencioso quando a janela nao esta disponivel (fail-open).
+        """
+        cb = self.approval_cb
+        if cb is None:
+            log(
+                f"aprovacao indisponivel para {name} ({ip}); "
+                "conexao liberada (fail-open)"
+            )
+            return "approved"
+        loop = asyncio.get_running_loop()
+        self._approval_seq += 1
+        req_id = self._approval_seq
+        fut: asyncio.Future[bool] = loop.create_future()
+        info = {
+            "id": req_id,
+            "name": name,
+            "ip": ip,
+            "device": device_id or "",
+            "timeout": int(APPROVAL_TIMEOUT),
+        }
+        self._approvals[req_id] = {
+            "future": fut,
+            "name": name,
+            "ip": ip,
+            "device_id": device_id or "",
+        }
+        try:
+            cb(info)
+        except Exception as exc:  # noqa: BLE001
+            self._approvals.pop(req_id, None)
+            log(
+                f"falha ao pedir aprovacao no PC ({exc!r}); "
+                "conexao liberada (fail-open)"
+            )
+            return "approved"
+        try:
+            aprovado = bool(await asyncio.wait_for(fut, timeout=APPROVAL_TIMEOUT))
+        except asyncio.TimeoutError:
+            log(f"aprovacao no PC expirou para {name} ({ip})")
+            return "timeout"
+        finally:
+            self._approvals.pop(req_id, None)
+        if aprovado:
+            return "approved"
+        if self.trust.is_blocked(device_id, ip):
+            return "blocked"
+        return "denied"
+
+    def answer_approval(
+        self,
+        req_id: int,
+        approved: bool,
+        *,
+        trust_it: bool = True,
+        block: bool = False,
+    ) -> bool:
+        """Resposta da janela do PC a um pedido de aprovacao pendente."""
+        try:
+            key = int(req_id)
+        except (TypeError, ValueError):
+            return False
+        entry = self._approvals.get(key)
+        if entry is None:
+            return False
+        device_id = entry["device_id"]
+        ip = entry["ip"]
+        if block:
+            self.trust.block(device_id, ip)
+            self.trust.revoke_trust(device_id, ip)
+            approved = False
+        elif approved and trust_it:
+            self.trust.grant_trust(device_id, ip)
+        fut = entry["future"]
+        if not fut.done():
+            fut.set_result(bool(approved))
+        if block:
+            self._disconnect_matching(device_id, ip)
+        return True
+
+    def _disconnect_matching(self, device_id: str, ip: str) -> int:
+        alvo = [
+            conn
+            for conn in self._live
+            if (device_id and conn.device_id == device_id)
+            or (ip and conn.ip == ip)
+        ]
+        for conn in alvo:
+            self._reject_and_close(conn, "acesso bloqueado no PC")
+        return len(alvo)
+
+    def _reject_and_close(self, conn: Conn, reason: str) -> None:
+        async def _close() -> None:
+            try:
+                await asyncio.wait_for(
+                    conn.send_json(MSG_INFO, {"error": reason}), timeout=2.0
+                )
+            except Exception:  # noqa: BLE001
+                pass
+            conn.close()
+
+        try:
+            task = asyncio.create_task(_close())
+        except RuntimeError:
+            conn.close()
+            return
+        self._bg_tasks.add(task)
+        task.add_done_callback(self._bg_tasks.discard)
+
+    def block_connection(
+        self, device_id: str, ip: str, *, minutes: int | None = None
+    ) -> float:
+        """Bloqueia o aparelho/IP no PC e derruba conexoes e aprovacoes ativas."""
+        expiry = self.trust.block(device_id, ip, minutes=minutes)
+        self.trust.revoke_trust(device_id, ip)
+        # Pedidos de aprovacao pendentes do mesmo aparelho/IP sao negados.
+        for entry in list(self._approvals.values()):
+            if (device_id and entry["device_id"] == device_id) or (
+                ip and entry["ip"] == ip
+            ):
+                fut = entry["future"]
+                if not fut.done():
+                    fut.set_result(False)
+        fechadas = self._disconnect_matching(device_id, ip)
+        minutos = max(1, int(round((expiry - time.time()) / 60.0)))
+        alvo = device_id or ip
+        log(
+            f"bloqueado no PC: {alvo} por {minutos} min "
+            f"({fechadas} conexao(oes) encerrada(s))"
+        )
+        return expiry
+
+    async def _session_limit_watch(
+        self, key: int, conn: Conn, session: Session
+    ) -> None:
+        """Encerra a sessao quando passa do limite de duracao configurado."""
+        try:
+            minutos = float(self.trust.session_minutes or 0)
+        except (TypeError, ValueError):
+            minutos = 0.0
+        if minutos <= 0:
+            return
+        restante = session.started_at + minutos * 60.0 - time.time()
+        if restante > 0:
+            try:
+                await asyncio.sleep(restante)
+            except asyncio.CancelledError:
+                return
+        log(
+            f"limite de duracao atingido: {session.name} ({session.ip}) "
+            f"apos {minutos:g} min"
+        )
+        try:
+            await asyncio.wait_for(
+                conn.send_json(
+                    MSG_INFO,
+                    {"error": "limite de duracao da sessao atingido no PC"},
+                ),
+                timeout=2.0,
+            )
+        except Exception:  # noqa: BLE001
+            pass
+        conn.close()
 
     def _set_warning(self, kind: str | None) -> None:
         """Muda o aviso global; cada stream envia o novo estado uma vez."""
@@ -1983,8 +2177,13 @@ class Server:
         """Sessoes ativas (para a janela do PC)."""
         agora = time.time()
         return [
-            {"name": nome, "ip": ip, "seconds": int(max(0, agora - inicio))}
-            for nome, ip, inicio in self._sessions.values()
+            {
+                "name": s.name,
+                "ip": s.ip,
+                "seconds": int(max(0, agora - s.started_at)),
+                "device_id": s.device_id,
+            }
+            for s in self._sessions.values()
         ]
 
     def print_devices(self) -> None:
@@ -3610,6 +3809,7 @@ class Server:
         peer = writer.get_extra_info("peername") or ("?", 0)
         ip = str(peer[0])
         conn = Conn(reader, writer)
+        conn.ip = ip
 
         # Teto no buffer do kernel: mantem a fila de envio curta para o controle
         # de fluxo (que olha o buffer do asyncio) enxergar a congestao cedo.
@@ -3636,8 +3836,10 @@ class Server:
         # no meio.
         awake = False
         clip_task: asyncio.Task | None = None
+        limit_task: asyncio.Task | None = None
         session: Session | None = None
         session_key: int | None = None
+        session_reserved = False
         try:
             bloqueio = self.limiter.blocked_for(ip)
             if bloqueio > 0:
@@ -3649,6 +3851,22 @@ class Server:
                     },
                 )
                 log(f"conexao de {ip} recusada: bloqueado por mais {bloqueio:.0f}s")
+                return
+
+            bloqueio_pc = self.trust.blocked_for("", ip)
+            if bloqueio_pc > 0:
+                minutos = max(1, int(math.ceil(bloqueio_pc / 60.0)))
+                await conn.send_json(
+                    MSG_INFO,
+                    {
+                        "error": "acesso bloqueado no PC; "
+                        f"tente de novo em {minutos} min"
+                    },
+                )
+                log(
+                    f"conexao de {ip} recusada: bloqueada no PC "
+                    f"por mais {bloqueio_pc:.0f}s"
+                )
                 return
 
             # 1) Desafio: nonce novo a cada conexao. Sem ele, um MAC capturado
@@ -3692,6 +3910,25 @@ class Server:
             ):
                 return
             self._live.add(conn)
+            device_id = conn.device_id or ""
+
+            # Bloqueio pelo aparelho pareado (pode ter vindo de outro IP) ou
+            # pelo IP, definido no botao "Bloquear" da janela do PC.
+            resta = self.trust.blocked_for(device_id, ip)
+            if resta > 0:
+                minutos = max(1, int(math.ceil(resta / 60.0)))
+                await conn.send_json(
+                    MSG_INFO,
+                    {
+                        "error": "acesso bloqueado no PC; "
+                        f"tente de novo em {minutos} min"
+                    },
+                )
+                log(
+                    f"conexao de {ip} recusada: bloqueada no PC "
+                    f"por mais {resta:.0f}s"
+                )
+                return
 
             if is_files:
                 await self.files.serve(
@@ -3699,9 +3936,59 @@ class Server:
                 )
                 return
 
+            # Limite de sessoes simultaneas (opt-in; 0 = sem limite). Conta
+            # tambem conexoes aguardando aprovacao para nao estourar o limite.
+            limite = int(self.trust.max_sessions or 0)
+            if limite > 0 and (
+                len(self._sessions) + self._pending_sessions >= limite
+            ):
+                await conn.send_json(
+                    MSG_INFO,
+                    {
+                        "error": "limite de sessoes simultaneas do PC atingido "
+                        f"({limite})"
+                    },
+                )
+                log(
+                    f"conexao de {ip} recusada: limite de {limite} "
+                    "sessao(oes) simultanea(s)"
+                )
+                return
+            self._pending_sessions += 1
+            session_reserved = True
+
+            nome_sessao = security.clean_device_name(hello.get("name", "celular"))
+            # "Exigir aprovacao no PC" (opt-in). Aparelho/IP com confianca
+            # temporaria ativa nao pergunta de novo ate expirar.
+            if self.trust.require_approval and not self.trust.is_trusted(
+                device_id, ip
+            ):
+                await conn.send_json(
+                    MSG_INFO,
+                    {
+                        "t": "approval",
+                        "state": "pending",
+                        "timeout": int(APPROVAL_TIMEOUT),
+                    },
+                )
+                log(f"pedindo aprovacao no PC para {nome_sessao} ({ip})")
+                resultado = await self._ask_approval(nome_sessao, ip, device_id)
+                if resultado != "approved":
+                    motivo = {
+                        "blocked": "acesso bloqueado no PC",
+                        "timeout": "aprovacao no PC expirou",
+                    }.get(resultado, "conexao negada no PC")
+                    await conn.send_json(MSG_INFO, {"error": motivo})
+                    log(f"conexao de {nome_sessao} ({ip}) recusada: {motivo}")
+                    return
+                await conn.send_json(
+                    MSG_INFO, {"t": "approval", "state": "approved"}
+                )
+
             session = Session(
-                name=security.clean_device_name(hello.get("name", "celular")),
+                name=nome_sessao,
                 ip=ip,
+                device_id=device_id,
                 width=_clamp_int(hello.get("width"), self.args.width, 320, 2560),
                 quality=_clamp_int(hello.get("quality"), self.args.quality, 20, 95),
                 fps=_clamp_int(hello.get("fps"), self.args.fps, 5, 60),
@@ -3736,7 +4023,12 @@ class Server:
                 getattr(self.args, "video", "auto"), session.video_offers
             )
 
-            session_key = self._session_started(session.name, ip)
+            session_key = self._session_started(session)
+            self._pending_sessions = max(0, self._pending_sessions - 1)
+            session_reserved = False
+            limit_task = asyncio.create_task(
+                self._session_limit_watch(session_key, conn, session)
+            )
             # Enquanto houver sessao, o PC nao suspende nem apaga o monitor por
             # inatividade local. Sem isso, o caso classico "cheguei fora de casa
             # e o PC dormiu" acontece justamente quando nao ha ninguem para
@@ -3807,6 +4099,14 @@ class Server:
         except Exception as exc:  # noqa: BLE001
             log(f"erro na conexao de {ip}: {exc!r}")
         finally:
+            if session_reserved:
+                self._pending_sessions = max(0, self._pending_sessions - 1)
+            if limit_task is not None:
+                limit_task.cancel()
+                try:
+                    await limit_task
+                except BaseException:
+                    pass
             if stream_task is not None:
                 stream_task.cancel()
                 try:
