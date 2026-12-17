@@ -599,6 +599,26 @@ class MainWindow:
             T.F_TINY, T.TEXT_DIM, wraplength=T.px(190), justify="left",
         ).pack(anchor="w")
 
+        viagem = tk.Frame(body, bg=T.CARD)
+        viagem.pack(fill="x", pady=(self._m(10, 8), 0))
+        self.trust_travel_toggle = Toggle(
+            viagem,
+            value=self.host.trust.travel_mode,
+            command=self._toggle_travel_mode,
+            width=T.px(40), height=T.px(23), bg=T.CARD,
+        )
+        self.trust_travel_toggle.pack(side="left")
+        textos_viagem = tk.Frame(viagem, bg=T.CARD)
+        textos_viagem.pack(side="left", padx=(T.px(10), 0), fill="x", expand=True)
+        _label(
+            textos_viagem, "Modo viagem (so Tailscale/USB)",
+            T.F_SMALL_BOLD, T.TEXT,
+        ).pack(anchor="w")
+        _label(
+            textos_viagem, "Cala a rede local e o QR usa o IP do Tailscale.",
+            T.F_TINY, T.TEXT_DIM, wraplength=T.px(190), justify="left",
+        ).pack(anchor="w")
+
         self.trust_trust_link = LinkButton(
             body, "", self._cycle_trust_minutes, bg=T.CARD,
         )
@@ -626,6 +646,7 @@ class MainWindow:
 
     def _refresh_trust(self) -> None:
         tr = self.host.trust
+        self.trust_travel_toggle.set(tr.travel_mode)
         self.trust_trust_link.configure(
             text=f"Confianca temporaria: {_fmt_span(tr.trust_minutes)}"
         )
@@ -657,6 +678,17 @@ class MainWindow:
         self._refresh_trust()
         self.show_toast(
             "Aprovacao no PC ligada." if valor else "Aprovacao no PC desligada.",
+            "ok" if valor else "info",
+        )
+
+    def _toggle_travel_mode(self) -> None:
+        valor = bool(self.trust_travel_toggle.get())
+        self.host.trust.set_travel_mode(valor)
+        self._refresh_trust()
+        self.show_toast(
+            "Modo viagem ligado: so' Tailscale ou USB."
+            if valor
+            else "Modo viagem desligado: rede local liberada.",
             "ok" if valor else "info",
         )
 

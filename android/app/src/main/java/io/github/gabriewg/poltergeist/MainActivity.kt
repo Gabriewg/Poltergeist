@@ -2491,6 +2491,10 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
             message.contains("limite de duracao", ignoreCase = true) ->
                 "O PC encerrou a sessão pelo limite de duração configurado na janela do PC."
 
+            message.contains("modo viagem", ignoreCase = true) ->
+                "O PC está em modo viagem: conecte pelo Tailscale (perfil Fora) " +
+                    "ou pelo cabo USB."
+
             message.contains("pin", ignoreCase = true) ||
                 message.contains("autentic", ignoreCase = true) ->
                 "O PIN tem que ser o mesmo configurado no PC (server.py --set-pin)."

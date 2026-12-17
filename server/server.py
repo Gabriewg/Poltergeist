@@ -2118,6 +2118,12 @@ class Server:
         if bind not in ("0.0.0.0", "::", ""):
             return bind
         ips = local_ips()
+        # Modo viagem: o celular esta' fora de casa, entao o QR precisa
+        # apontar para o IP do Tailscale (o unico aceito pela politica).
+        if self.trust.travel_mode:
+            for ip in ips:
+                if trust.is_tailscale_ip(ip):
+                    return ip
         # Prefere um IP de LAN privado; Tailscale (100.64/10) fica por ultimo
         # porque o QR normalmente e lido com o celular na mesma rede Wi-Fi.
         for ip in ips:
@@ -3828,6 +3834,16 @@ class Server:
 
         log(f"conexao de {ip}")
 
+        # Modo viagem: so' Tailscale (100.64/10 ou fd7a:...) e USB (loopback).
+        # A rede local fica de fora mesmo que o aparelho esteja pareado.
+        if self.trust.travel_mode and not trust.is_local_or_tailscale(ip):
+            await conn.send_json(
+                MSG_INFO,
+                {"error": "modo viagem ativo no PC; conecte pelo Tailscale ou USB"},
+            )
+            log(f"conexao de {ip} recusada: modo viagem (fora do Tailscale/USB)")
+            return
+
         stream_task: asyncio.Task | None = None
         cursor_task: asyncio.Task | None = None
         stats_task: asyncio.Task | None = None
@@ -4156,6 +4172,9 @@ class Server:
         loop = asyncio.get_running_loop()
         port = self.args.port
         dport = self.args.discovery_port
+        trust_store = self.trust
+        tls_enabled = self.tls_enabled
+        hostname = socket.gethostname()
 
         class Protocol(asyncio.DatagramProtocol):
             def connection_made(self, transport) -> None:  # type: ignore[override]
@@ -4164,12 +4183,16 @@ class Server:
             def datagram_received(self, data: bytes, addr: tuple) -> None:  # type: ignore[override]
                 if data.strip() not in (DISCOVERY_MAGIC, DISCOVERY_MAGIC_LEGACY):
                     return
+                # Modo viagem: a descoberta na rede local fica muda; o app
+                # conecta pelo IP do Tailscale guardado no perfil Fora.
+                if trust_store.travel_mode:
+                    return
                 info = {
                     "app": "poltergeist",
-                    "name": socket.gethostname(),
+                    "name": hostname,
                     "port": port,
                     "version": VERSION,
-                    "tls": self.tls_enabled,
+                    "tls": tls_enabled,
                 }
                 self.transport.sendto(json.dumps(info).encode(), addr)
 
@@ -4219,6 +4242,11 @@ class Server:
         # loop, para o app poder oferecer um endereco que nao muda. Sem
         # Tailscale, a consulta devolve "" e nada muda.
         self.dns_name = await asyncio.to_thread(self._detect_dns)
+        if self.trust.travel_mode:
+            log(
+                "modo viagem ativo: so' conexoes pelo Tailscale "
+                "(100.64.0.0/10) ou USB; descoberta UDP silenciosa"
+            )
 
         # Detecta UAC/bloqueio/login e janelas elevadas desde o inicio, para que
         # um app que conecte no meio do aviso ja receba o estado atual.

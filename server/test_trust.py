@@ -145,6 +145,28 @@ async def esperar(condicao, timeout: float = 4.0) -> bool:
     return condicao()
 
 
+async def udp_query(port: int, data: bytes, timeout: float = 1.2):
+    """Envia uma consulta UDP de descoberta e devolve a resposta (ou None)."""
+    loop = asyncio.get_running_loop()
+    fut: asyncio.Future = loop.create_future()
+
+    class Proto(asyncio.DatagramProtocol):
+        def datagram_received(self, payload: bytes, addr: tuple) -> None:  # type: ignore[override]
+            if not fut.done():
+                fut.set_result(payload)
+
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.bind(("127.0.0.1", 0))
+    transport, _ = await loop.create_datagram_endpoint(Proto, sock=sock)
+    try:
+        transport.sendto(data, ("127.0.0.1", port))
+        return await asyncio.wait_for(fut, timeout)
+    except asyncio.TimeoutError:
+        return None
+    finally:
+        transport.close()
+
+
 def teste_unitario(tmp: Path) -> None:
     print("1) TrustStore: padroes, limites e persistencia")
     agora = [1000.0]
@@ -155,14 +177,30 @@ def teste_unitario(tmp: Path) -> None:
     check("confianca padrao 60 min", st.trust_minutes == 60)
     check("bloqueio padrao 15 min", st.block_minutes == 15)
     check("limites desligados por padrao", st.max_sessions == 0 and st.session_minutes == 0)
+    check("modo viagem desligado por padrao", not st.travel_mode)
+    check("snapshot traz travel_mode", st.snapshot().get("travel_mode") is False)
     check("chave usa aparelho quando existe", trust.trust_key("abc", "10.0.0.2") == "device:abc")
     check("chave cai no IP sem aparelho", trust.trust_key("", "10.0.0.2") == "ip:10.0.0.2")
+    check("Tailscale IPv4 reconhecido", trust.is_tailscale_ip("100.100.1.2"))
+    check("Tailscale IPv4 limite superior", trust.is_tailscale_ip("100.127.255.254"))
+    check("fora do CGNAT nao e' Tailscale", not trust.is_tailscale_ip("100.128.0.1"))
+    check("Tailscale IPv6 reconhecido", trust.is_tailscale_ip("fd7a:115c:a1e0::1"))
+    check("IPv6 mapeado do Tailscale reconhecido", trust.is_tailscale_ip("::ffff:100.100.1.2"))
+    check("LAN nao e' Tailscale", not trust.is_tailscale_ip("192.168.1.20"))
+    check(
+        "loopback permitido no modo viagem",
+        trust.is_local_or_tailscale("127.0.0.1")
+        and trust.is_local_or_tailscale("::1"),
+    )
+    check("LAN barrada no modo viagem", not trust.is_local_or_tailscale("192.168.1.20"))
+    check("IP invalido barrado no modo viagem", not trust.is_local_or_tailscale("nao-e-ip"))
 
     st.set_require_approval(True)
     st.set_trust_minutes(99999)
     st.set_block_minutes(0)
     st.set_max_sessions(99)
     st.set_session_minutes(-5)
+    st.set_travel_mode(True)
     check("confianca limitada a 24h", st.trust_minutes == trust.MAX_TRUST_MINUTES)
     check("bloqueio minimo 1 min", st.block_minutes == 1)
     check("max sessoes limitado", st.max_sessions == trust.MAX_SESSIONS_CAP)
@@ -179,7 +217,8 @@ def teste_unitario(tmp: Path) -> None:
         and recarregado.trust_minutes == 30
         and recarregado.block_minutes == 15
         and recarregado.max_sessions == 2
-        and recarregado.session_minutes == 90,
+        and recarregado.session_minutes == 90
+        and recarregado.travel_mode,
     )
 
     print("2) confianca temporaria")
@@ -291,6 +330,7 @@ async def teste_integracao(tmp: Path) -> None:
         trust_store.set_block_minutes(15)
         trust_store.set_max_sessions(0)
         trust_store.set_session_minutes(0)
+        trust_store.set_travel_mode(False)
         srv.approval_cb = on_approval
         approvals.clear()
 
@@ -487,6 +527,104 @@ async def teste_integracao(tmp: Path) -> None:
         ))
         check("conexao fechada pelo limite", await expect_eof(reader))
         writer.close()
+
+        print("12) modo viagem")
+        reset()
+        trust_store.set_travel_mode(True)
+        reader, writer = await device_hello(port, client_ctx, rec)
+        screen, _ = await wait_screen(reader)
+        check("modo viagem aceita loopback/USB", int(screen.get("w", 0)) > 0)
+        writer.close()
+        await esperar(lambda: len(srv.session_list()) == 0)
+
+        ips_reais = lc_server.local_ips()
+        original_bind = args.bind
+        original_local_ips = lc_server.local_ips
+        try:
+            args.bind = "0.0.0.0"
+            lc_server.local_ips = lambda: ["192.168.1.50", "100.101.102.103"]
+            check(
+                "modo viagem prefere IP do Tailscale no QR",
+                srv.pairing_host() == "100.101.102.103",
+            )
+            trust_store.set_travel_mode(False)
+            check(
+                "fora do modo viagem prefere a LAN no QR",
+                srv.pairing_host() == "192.168.1.50",
+            )
+        finally:
+            args.bind = original_bind
+            lc_server.local_ips = original_local_ips
+        trust_store.set_travel_mode(True)
+
+        fora = [ip for ip in ips_reais if not trust.is_local_or_tailscale(ip)]
+        if fora:
+            alvo = fora[0]
+            tmp_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            tmp_sock.bind((alvo, 0))
+            porta_extra = tmp_sock.getsockname()[1]
+            tmp_sock.close()
+            extra = await asyncio.start_server(
+                srv.handle_client,
+                alvo,
+                porta_extra,
+                ssl=ctx,
+                ssl_handshake_timeout=5,
+            )
+            try:
+                r, w = await asyncio.open_connection(
+                    alvo, porta_extra, ssl=client_ctx, server_hostname="poltergeist"
+                )
+                erro = await next_error(r)
+                check("modo viagem recusa conexao fora do Tailscale/USB",
+                      "modo viagem" in erro)
+                check("conexao recusada e fechada", await expect_eof(r))
+                w.close()
+            finally:
+                extra.close()
+                try:
+                    await extra.wait_closed()
+                except Exception:  # noqa: BLE001
+                    pass
+        else:
+            original_policy = trust.is_local_or_tailscale
+            trust.is_local_or_tailscale = lambda ip: False
+            try:
+                r, w = await asyncio.open_connection(
+                    "127.0.0.1", port, ssl=client_ctx, server_hostname="poltergeist"
+                )
+                erro = await next_error(r)
+                check("modo viagem recusa conexao fora do Tailscale/USB",
+                      "modo viagem" in erro)
+                check("conexao recusada e fechada", await expect_eof(r))
+                w.close()
+            finally:
+                trust.is_local_or_tailscale = original_policy
+
+        trust_store.set_travel_mode(False)
+        tmp_udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        tmp_udp.bind(("127.0.0.1", 0))
+        dport = tmp_udp.getsockname()[1]
+        tmp_udp.close()
+        old_dport = args.discovery_port
+        args.discovery_port = dport
+        try:
+            await srv.discovery()
+            resposta = await udp_query(dport, lc_server.DISCOVERY_MAGIC)
+            check(
+                "descoberta responde fora do modo viagem",
+                resposta is not None
+                and json.loads(resposta).get("port") == port,
+            )
+            trust_store.set_travel_mode(True)
+            silencio = await udp_query(dport, lc_server.DISCOVERY_MAGIC, timeout=0.6)
+            check("modo viagem cala a descoberta UDP", silencio is None)
+        finally:
+            args.discovery_port = old_dport
+            if srv._discovery_transport is not None:
+                srv._discovery_transport.close()
+                srv._discovery_transport = None
+            trust_store.set_travel_mode(False)
     finally:
         listener.close()
         try:

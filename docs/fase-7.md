@@ -127,5 +127,42 @@ fase.
   - APK debug gerado; instalação no aparelho de teste não foi feita porque o
     app instalado está assinado com a chave de release (assinatura diferente),
     evitando desinstalar e perder os dados/pareamento do aparelho.
-- **Próximos itens**: modo viagem, alertas de nova rede + Tailscale, cliente
-  web e Wake-on-LAN.
+- **Próximos itens**: alertas de nova rede + Tailscale, cliente web e
+  Wake-on-LAN.
+
+### 7.3 Modo viagem no PC — concluído
+
+- **Política (`server/trust.py`)**:
+  - Chave `travel_mode` em `trust.json` (padrão **desligado**), com
+    `set_travel_mode` e exposição no `snapshot`.
+  - Auxiliares `is_tailscale_ip` (`100.64.0.0/10` e
+    `fd7a:115c:a1e0::/48`, inclusive IPv6 mapeado) e `is_local_or_tailscale`
+    (Tailscale ou loopback/USB `127.0.0.1`/`::1`).
+- **Servidor (`server/server.py`)**:
+  - Com o modo viagem ligado, qualquer conexão fora do Tailscale/USB é
+    recusada logo na entrada, antes do desafio, com
+    `MSG_INFO {"error": "modo viagem ativo no PC; conecte pelo Tailscale ou USB"}`.
+  - A descoberta UDP fica muda (o app conecta pelo IP do Tailscale/perfil
+    Fora), sem precisar reiniciar o servidor ao alternar a chave.
+  - O QR de pareamento passa a preferir um IP do Tailscale quando o modo
+    viagem está ligado; fora dele continua preferindo a LAN privada.
+  - Loga o modo ativo ao iniciar e corrige um bug latente do handler UDP de
+    descoberta (usava `self` da classe `Protocol` em vez do `Server`).
+- **Janela do PC (`server/desktop/window.py`)**:
+  - Nova chave **Modo viagem (só Tailscale/USB)** no cartão CONFIANÇA, com
+    aviso ao ligar/desligar.
+- **App Android (`MainActivity.kt`)**: dica em `hintForFailure` para o erro
+  de modo viagem (use o perfil Fora com Tailscale ou o cabo USB).
+- **Testes (`server/test_trust.py`, 96 verificações)**:
+  - Unitário: padrão, persistência e leitura de `travel_mode`, faixas IPv4 e
+    IPv6 do Tailscale, IPv6 mapeado, loopback permitido e LAN/endereço
+    inválido barrados.
+  - Integração: loopback aceito com modo viagem; QR prefere IP do Tailscale
+    e volta para a LAN fora do modo; conexão de um IP local fora do Tailscale
+    recusada com erro de modo viagem e fechada; descoberta UDP responde
+    normalmente fora do modo e fica silenciosa com ele ligado.
+  - `test_trust.py` (96), `test_pair.py`, `test_power.py` (12) e
+    `test_stats.py` (22) passam; `ruff check .` limpo e
+    `:app:compileDebugKotlin` passa.
+- **Próximos itens**: alertas de nova rede + Tailscale, cliente web e
+  Wake-on-LAN.
