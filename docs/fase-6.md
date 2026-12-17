@@ -40,7 +40,22 @@ ficou pendente. O roadmap oficial só é atualizado no `README.md` ao final da f
     desligar. Se virar incômodo (ex.: PC de sala), transformar em opção do app
     ou argumento do servidor.
 
-### 6.6 Cursor independente do vídeo — pendente
+### 6.6 Cursor independente do vídeo — concluído
+
+- **Servidor**
+  - Nova task `Server.cursor_loop(conn, session)`, criada por sessão em
+    `handle_client` e cancelada no `finally`.
+  - Roda a ~60 Hz (`_sleep_until`), lê o cursor do desktop normal ou do desktop
+    seguro (UAC, usando `wininput.virtual_bounds()`), e envia `MSG_CURSOR`
+    (`0x03`) somente quando a posição muda, com `drain=False`.
+  - Removidos os envios avulsos de cursor dentro de `_stream_h264` (o
+    cabeçalho de `MSG_VIDEO_H264` continua levando as coordenadas por
+    compatibilidade, e o `_stream_jpeg` continua igual).
+  - Resultado: no H.264 o ponteiro responde ao dedo sem esperar o próximo
+    quadro; com a tela parada e no UAC ele também continua se movendo.
+- **Testes**
+  - `server/test_cursor.py`: posição inicial, mudança de posição, dedupe (não
+    reenvia a cada tick) e payload de 4 bytes.
 
 ### 6.5 Entrada coalescida — pendente
 

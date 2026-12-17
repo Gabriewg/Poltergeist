@@ -2265,7 +2265,6 @@ class Server:
     async def _stream_h264(self, conn: Conn, session: Session) -> None:
         """Video H.264: captura sobreposta ao encode, sempre no quadro mais novo."""
         interval = 1.0 / max(1, session.fps)
-        last_cursor: tuple[int, int] | None = None
         frames = 0
         mark = time.perf_counter()
         congested = False
@@ -2362,15 +2361,8 @@ class Server:
                 if raw is None or seq == last_seq:
                     # Nao ha' quadro novo ainda: espera o aviso da thread de
                     # captura em vez de dormir um intervalo inteiro (a 60 fps
-                    # isso consumiria so' metade dos quadros).
-                    nx, ny = self._cursor_norm(self.grabber.bbox)
-                    if last_cursor != (nx, ny):
-                        await conn.send(
-                            MSG_CURSOR,
-                            struct.pack(">HH", nx, ny),
-                            drain=conn.backlog() < FLOW_LOW_BYTES,
-                        )
-                        last_cursor = (nx, ny)
+                    # isso consumiria so' metade dos quadros). O cursor tem
+                    # task propria (`cursor_loop`), entao nao depende disto.
                     frame_event.clear()
                     raw, seq = self.grabber.latest_h264_frame()
                     if raw is None or seq == last_seq:
@@ -2407,10 +2399,6 @@ class Server:
                 last_seq = seq
 
                 nx, ny = self._cursor_norm(self.grabber.bbox)
-                drain = conn.backlog() < FLOW_LOW_BYTES
-                if last_cursor != (nx, ny):
-                    await conn.send(MSG_CURSOR, struct.pack(">HH", nx, ny), drain=drain)
-                    last_cursor = (nx, ny)
 
                 if not raw.changed and not force_key:
                     # Tela parada e sem keyframe pendente: nao ha' o que codificar.
@@ -2581,6 +2569,36 @@ class Server:
             pass
 
     # -------------------------------------------------------------- entrada
+
+    async def cursor_loop(self, conn: Conn, session: Session) -> None:
+        """Envia a posicao do cursor independente dos quadros de video.
+
+        O cabecalho de VIDEO/VIDEO_H264 ja leva o cursor no instante do quadro,
+        mas a 30 fps (ou com a tela parada) isso prende o ponteiro ao ritmo do
+        video. Esta task a ~60 Hz faz o cursor responder ao dedo na hora, sem
+        esperar o proximo quadro. So envia quando a posicao muda.
+        """
+        last: tuple[int, int] | None = None
+        while True:
+            try:
+                if self.secure is not None and self.secure.video_active():
+                    bbox = wininput.virtual_bounds()
+                else:
+                    bbox = self.grabber.bbox
+                pos: tuple[int, int] | None = self._cursor_norm(bbox)
+            except Exception:  # noqa: BLE001 - cursor nunca derruba a sessao
+                pos = None
+            if pos is not None and pos != last:
+                try:
+                    await conn.send(
+                        MSG_CURSOR, struct.pack(">HH", pos[0], pos[1]), drain=False
+                    )
+                except (ConnectionError, OSError):
+                    return
+                except Exception:  # noqa: BLE001
+                    return
+                last = pos
+            await self._sleep_until(time.perf_counter() + 1.0 / 60)
 
     async def input_loop(self, conn: Conn, session: Session) -> None:
         while True:
@@ -3162,6 +3180,7 @@ class Server:
         log(f"conexao de {ip}")
 
         stream_task: asyncio.Task | None = None
+        cursor_task: asyncio.Task | None = None
         # Energia: a sessao segura a suspensao/monitor acordado. A flag garante
         # que o `allow_sleep` case com o `keep_awake` mesmo se a abertura falhar
         # no meio.
@@ -3311,6 +3330,7 @@ class Server:
             stream_task = asyncio.create_task(self.stream(conn, session))
             stream_task.add_done_callback(self._stream_done)
             clip_task = asyncio.create_task(self.clip_loop(conn, session))
+            cursor_task = asyncio.create_task(self.cursor_loop(conn, session))
             await self.input_loop(conn, session)
 
         except asyncio.IncompleteReadError:
@@ -3337,6 +3357,12 @@ class Server:
                 clip_task.cancel()
                 try:
                     await clip_task
+                except BaseException:
+                    pass
+            if cursor_task is not None:
+                cursor_task.cancel()
+                try:
+                    await cursor_task
                 except BaseException:
                     pass
             if session is not None:
