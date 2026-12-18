@@ -67,7 +67,8 @@ privadas, senhas nem credenciais; ao atualizar, mantenha essa regra.
 6. **Fechamento**: PR #64 mesclado em `main` (`dae6d59`) sem tag/release; APK de
    release assinado localmente e instalado no celular `ZF525KRVQQ` com
    `adb install -r` (sem desinstalar); `docs/andamento.md` mantido em `main`
-   como registro para retomar o trabalho.
+   como registro para retomar o trabalho. CI do `main` verde em `ab8de73`
+   (Servidor + APK de debug) e GitHub Pages publicado.
 
 ## Pendências e próximos passos
 
