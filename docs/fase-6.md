@@ -286,6 +286,12 @@ ficou pendente. O roadmap oficial só é atualizado no `README.md` ao final da f
 
 ### 6.8 Vazão medida + escada de resolução — concluído
 
+> **Removido depois (pós-2.7.0)**: o ajuste automático de qualidade foi retirado
+> a pedido do usuário. `quality.py` e `test_quality.py` não existem mais; o
+> servidor aplica exatamente a resolução, o fps e o bitrate escolhidos pelo
+> usuário, sem escada de resolução nem AIMD. O texto abaixo fica como registro
+> histórico da Fase 6.
+
 - **Servidor (`server/quality.py`)**
   - `LatencyGovernor` virou `QualityGovernor` (alias antigo mantido) e
     concentra RTT, congestionamento local, custo de captura/encode e vazão

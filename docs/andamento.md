@@ -16,7 +16,8 @@ privadas, senhas nem credenciais; ao atualizar, mantenha essa regra.
   `main`); pode ser removida depois se o usuário quiser.
 - PC de desenvolvimento:
   - executável instalado em `C:\Program Files\Poltergeist\Poltergeist.exe`
-    (SHA-256 `d68185cbd50920c2a632b70db7b325307cd40f2a70f167feabba891a671b13a2`);
+    (SHA-256 `68c683242308aa176a67af6fab0f1c4dddc79ad53285b67e513f913ef4da0702`,
+    build da remoção do ajuste automático de qualidade);
   - `manifest.json` com o hash do app e do `PoltergeistService.exe` conferido;
   - serviço `Poltergeist` (`PoltergeistService.exe --service`) **Running**;
   - app desktop rodando e escutando na porta TCP `8765` (UDP `8766`);
@@ -79,10 +80,11 @@ privadas, senhas nem credenciais; ao atualizar, mantenha essa regra.
   (`POLTERGEIST_KEYSTORE_PROPERTIES` apontando para o `keystore.properties` fora
   do repositório) gerado em
   `android\app\build\outputs\apk\release\app-release.apk`
-  (SHA-256 `89b3a6d0a876e169301682fc87c714c16c62f1ec006ee2cc7850962aea4243ea`) e
-  instalado por cima (`adb -s ZF525KRVQQ install -r`) no celular; o pacote
-  continua `2.7.0` (`versionCode` 28), com `lastUpdateTime` 2026-12-17 22:11:54.
-  Nada foi publicado como release no GitHub.
+  (SHA-256 `c669f21bf3f82e087f04b8e4a9c4cf85d6d97af9cb505e05e8aef92d940514f7`, build da
+  remoção do ajuste automático) e instalado por cima (`adb -s ZF525KRVQQ install -r`)
+  no celular; o pacote continua `2.7.0` (`versionCode` 28), com
+  `lastUpdateTime` 2026-12-17 22:26:35. Nada foi publicado como release no
+  GitHub.
 - O `PoltergeistService.exe` instalado não mudou nesta rodada (só o
   `Poltergeist.exe`); se o serviço for reconstruído depois, atualizar o
   `manifest.json` e reinstalar conforme `docs/servico-windows.md`.
@@ -108,3 +110,36 @@ cd ..\android
 cd ..\server
 cmd /c build-exe.bat
 ```
+
+## Rodada — qualidade manual (2026-12-18)
+
+- A pedido do usuário, todo o ajuste automático de qualidade de vídeo foi
+  removido: `server/quality.py` (`QualityGovernor`), `server/test_quality.py`,
+  passo do CI, adaptação por RTT/vazão/custo/escada em `server.py`, campo
+  opcional `auto` do `SCREEN` e pop-ups de troca automática no app Android.
+- O servidor aplica exatamente resolução, qualidade JPEG, fps e bitrate
+  escolhidos pelo usuário (preset do app ou ajuste do cliente web); o RTT do
+  ping continua só para diagnóstico (`STATS`/HUD). O teste do cliente web
+  confere que `SCREEN` não traz `auto` e que os valores pedidos são mantidos.
+- Testes: 18 suítes standalone passaram (`test_audio`, `clip`, `cursor`,
+  `encoder`, `files`, `macro`, `magicdns`, `pair`, `pipeline`, `power`,
+  `reconnect`, `service`, `stats`, `tls_cert`, `trust`, `version`, `web`,
+  `wol`), `ruff check .` limpo, `python -m compileall -q .` ok e
+  `:app:compileDebugKotlin` OK. Totais atualizados nos READMEs: 539 verificações
+  sem celular (`README.md`) e 360 (`README.en.md`).
+- Documentação: novo bloco `[Não lançado]` no `CHANGELOG.md`; `docs/fase-6.md`
+  ganhou nota de que a 6.8 foi removida (texto original mantido como histórico);
+  `RELEASING.md` sem "qualidade" na lista de suítes.
+- Build e instalação: `Poltergeist.exe` reconstruído em `server\dist`
+  (SHA-256 `68c683242308aa176a67af6fab0f1c4dddc79ad53285b67e513f913ef4da0702`),
+  instalado em `C:\Program Files\Poltergeist`, `manifest.json` atualizado e app
+  desktop reiniciado. APK de release assinado reconstruído (SHA-256
+  `c669f21bf3f82e087f04b8e4a9c4cf85d6d97af9cb505e05e8aef92d940514f7`) e instalado
+  por cima em `ZF525KRVQQ` (`lastUpdateTime` 2026-12-17 22:26:35), sem
+  desinstalar.
+- Validação real: `https://desktop-hnujhqv.tailca9164.ts.net:8765/health` →
+  200 `ok`; app do celular conectou ao PC (`app conectado: moto g86 5G |
+  1600px q72 30fps | video hevc`) e permaneceu em 1600px/30fps durante mais de
+  20 s, sem linhas de `nivel`/`qualidade ajustada` no log (só telemetria de
+  fps/custo e o `rtt` para diagnóstico).
+- Commit e push em `main` (sem tag/release).

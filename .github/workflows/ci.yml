@@ -80,10 +80,6 @@ jobs:
         working-directory: server
         run: python test_pipeline.py
 
-      - name: Testes da qualidade adaptativa (latencia)
-        working-directory: server
-        run: python test_quality.py
-
       - name: Testes das macros (atalhos personalizados)
         working-directory: server
         run: python test_macro.py

@@ -33,7 +33,7 @@ async def test_latency_profile() -> None:
     class FakeServer:
         encoder = None
 
-        def _send_screen(self, conn, session, *, auto: bool = False) -> None:
+        def _send_screen(self, conn, session) -> None:
             pass
 
     fake = FakeServer()
@@ -261,7 +261,7 @@ def main() -> int:
             def _invalidate(self) -> None:
                 self.invalidated += 1
 
-            def _send_screen(self, conn, session, *, auto: bool = False) -> None:
+            def _send_screen(self, conn, session) -> None:
                 pass
 
         fake = FakeServer()
@@ -313,7 +313,7 @@ def main() -> int:
                 self.grabber = FakeGrabber()
                 self.vistos: list[str] = []
 
-            def _screen_payload(self, session, monitors, *, auto=False):
+            def _screen_payload(self, session, monitors):
                 return {
                     "codec": session.video,
                     "encoder": server._selected_encoder(self, session.video) or "",

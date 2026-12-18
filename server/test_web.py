@@ -494,7 +494,12 @@ async def main() -> int:
                     info = json.loads(payload)
                     if info.get("error"):
                         raise RuntimeError(f"erro antes do SCREEN: {info['error']}")
-            check("SCREEN chegou pelo WebSocket", isinstance(screen, dict) and screen.get("w", 0) > 0)
+            check(
+                "SCREEN chegou pelo WebSocket (sem ajuste automatico)",
+                isinstance(screen, dict)
+                and screen.get("w", 0) > 0
+                and "auto" not in screen,
+            )
             sessoes = srv.session_list()
             check(
                 "sessao registrada com IP real e nome do navegador",
@@ -640,7 +645,9 @@ async def main() -> int:
                     "reconfiguracao de qualidade e latencia",
                     await esperar(
                         lambda: sess.quality == 72
-                        and sess.preset_width == 1600
+                        and sess.width == 1600
+                        and sess.fps == 60
+                        and sess.bitrate == 10_000_000
                         and sess.low_latency is True
                     ),
                 )

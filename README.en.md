@@ -128,7 +128,7 @@ rendering/gesture layer. No remote-desktop framework (VNC, RDP, WebRTC) is used.
 | **Protocol design** | Length-prefixed binary framing with a type byte, JSON control messages, binary video payloads, strict 64 KB inbound limit, 5 s handshake timeout, forward-compatible optional fields |
 | **Android / Kotlin** | Custom `View` for video rendering and gestures (pinch zoom, pan, absolute/touchpad modes), `SSLSocket` with a custom `X509TrustManager` that pins the SPKI, hand-written PBKDF2 for API 24 compatibility, QR scanning with ZXing |
 | **Reliability** | Automatic GPU→GDI fallback and DXGI re-creation, capture paused on secure screens, watchdog that restarts a stuck capture in a new generation, connection survival through UAC/lock/login, hysteresis-based state detection, graceful degradation on capture failure |
-| **Testing** | 429 automated checks without a phone: pairing, files, clipboard, audio, H.264 pipeline, encoder (H.264/HEVC, latency profile, color conversion), adaptive quality, cursor, stats, reconnect, power, macros, MagicDNS, trusted HTTPS and the 157 Windows service checks — plus an integration suite (TLS, replay, oversized frames, handshake timeout, persistent IP blocking, no-TLS policy) and a headless client that exercises the full pipeline without a phone |
+| **Testing** | 360 automated checks without a phone: pairing, files, clipboard, audio, H.264 pipeline, encoder (H.264/HEVC, latency profile, color conversion), cursor, stats, reconnect, power, macros, MagicDNS, trusted HTTPS and the 157 Windows service checks — plus an integration suite (TLS, replay, oversized frames, handshake timeout, persistent IP blocking, no-TLS policy) and a headless client that exercises the full pipeline without a phone |
 
 ## Features
 
@@ -228,15 +228,10 @@ rendering/gesture layer. No remote-desktop framework (VNC, RDP, WebRTC) is used.
   without a client or pipe traffic. The phone cannot turn it back on.
 - **Rate limiting** per IP and globally, with progressive delay and blocking that
   survives restarts.
-- **Adaptive quality by RTT, throughput and cost**: the app sends the measured
-  RTT with each ping; every 2-second window the server decides bitrate,
-  resolution (`1280 → 960 → 640`) and fps. A bad signal for two windows
-  multiplies bitrate by 0.7 (0.5 floor), then steps resolution down and only
-  then fps; the throughput actually sent limits the cut when there is local
-  backlog, and high capture/encode cost drops resolution directly. After six
-  windows below 90 ms RTT it returns fps, bitrate and resolution in that order;
-  between 90 and 220 ms it holds. Old apps without `rtt` react to backlog but
-  never climb on their own.
+- **User-chosen quality**: the app preset (or the web client setting) defines
+  resolution, JPEG quality, fps and bitrate; the server applies exactly those
+  values and never changes quality on its own. The RTT the app sends with each
+  ping is used only for diagnostics.
 - **Minimum latency** (menu **⋯**, saved in the app): optional profile that keeps
   the encoder from queueing (`async_depth=1` on QSV H.264/HEVC) and requests a
   keyframe when toggled; old apps stay on the default profile.
@@ -286,7 +281,6 @@ rendering/gesture layer. No remote-desktop framework (VNC, RDP, WebRTC) is used.
 │   ├── desktop/                # theme, widgets, host, tray and dialogs
 │   ├── server.py               # TCP/TLS, capture, protocol, discovery, pairing
 │   ├── h264.py                 # H.264/HEVC encoding (PyAV: QSV/NVENC/AMF/x264/x265)
-│   ├── quality.py              # adaptive quality (RTT, throughput and resolution ladder)
 │   ├── power.py                # keeps the PC awake and turns the monitor off/on
 │   ├── files.py                # file channel (protocol, .part, SHA-256, bandwidth)
 │   ├── clipboard.py            # Windows clipboard (ctypes, text only)
@@ -320,7 +314,6 @@ rendering/gesture layer. No remote-desktop framework (VNC, RDP, WebRTC) is used.
 │   ├── test_cursor.py          # cursor independent of video tests
 │   ├── test_stats.py           # diagnostics tests (STATS and INPUT_ACK)
 │   ├── test_reconnect.py       # instant reconnect and IDR cache tests
-│   ├── test_quality.py         # adaptive quality tests (RTT, throughput and ladder)
 │   ├── test_macro.py           # macro tests (custom shortcuts)
 │   ├── test_magicdns.py        # Tailscale MagicDNS name tests
 │   ├── test_tls_cert.py        # trusted HTTPS (Tailscale/Let's Encrypt and SNI) tests
@@ -588,7 +581,7 @@ The web client does not use H.264/HEVC.
 | Type | Direction | Payload |
 |---|---|---|
 | `0x01` VIDEO | server → app | `[2 bytes cursorX][2 bytes cursorY][JPEG]` |
-| `0x02` SCREEN | server → app | JSON `{name, version, w, h, monitor, monitors, tls, codec, encoder, fps, bitrate, vw, vh, auto?, files_ok?, files?, clip_ok?, audio_ok?, secure_ok?, secure_uac_ok?, secure_uac_input_ok?, secure_elevated_input_ok?, secure_idle_minutes?, dns?, wol_macs?}` |
+| `0x02` SCREEN | server → app | JSON `{name, version, w, h, monitor, monitors, tls, codec, encoder, fps, bitrate, vw, vh, files_ok?, files?, clip_ok?, audio_ok?, secure_ok?, secure_uac_ok?, secure_uac_input_ok?, secure_elevated_input_ok?, secure_idle_minutes?, dns?, wol_macs?}` |
 | `0x03` CURSOR | server → app | `[2 bytes cursorX][2 bytes cursorY]` (cursor only, ~60 Hz independent of video) |
 | `0x10` HELLO | app → server | JSON `{v:5, name, width, quality, fps, bitrate, video, clip?, clip_auto?, latency?, mac}` + `pid` (QR) or `device`; `video` lists `hevc`/`h264`/`jpeg` |
 | `0x11` INPUT | app → server | Event JSON (`{"t":"audio","on":bool}` and `{"t":"macro","s":[…]}` included); `{"t":"r",...,"video":"h264"\|"hevc"\|"jpeg","latency":"min"\|"normal"}` reconfigures; `{"t":"key"}` requests IDR/IRAP; `{"t":"display","off":bool}` turns the monitor off/on; `{"t":"ping","ts","rtt"}` measures latency; `ts` on `b`/`c`/`s`/`k`/`kt` triggers `INPUT_ACK` |
@@ -684,26 +677,11 @@ keyframe still goes out as IDR/IRAP. Color conversion reuses the resize buffer
 per stream and builds NV12 directly (no swscale), ~27–34% faster at
 1080p→720p.
 
-Besides capture/encode cost, quality reacts to the **RTT measured on the app**,
-the **throughput actually sent** and local cost. The app sends the RTT with each
-ping (`{"t":"ping","ts":.,"rtt":132}`) and the server keeps the last sample
-(valid for 6 s). Each 2-second window of H.264/HEVC video:
-
-- RTT above **220 ms**, backlog or high cost for two windows: multiply the
-  bitrate by 0.7 down to the 0.5 floor; at the floor, step down one resolution
-  rung (`1280 → 960 → 640`), rebalancing the multiplier so bandwidth never goes
-  up. Only after the last rung does fps drop to 30 (30 fps presets do not
-  change). High capture/encode cost drops resolution directly, because
-  cutting bitrate does not fix CPU.
-- Measured throughput only limits the cut when there was local backlog: the new
-  target is the lower of `bitrate × 0.7` and `throughput × 0.9`, respecting the
-  floor. An idle screen (few frames) is not mistaken for a bad network.
-- RTT below **90 ms**, with no congestion and no high cost for six windows:
-  returns fps first, then raises bitrate additively (+0.2), and only then the
-  resolution (with a 0.7 multiplier). Between 90 and 220 ms it holds
-  (hysteresis, to avoid oscillation).
-- Old app without `rtt`: local backlog counts as a bad signal (steps down), but
-  it never climbs on its own.
+Quality is chosen by the user: the preset selected in the app/web client (or
+a live adjustment) sends resolution, JPEG quality, fps and bitrate, and the
+server applies exactly those values. There is no automatic adjustment of
+resolution, fps or bitrate. The RTT the app sends with each ping
+(`{"t":"ping","ts":.,"rtt":132}`) is kept only for diagnostics/`STATS`.
 
 Changing the preset live re-anchors the encoder: the server forces a keyframe
 and resends the CSD, and the app reconfigures the decoder and recomputes the
@@ -957,7 +935,6 @@ cd server
 .venv\Scripts\python.exe test_cursor.py                    # cursor independent of video
 .venv\Scripts\python.exe test_stats.py                     # diagnostics (STATS and INPUT_ACK)
 .venv\Scripts\python.exe test_reconnect.py                 # instant reconnect and IDR cache
-.venv\Scripts\python.exe test_quality.py                   # adaptive quality (RTT, throughput, resolution ladder)
 .venv\Scripts\python.exe test_macro.py                     # macros (steps, limits)
 .venv\Scripts\python.exe test_magicdns.py                  # Tailscale name parsing
 .venv\Scripts\python.exe test_trust.py                     # trust controls (114 checks)
@@ -1018,11 +995,6 @@ Verified scenarios:
   `AudioTrack` reports **0 underruns in 30 s** and the stream stays continuous;
   a 48 kHz/stereo sound card that delivers `WAVEFORMATEXTENSIBLE` float32 is
   recognized as `is_float`, with the 40 raw bytes kept as a regression test;
-- adaptive quality steps bitrate down (×0.7) and then through the resolution
-  ladder (`1280 → 960 → 640`) before touching fps when the RTT stays above
-  220 ms, limits the cut by measured throughput under local backlog, and returns
-  fps/bitrate/resolution after six windows below 90 ms; an old app without `rtt`
-  only steps down;
 - the encoder suite covers H.264/HEVC options, CSD and keyframes for both codecs,
   the HEVC → H.264 → JPEG fallback, the latency profile, intra-refresh and color
   conversion (with measured gains) and skips the real encode only if no encoder
@@ -1114,13 +1086,10 @@ cannot turn it back on.
 - [x] Special-keys bar (Esc, Tab, Win, F1–F12)
 - [x] Custom shortcuts and macros
 - [x] Automatic reconnect in the app when the network drops
-- [x] Adaptive video quality from RTT, measured throughput and cost (AIMD on
-      bitrate, resolution ladder before fps and hysteresis between 90 and 220 ms)
 - [x] Phase 6 - Latency and fluidity: minimum latency profile, VBV/CBR with
       intra-refresh, optional HEVC, faster color conversion, coalesced input,
-      60 Hz cursor independent of video, diagnostics HUD, measured throughput
-      with resolution ladder, PC kept awake + monitor off and instant reconnect
-      (capture grace + cached IDR)
+      60 Hz cursor independent of video, diagnostics HUD, PC kept awake +
+      monitor off and instant reconnect (capture grace + cached IDR)
 - [x] Phase 7 - Trust controls: approval on the PC, temporary trust, block by
       device/IP, session duration/count limits, phone biometrics, travel mode,
       new-network alerts, browser web client and Wake-on-LAN

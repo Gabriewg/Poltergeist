@@ -647,8 +647,8 @@ class RemoteClient(
                 return
             }
             if (!running) return
-            // O RTT medido aqui volta junto do ping: e' o que o servidor usa
-            // para baixar a qualidade quando a rede (nao o encoder) pesa.
+            // O RTT medido aqui volta junto do ping apenas para o diagnostico
+            // (o servidor nao muda a qualidade sozinho: o usuario decide).
             val ms = latency
             val extra = if (ms > 0) ",\"rtt\":$ms" else ""
             sendInput("{\"t\":\"ping\",\"ts\":${SystemClock.elapsedRealtime()}$extra}")

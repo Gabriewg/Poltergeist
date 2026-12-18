@@ -1,7 +1,21 @@
 # Changelog
 
-Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
+Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.0.0/).
 O histórico detalhado de cada mudança fica no `git log`.
+
+## [Não lançado]
+
+### Removido
+
+- **Ajuste automático de qualidade de vídeo**: o servidor não altera mais
+  resolução, fps nem bitrate sozinho. Foram removidos `server/quality.py`
+  (`QualityGovernor`), `server/test_quality.py`, o passo no CI, a escada de
+  resolução/AIMD e os pop-ups de troca automática no app Android. O preset
+  escolhido pelo usuário (app ou cliente web) é aplicado exatamente como
+  pedido; o RTT do ping continua sendo coletado apenas para diagnóstico.
+  Compatibilidade: `SCREEN` deixa de mandar a chave opcional `auto` (apps
+  antigos ignoram a ausência; novos não mostram mais o aviso) e o servidor
+  segue aceitando `rtt` no ping só para telemetria.
 
 ## [2.7.0] - 2026-12-17
 

@@ -113,8 +113,9 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
     )
 
     // 30 fps e' o padrao (bateria/calor). Os presets de 60 fps sao opcionais:
-    // "Fluida 60" e' o alvo garantido (720p60); os dois ultimos sao experimentais
-    // e o servidor cai automaticamente para 720p60/720p30 se nao acompanhar.
+    // "Fluida 60" e' o alvo garantido (720p60); "60 exp." e "1080p60" sao
+    // experimentais. A qualidade escolhida e' mantida como esta: o servidor
+    // nao altera resolucao, fps nem bitrate sozinho.
     private val presets = listOf(
         Preset("Baixa", 960, 55, 30, 2_500_000),
         Preset("Média", 1280, 65, 30, 4_000_000),
@@ -2096,12 +2097,6 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
                     enterJpegMode(false)
                 }
 
-                if (info.optBoolean("auto", false)) {
-                    toast(
-                        "Ajustado para ${info.optInt("vw", 0)}x${info.optInt("vh", 0)} " +
-                            "a ${info.optInt("fps", 30)} fps"
-                    )
-                }
                 updateStatus()
             }
 
@@ -3804,9 +3799,6 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
         requestedFps = preset.fps
         updateStatus()
         client?.configure(preset.width, preset.quality, preset.fps, preset.bitrate)
-        if (preset.fps >= 60 && preset.width > 1280) {
-            toast("Preset experimental: pode cair para 720p60/720p30")
-        }
     }
 
     private fun cycleMonitor() {

@@ -216,14 +216,10 @@ antiga. Só o link novo, `poltergeist://`, é gerado daqui em diante.
   persistente entre reinícios.
 - Controle de fluxo: em rede ruim o servidor **descarta quadros** em vez de
   acumular atraso.
-- **Qualidade adaptativa por RTT, vazão e custo**: o app manda o RTT medido
-  junto do ping; a cada janela de 2 s o servidor decide bitrate, resolução
-  (`1280 → 960 → 640`) e fps. Sinal ruim por duas janelas multiplica o bitrate
-  por 0,7 (piso de 0,5), depois desce a resolução e só então o fps; a vazão
-  realmente enviada limita o corte quando há backlog local, e custo alto de
-  captura/encode desce direto a resolução. Com RTT abaixo de 90 ms por seis
-  janelas, devolve fps, bitrate e resolução nessa ordem; entre 90 e 220 ms
-  mantém. App antigo sem `rtt` reage ao backlog, mas nunca sobe sozinho.
+- **Qualidade escolhida pelo usuário**: o preset do app (ou o ajuste do
+  cliente web) define resolução, qualidade JPEG, fps e bitrate; o servidor
+  aplica exatamente esses valores e nunca muda a qualidade sozinho. O RTT
+  enviado pelo app junto do ping serve apenas para o diagnóstico.
 - **Latência mínima** (menu **?**, salva no app): perfil opcional que deixa o
   encoder sem fila extra (`async_depth=1` no QSV H.264/HEVC) e pede keyframe ao
   ligar/desligar; apps antigos ficam no perfil padrão.
@@ -247,7 +243,6 @@ antiga. Só o link novo, `poltergeist://`, é gerado daqui em diante.
 │   ├── desktop/                # tema, widgets, host, bandeja e diálogos
 │   ├── server.py               # TCP/TLS, captura, protocolo, descoberta e pareamento
 │   ├── h264.py                 # codificação H.264/HEVC (PyAV: QSV/NVENC/AMF/x264/x265)
-│   ├── quality.py              # qualidade adaptativa (RTT, vazão e escada de resolução)
 │   ├── power.py                # mantém o PC acordado e apaga/acende o monitor
 │   ├── files.py                # canal de arquivos (protocolo, .part, SHA-256, banda)
 │   ├── clipboard.py            # área de transferência do Windows (ctypes, só texto)
@@ -277,7 +272,6 @@ antiga. Só o link novo, `poltergeist://`, é gerado daqui em diante.
 │   ├── test_audio.py           # testes do áudio (formato WASAPI e Opus)
 │   ├── test_pipeline.py        # testes do pipeline H.264 (pausa segura, vigia, câmera)
 │   ├── test_encoder.py         # encoder H.264/HEVC, perfil de latência e conversão de cor
-│   ├── test_quality.py         # testes da qualidade adaptativa (RTT, vazão e escada)
 │   ├── test_macro.py           # testes das macros (atalhos personalizados)
 │   ├── test_magicdns.py        # testes do nome MagicDNS do Tailscale
 │   ├── test_tls_cert.py        # testes do HTTPS confiável (Tailscale/Let's Encrypt e SNI)
@@ -835,7 +829,7 @@ no protocolo binário de sempre. O cliente web não usa H.264/HEVC.
 | Tipo | Direção | Payload |
 |---|---|---|
 | `0x01` VIDEO | servidor → app | `[2 bytes cursorX][2 bytes cursorY][JPEG]` |
-| `0x02` SCREEN | servidor → app | JSON `{name, version, w, h, monitor, monitors, tls, codec, encoder, fps, bitrate, vw, vh, auto?, files_ok?, files?, clip_ok?, audio_ok?, secure_ok?, secure_uac_ok?, secure_uac_input_ok?, secure_elevated_input_ok?, secure_idle_minutes?, dns?, wol_macs?}` |
+| `0x02` SCREEN | servidor → app | JSON `{name, version, w, h, monitor, monitors, tls, codec, encoder, fps, bitrate, vw, vh, files_ok?, files?, clip_ok?, audio_ok?, secure_ok?, secure_uac_ok?, secure_uac_input_ok?, secure_elevated_input_ok?, secure_idle_minutes?, dns?, wol_macs?}` |
 | `0x03` CURSOR | servidor → app | `[2 bytes cursorX][2 bytes cursorY]` (só o cursor, ~60 Hz independente do vídeo) |
 | `0x10` HELLO | app → servidor | JSON `{v:5, name, width, quality, fps, bitrate, video, clip?, clip_auto?, latency?, mac}` + `pid` (QR) ou `device` (aparelho); `video` lista `hevc`/`h264`/`jpeg` |
 | `0x11` INPUT | app → servidor | JSON do evento; `{"t":"audio","on":bool}` liga/desliga o som; `{"t":"macro","s":[{k,mods}|{kt}|{delay}]}` executa um atalho no PC (até 24 passos e 2 s); `{"t":"r",...,"video":"h264"\|"hevc"\|"jpeg","latency":"min"\|"normal"}` reconfigura; `{"t":"key"}` pede IDR/IRAP; `{"t":"display","off":bool}` apaga/acende o monitor; `{"t":"ping","ts","rtt"}` mede a latência; `ts` em `b`/`c`/`s`/`k`/`kt` gera `INPUT_ACK` |
@@ -940,26 +934,11 @@ keyframe explícito continua saindo como IDR/IRAP. A conversão de cor reaprovei
 o buffer de resize por stream e monta o NV12 direto (sem swscale), ~27-34% mais
 rápida em 1080p→720p.
 
-Além do custo de captura/encode, a qualidade reage ao **RTT medido no app**, à
-**vazão realmente enviada** e ao custo local. O app manda o RTT junto do ping
-(`{"t":"ping","ts":.,"rtt":132}`) e o servidor guarda a última medida (vale por
-6 s). A cada janela de 2 s do vídeo H.264/HEVC:
-
-- RTT acima de **220 ms**, backlog ou custo alto por duas janelas: multiplica o
-  bitrate por 0,7 até o piso de 0,5; ao chegar no piso desce um degrau de
-  resolução (`1280 → 960 → 640`), reorganizando o multiplicador para não
-  aumentar a banda. Só depois do último degrau o fps cai para 30 (presets de
-  30 fps não mudam). Custo alto de captura/encode desce a resolução direto,
-  porque cortar bitrate não resolve CPU.
-- A vazão medida só limita o corte quando houve backlog local: o novo alvo é o
-  menor entre `bitrate × 0,7` e `vazão × 0,9`, respeitando o piso. Tela parada
-  (poucos quadros) não é confundida com rede ruim.
-- RTT abaixo de **90 ms**, sem congestão e sem custo alto por seis janelas:
-  devolve o fps primeiro, depois sobe o bitrate aditivamente (+0,2) e só por
-  último a resolução (com multiplicador 0,7). Entre 90 e 220 ms mantém
-  (histerese, para não oscilar).
-- App antigo, que não manda `rtt`: o backlog local vale como sinal ruim (desce),
-  mas nunca sobe sozinho.
+A qualidade é definida pelo usuário: o preset escolhido no app/cliente web
+(ou um ajuste em tempo real) manda resolução, qualidade JPEG, fps e bitrate, e
+o servidor aplica exatamente esses valores. Não há ajuste automático de
+resolução, fps nem bitrate. O RTT enviado pelo app junto do ping
+(`{"t":"ping","ts":.,"rtt":132}`) fica guardado só para o diagnóstico/`STATS`.
 
 Trocar o preset em tempo real reancora o encoder: o servidor força um keyframe e
 reenvia o CSD, e o app reconfigura o decoder e refaz o enquadramento. Isso evita
@@ -1148,14 +1127,6 @@ H.264; usam um grabber falso, sem abrir a tela):
 .venv\Scripts\python.exe test_pipeline.py
 ```
 
-Testes da qualidade adaptativa (escada de resolução, AIMD do bitrate, vazão
-medida, recuperação em seis janelas, histerese do RTT e o ping do app guardando
-a medida; não usam rede nem celular):
-
-```powershell
-.venv\Scripts\python.exe test_quality.py
-```
-
 Testes das macros (validação dos passos, ordem de execução, limite de tempo,
 recusa no desktop seguro e uma macro de cada vez; usam um teclado falso e não
 digitam no seu PC):
@@ -1263,14 +1234,13 @@ Lint (as mesmas regras que rodam no CI):
 ```
 
 O CI (`.github/workflows/ci.yml`) roda o lint, a checagem de sintaxe, os
-imports, o `test_version.py` e os demais conjuntos: os **608** sem celular
+imports, o `test_version.py` e os demais conjuntos: os **539** sem celular
 (28 do pareamento, 22 do canal de arquivos, 5 da área de transferência,
 14 do áudio, 19 do pipeline H.264, 79 do encoder H.264/HEVC e conversão,
-69 da qualidade adaptativa, 21 das macros, 38 do MagicDNS, 72 do HTTPS
-confiável, 114 dos controles de confiança, 38 do cliente web, 27 do
-Wake-on-LAN, 12 de energia, 4 do cursor, 22 do diagnóstico e 24 da
-reconexão) e os **157** testes do serviço (Fases 1-4), em cada PR e push
-na `main`.
+21 das macros, 38 do MagicDNS, 72 do HTTPS confiável, 114 dos controles de
+confiança, 38 do cliente web, 27 do Wake-on-LAN, 12 de energia, 4 do cursor,
+22 do diagnóstico e 24 da reconexão) e os **157** testes do serviço (Fases 1-4),
+em cada PR e push na `main`.
 
 Validação em aparelho real (Moto G86 5G, Android 16) por USB com `adb reverse`:
 envio e recebimento de pastas com subpastas nos dois sentidos, SHA-256 dos
@@ -1497,13 +1467,11 @@ de um processo não elevado, UIPI). O desligamento por ociosidade
 - [x] Reconexão automática no app quando a rede cai
 - [x] Histórico de PCs recentes (até 8, um toque para conectar) e nome
       MagicDNS do Tailscale anunciado no `SCREEN` para um endereço estável
-- [x] Qualidade de vídeo adaptativa por RTT, vazão medida e custo (AIMD no
-      bitrate, escada de resolução antes dos fps e histerese entre 90 e 220 ms)
 - [x] Fase 6 - Latência e fluidez: perfil de latência mínima, VBV/CBR com
       intra-refresh, HEVC opcional, conversão de cor mais rápida, entrada
       coalescida, cursor a 60 Hz independente do vídeo, HUD de diagnóstico,
-      vazão medida com escada de resolução, PC acordado + monitor apagado e
-      reconexão instantânea (captura em graça + IDR em cache)
+      PC acordado + monitor apagado e reconexão instantânea (captura em graça
+      + IDR em cache)
 - [x] Fase 7 - Controles de confiança: aprovação no PC, confiança temporária,
       bloqueio por aparelho/IP, limites de sessões/duração, biometria no app,
       modo viagem, alerta de nova rede, cliente web no navegador e Wake-on-LAN
