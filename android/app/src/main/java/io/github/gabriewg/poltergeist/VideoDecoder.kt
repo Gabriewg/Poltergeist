@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+﻿// SPDX-License-Identifier: AGPL-3.0-or-later
 package io.github.gabriewg.poltergeist
 
 import android.graphics.SurfaceTexture
@@ -7,56 +7,64 @@ import android.media.MediaFormat
 import android.os.Build
 import android.os.Process
 import android.view.Surface
+import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.util.ArrayDeque
 
 /**
- * Decodifica H.264 (Annex-B) direto em um `Surface` (o `TextureView`).
+ * Decodifica H.264 ou HEVC (Annex-B) direto em um `Surface` (o `TextureView`).
  *
- * O servidor manda SPS/PPS em VIDEO_CONFIG e um access unit por VIDEO_H264.
- * O decoder roda em uma thread propria: a thread de rede so enfileira os
- * pacotes, sem bloquear a leitura do socket.
+ * O servidor manda o CSD em VIDEO_CONFIG (H.264: SPS/PPS; HEVC: VPS+SPS+PPS) e
+ * um access unit por VIDEO_H264. O decoder roda em uma thread propria: a
+ * thread de rede so enfileira os pacotes, sem bloquear a leitura do socket.
  *
  * Recuperacao: se a fila encher (aparelho lento) ou o decoder perder uma
  * referencia, ele descarta o que sobrou, pede um keyframe ao PC (`{"t":"key"}`)
- * e ignora os P-frames ate' o proximo IDR. Nunca se entrega um P-frame solto.
+ * e ignora os P-frames ate' o proximo IDR/IRAP. Nunca se entrega um P-frame
+ * solto.
  */
-class H264Decoder(
+class VideoDecoder(
     private val surfaceTexture: SurfaceTexture,
     private val onNeedKeyframe: () -> Unit,
     private val onOutputSize: ((Int, Int) -> Unit)? = null
 ) {
 
     companion object {
-        private const val MIME = "video/avc"
+        const val CODEC_H264 = "h264"
+        const val CODEC_HEVC = "hevc"
         private const val MAX_QUEUE = 6
+        private val START_CODE = byteArrayOf(0, 0, 0, 1)
 
-        /** Ha decoder H.264 neste aparelho? (praticamente todo Android 10+) */
-        fun isSupported(): Boolean = try {
-            val codec = MediaCodec.createDecoderByType(MIME)
-            codec.release()
+        fun mimeFor(codec: String): String =
+            if (codec == CODEC_HEVC) "video/hevc" else "video/avc"
+
+        /** Ha decoder para este codec neste aparelho? */
+        fun isSupported(codec: String = CODEC_H264): Boolean = try {
+            val codecObj = MediaCodec.createDecoderByType(mimeFor(codec))
+            codecObj.release()
             true
         } catch (_: Exception) {
             false
         }
 
-        /** SPS/PPS (sem start code) a partir de um bloco Annex-B. */
-        fun splitCsd(data: ByteArray): Pair<ByteArray?, ByteArray?> {
-            var sps: ByteArray? = null
-            var pps: ByteArray? = null
+        private fun h264Type(nal: ByteArray): Int =
+            if (nal.isEmpty()) -1 else nal[0].toInt() and 0x1F
+
+        private fun hevcType(nal: ByteArray): Int =
+            if (nal.size < 2) -1 else ((nal[0].toInt() and 0xFF) shr 1) and 0x3F
+
+        /** Divide um bloco Annex-B em NALs (sem os bytes de start code). */
+        private fun annexbNals(data: ByteArray): List<ByteArray> {
+            val out = ArrayList<ByteArray>()
             var i = 0
             var inicio = -1
             while (i + 3 < data.size) {
                 val start = data[i] == 0.toByte() && data[i + 1] == 0.toByte() &&
                     (data[i + 2] == 1.toByte() ||
-                        (data[i + 2] == 0.toByte() && i + 3 < data.size && data[i + 3] == 1.toByte()))
+                        (data[i + 2] == 0.toByte() && data[i + 3] == 1.toByte()))
                 if (start) {
-                    if (inicio >= 0) {
-                        val nal = data.copyOfRange(inicio, i)
-                        when (nal.getOrNull(0)?.toInt()?.and(0x1F)) {
-                            7 -> if (sps == null) sps = nal
-                            8 -> if (pps == null) pps = nal
-                        }
+                    if (inicio >= 0 && i > inicio) {
+                        out.add(data.copyOfRange(inicio, i))
                     }
                     i += if (data[i + 2] == 1.toByte()) 3 else 4
                     inicio = i
@@ -65,19 +73,41 @@ class H264Decoder(
                 i++
             }
             if (inicio in 0 until data.size) {
-                val nal = data.copyOfRange(inicio, data.size)
-                when (nal.getOrNull(0)?.toInt()?.and(0x1F)) {
-                    7 -> if (sps == null) sps = nal
-                    8 -> if (pps == null) pps = nal
-                }
+                out.add(data.copyOfRange(inicio, data.size))
             }
-            return sps to pps
+            return out.filter { it.isNotEmpty() }
+        }
+
+        /**
+         * Monta os buffers `csd-N` esperados pelo MediaCodec.
+         *
+         * H.264: csd-0 = SPS, csd-1 = PPS (como antes). HEVC: o Android pede
+         * VPS+SPS+PPS juntos, cada um com start code, em csd-0.
+         */
+        fun csdParts(data: ByteArray, codec: String): List<ByteArray> {
+            val nals = annexbNals(data)
+            if (codec == CODEC_HEVC) {
+                val vps = nals.firstOrNull { hevcType(it) == 32 }
+                val sps = nals.firstOrNull { hevcType(it) == 33 }
+                val pps = nals.firstOrNull { hevcType(it) == 34 }
+                if (vps == null || sps == null || pps == null) return emptyList()
+                val out = ByteArrayOutputStream()
+                for (nal in listOf(vps, sps, pps)) {
+                    out.write(START_CODE)
+                    out.write(nal)
+                }
+                return listOf(out.toByteArray())
+            }
+            val sps = nals.firstOrNull { h264Type(it) == 7 }
+            val pps = nals.firstOrNull { h264Type(it) == 8 }
+            if (sps == null || pps == null) return emptyList()
+            return listOf(sps, pps)
         }
     }
 
     private val lock = Object()
     private val queue = ArrayDeque<ByteArray>()
-    private var codec: MediaCodec? = null
+    private var mediaCodec: MediaCodec? = null
     private var surface: Surface? = null
     private var worker: Thread? = null
     private var running = false
@@ -95,14 +125,27 @@ class H264Decoder(
     val isRunning: Boolean
         get() = synchronized(lock) { running }
 
-    /** (Re)cria o decoder. `csd` e' o SPS+PPS em Annex-B vindo do servidor. */
+    /**
+     * (Re)cria o decoder. `csd` e' o Annex-B vindo do servidor e `codec` diz
+     * qual MIME usar ("h264" ou "hevc").
+     */
     @Synchronized
-    fun configure(width: Int, height: Int, csd: ByteArray) {
+    fun configure(width: Int, height: Int, csd: ByteArray, codec: String = CODEC_H264) {
+        val codecNorm = if (codec == CODEC_HEVC) CODEC_HEVC else CODEC_H264
+        val mime = mimeFor(codecNorm)
         stop()
-        val (sps, pps) = splitCsd(csd)
-        val fmt = MediaFormat.createVideoFormat(MIME, width.coerceAtLeast(16), height.coerceAtLeast(16))
-        if (sps != null) fmt.setByteBuffer("csd-0", ByteBuffer.wrap(sps))
-        if (pps != null) fmt.setByteBuffer("csd-1", ByteBuffer.wrap(pps))
+        val parts = csdParts(csd, codecNorm)
+        if (parts.isEmpty()) {
+            throw IllegalArgumentException("CSD invalido para $codecNorm")
+        }
+        val fmt = MediaFormat.createVideoFormat(
+            mime,
+            width.coerceAtLeast(16),
+            height.coerceAtLeast(16)
+        )
+        parts.forEachIndexed { index, part ->
+            fmt.setByteBuffer("csd-$index", ByteBuffer.wrap(part))
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             try {
                 fmt.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
@@ -113,7 +156,7 @@ class H264Decoder(
 
         val novoSurface = Surface(surfaceTexture)
         val novoCodec = try {
-            MediaCodec.createDecoderByType(MIME).apply {
+            MediaCodec.createDecoderByType(mime).apply {
                 configure(fmt, novoSurface, null, 0)
                 start()
             }
@@ -128,14 +171,14 @@ class H264Decoder(
         outputWidth = width
         outputHeight = height
         synchronized(lock) {
-            codec = novoCodec
+            mediaCodec = novoCodec
             surface = novoSurface
             queue.clear()
             resync = true
             pts = 0L
             running = true
         }
-        worker = Thread({ loop(novoCodec) }, "h264-decode").apply {
+        worker = Thread({ loop(novoCodec) }, "video-decode").apply {
             isDaemon = true
             start()
         }
@@ -151,7 +194,7 @@ class H264Decoder(
                 resync = false
             }
             if (queue.size >= MAX_QUEUE) {
-                // Perdeu o fio: recomeca do proximo IDR.
+                // Perdeu o fio: recomeca do proximo IDR/IRAP.
                 queue.clear()
                 resync = true
                 pedirKeyframe = true
@@ -176,9 +219,9 @@ class H264Decoder(
             running = false
             queue.clear()
             resync = true
-            c = codec
+            c = mediaCodec
             s = surface
-            codec = null
+            mediaCodec = null
             surface = null
         }
         val t = worker
@@ -215,7 +258,7 @@ class H264Decoder(
         val info = MediaCodec.BufferInfo()
         while (true) {
             synchronized(lock) {
-                if (!running || codec !== c) return
+                if (!running || mediaCodec !== c) return
             }
             var trabalhou = false
 

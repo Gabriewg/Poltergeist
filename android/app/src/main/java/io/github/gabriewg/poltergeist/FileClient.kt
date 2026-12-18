@@ -237,7 +237,7 @@ class FileClient(
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
                 throw IOException("TLS 1.3 exige Android 10 ou mais novo")
             }
-            val tls = RemoteClient.tlsContext(expectedFingerprint)
+            val tls = RemoteClient.tlsContext(expectedFingerprint, host)
                 .socketFactory.createSocket() as SSLSocket
             s = tls
             socket = tls

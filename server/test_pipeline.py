@@ -78,7 +78,9 @@ async def exercita() -> None:
         check("segue capturando", g.capturas - antes_ruim >= 3)
 
         print("3) captura continua durante um encode lento")
-        def encode_lento(raw, width, fps, bitrate, force_key):
+        def encode_lento(
+            raw, width, fps, bitrate, force_key, low_latency=False, codec="h264"
+        ):
             time.sleep(0.2)
             return server.VideoChunk([b"x"], None, True, 32, 18, 200.0)
 

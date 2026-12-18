@@ -681,11 +681,44 @@ def spki_fingerprint(cert_path: Path) -> str:
     return b64e(hashlib.sha256(der).digest())
 
 
-def build_ssl_context(cert_path: Path, key_path: Path):
-    """Contexto TLS 1.3 (minimo) para o asyncio.start_server."""
+def _load_tls_context(cert_path: Path, key_path: Path):
     import ssl
 
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.minimum_version = ssl.TLSVersion.TLSv1_3
     ctx.load_cert_chain(str(cert_path), str(key_path))
+    # O navegador anuncia ALPN http/1.1 e cai no cliente web (na mesma porta);
+    # o app Android e os clientes antigos nao anunciam ALPN e continuam no
+    # protocolo binario de sempre, sem mudar nada para eles.
+    ctx.set_alpn_protocols(["http/1.1"])
+    return ctx
+
+
+def build_ssl_context(
+    cert_path: Path,
+    key_path: Path,
+    *,
+    trusted_cert: Path | None = None,
+    trusted_key: Path | None = None,
+    trusted_names: tuple[str, ...] = (),
+):
+    """Contexto TLS 1.3 (minimo) para o asyncio.start_server.
+
+    O certificado autoassinado (`cert_path`/`key_path`) e' o padrao: o app
+    Android fixa (pinning SPKI) essa chave e continua igual. Quando existe um
+    certificado confiavel (Tailscale/Let's Encrypt, ver `tailscale_cert.py`) e
+    o navegador pede um dos `trusted_names` via SNI (ou seja, abre
+    `https://<nome>.ts.net:porta/`), o handshake troca para o certificado de CA
+    publica e o aviso do navegador some. Sem SNI (IP, app antigo) nada muda.
+    """
+    ctx = _load_tls_context(cert_path, key_path)
+    nomes = {str(n).strip().lower().rstrip(".") for n in trusted_names if str(n).strip()}
+    if trusted_cert is not None and trusted_key is not None and nomes:
+        confiavel = _load_tls_context(trusted_cert, trusted_key)
+
+        def _por_nome(sslobj, server_name, _ctx):
+            if server_name and server_name.lower().rstrip(".") in nomes:
+                sslobj.context = confiavel
+
+        ctx.set_servername_callback(_por_nome)
     return ctx

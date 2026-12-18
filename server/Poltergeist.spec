@@ -39,7 +39,7 @@ a = Analysis(
     [str(RAIZ / "app.py")],
     pathex=[str(RAIZ)],
     binaries=dnd_bins,
-    datas=[(str(MARCA), "."), (str(RAIZ / "assets"), "assets"), *dnd_datas],
+    datas=[(str(MARCA), "."), (str(RAIZ / "assets"), "assets"), (str(RAIZ / "web"), "web"), *dnd_datas],
     hiddenimports=[
         "pystray._win32",
         "PIL._tkinter_finder",

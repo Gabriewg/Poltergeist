@@ -93,6 +93,7 @@ são criados em `%LOCALAPPDATA%\Poltergeist` na primeira execução:
 |---|---|
 | `pin.txt` | chave derivada do PIN (PBKDF2; o PIN em si nunca é gravado) |
 | `cert.pem` / `key.pem` | certificado ECDSA P-256 e chave privada do TLS |
+| `trusted.pem` / `trusted.key` | certificado Let's Encrypt do nome MagicDNS via Tailscale e chave (opcional, HTTPS confiável no navegador) |
 | `devices.json` | credencial exclusiva de cada aparelho pareado |
 | `auth_state.json` | bloqueios do limite de tentativas |
 | `server.log` | log rotativo |
@@ -124,14 +125,31 @@ antiga. Só o link novo, `poltergeist://`, é gerado daqui em diante.
   em uma tela só, com tema preto e vinho.
 
 - Vídeo da tela em JPEG com qualidade, resolução e FPS ajustáveis em tempo real.
-- Vídeo **H.264** (MediaCodec no app; QSV/NVENC/AMF/libx264 no PC) quando
-  disponível, com queda automática para JPEG (veja
-  [Vídeo H.264](#vídeo-h264-opcional-com-fallback)).
+- Vídeo **H.264/HEVC** (MediaCodec no app; QSV/NVENC/AMF/libx264/libx265 no
+  PC) quando disponível, com queda automática de HEVC para H.264 e depois JPEG
+  (veja [Vídeo H.264/HEVC](#vídeo-h264hevc-opcional-com-fallback)).
 - Captura por **DXGI Desktop Duplication** (GPU, ~8 ms/quadro) com fallback
   automático para **GDI** (`mss`, ~33 ms).
 - Mouse (absoluto e touchpad), teclado, rolagem, clique direito, arrastar e zoom.
 - Suporte a **múltiplos monitores**.
 - **Descoberta automática** do PC na rede local (UDP broadcast).
+- **Controles de confiança**: aprovação opcional no PC (com confiança
+  temporária), bloqueio por aparelho/IP, limites de sessões simultâneas e de
+  duração, **Modo viagem** (só Tailscale/USB), alerta de nova rede no PC e no
+  celular, biometria para conectar e contagem regressiva de aprovação no app.
+- **Cliente web no navegador**: abra `https://IP-DO-PC:8765/` no celular ou no
+  computador (aceite o certificado local), digite o PIN e controle o PC pelo
+  navegador: toque/touchpad com gestos, teclado e teclas especiais, macros,
+  ajustes (presets, latência mínima, sensibilidade, monitor), área de
+  transferência e som do PC — HTTP/HTTPS e WebSocket na mesma porta TLS do app
+  (ALPN `http/1.1`), vídeo JPEG e os mesmos controles de confiança, bloqueio,
+  modo viagem e limites de sessão. Com o **Tailscale**, ative o **HTTPS
+  confiável** na janela do PC para abrir pelo nome `.ts.net` sem o aviso de
+  certificado do navegador.
+- **Wake-on-LAN**: o servidor anuncia os MACs das placas físicas no `SCREEN` e
+  na descoberta UDP; o app guarda por perfil e o botão **Ligar PC
+  (Wake-on-LAN)** envia o pacote mágico em broadcast (portas 9 e 7) para ligar
+  o PC desligado na mesma rede.
 - **Último PC em um toque**: a tela inicial lembra o nome, o modo e a última
   sessão de cada perfil e reconecta com um toque; **Rede**/**USB** alternam o
   endereço sem redigitar o IP.
@@ -198,9 +216,25 @@ antiga. Só o link novo, `poltergeist://`, é gerado daqui em diante.
   persistente entre reinícios.
 - Controle de fluxo: em rede ruim o servidor **descarta quadros** em vez de
   acumular atraso.
-- **Qualidade adaptativa pela latência**: o app manda o RTT medido junto do ping
-  e o servidor desce bitrate/fps com histerese (acima de 220 ms) e volta ao
-  preset depois de seis janelas abaixo de 90 ms.
+- **Qualidade adaptativa por RTT, vazão e custo**: o app manda o RTT medido
+  junto do ping; a cada janela de 2 s o servidor decide bitrate, resolução
+  (`1280 → 960 → 640`) e fps. Sinal ruim por duas janelas multiplica o bitrate
+  por 0,7 (piso de 0,5), depois desce a resolução e só então o fps; a vazão
+  realmente enviada limita o corte quando há backlog local, e custo alto de
+  captura/encode desce direto a resolução. Com RTT abaixo de 90 ms por seis
+  janelas, devolve fps, bitrate e resolução nessa ordem; entre 90 e 220 ms
+  mantém. App antigo sem `rtt` reage ao backlog, mas nunca sobe sozinho.
+- **Latência mínima** (menu **?**, salva no app): perfil opcional que deixa o
+  encoder sem fila extra (`async_depth=1` no QSV H.264/HEVC) e pede keyframe ao
+  ligar/desligar; apps antigos ficam no perfil padrão.
+- **Vídeo HEVC opcional** com queda automática para H.264/JPEG, **reconexão
+  instantânea** (captura e encoder sobrevivem 10 s à queda e o último IDR/IRAP
+  fica em cache), **cursor a 60 Hz independente do vídeo**, **entrada
+  coalescida** no app e **diagnóstico** no menu **?** (fps, kbps, custos, fila,
+  RTT e resolução do PC, mais o RTT de entrada medido no celular).
+- **PC acordado e monitor sob controle**: enquanto há sessão autenticada o
+  Windows não suspende nem apaga o monitor por inatividade; o item **Apagar
+  tela do PC** / **Acender tela do PC** (menu **?**) controla o monitor físico.
 - App praticamente sem dependências externas: ZXing (com o `androidx.core`) só
   para ler o QR Code; o resto usa APIs do Android.
 
@@ -212,12 +246,14 @@ antiga. Só o link novo, `poltergeist://`, é gerado daqui em diante.
 │   ├── app.py                  # janela desktop (Poltergeist.exe)
 │   ├── desktop/                # tema, widgets, host, bandeja e diálogos
 │   ├── server.py               # TCP/TLS, captura, protocolo, descoberta e pareamento
-│   ├── h264.py                 # codificação H.264 (PyAV: QSV/NVENC/AMF/libx264)
-│   ├── quality.py              # qualidade adaptativa pela latência do app
+│   ├── h264.py                 # codificação H.264/HEVC (PyAV: QSV/NVENC/AMF/x264/x265)
+│   ├── quality.py              # qualidade adaptativa (RTT, vazão e escada de resolução)
+│   ├── power.py                # mantém o PC acordado e apaga/acende o monitor
 │   ├── files.py                # canal de arquivos (protocolo, .part, SHA-256, banda)
 │   ├── clipboard.py            # área de transferência do Windows (ctypes, só texto)
 │   ├── audio.py                # som do PC (WASAPI loopback + Opus via PyAV)
 │   ├── magicdns.py             # nome do PC no Tailscale (MagicDNS)
+│   ├── tailscale_cert.py       # certificado HTTPS confiável via `tailscale cert` (opcional)
 │   ├── security.py             # PIN (PBKDF2), desafio HMAC, tokens, aparelhos e TLS
 │   ├── securelink.py           # cliente do serviço de tela segura (pipe local)
 │   ├── stallwatch.py           # vigia de travamento (pilhas + geração nova de captura)
@@ -240,10 +276,16 @@ antiga. Só o link novo, `poltergeist://`, é gerado daqui em diante.
 │   ├── test_clip.py            # testes da área de transferência (sem celular)
 │   ├── test_audio.py           # testes do áudio (formato WASAPI e Opus)
 │   ├── test_pipeline.py        # testes do pipeline H.264 (pausa segura, vigia, câmera)
-│   ├── test_quality.py         # testes da qualidade adaptativa (latência)
+│   ├── test_encoder.py         # encoder H.264/HEVC, perfil de latência e conversão de cor
+│   ├── test_quality.py         # testes da qualidade adaptativa (RTT, vazão e escada)
 │   ├── test_macro.py           # testes das macros (atalhos personalizados)
 │   ├── test_magicdns.py        # testes do nome MagicDNS do Tailscale
+│   ├── test_tls_cert.py        # testes do HTTPS confiável (Tailscale/Let's Encrypt e SNI)
 │   ├── test_pair.py            # testes do pareamento por QR e da credencial
+│   ├── test_power.py           # testes de manter acordado e apagar/acender o monitor
+│   ├── test_cursor.py          # testes do cursor independente do vídeo
+│   ├── test_stats.py           # testes do diagnóstico (STATS e INPUT_ACK)
+│   ├── test_reconnect.py       # testes da reconexão instantânea e do cache de IDR
 │   ├── test_service.py         # testes do serviço do Windows (Fases 1 a 4)
 │   ├── test_version.py         # versão coerente entre servidor, exes, app e changelog
 │   ├── bench*.py               # benchmarks de captura/codificação
@@ -252,7 +294,7 @@ antiga. Só o link novo, `poltergeist://`, é gerado daqui em diante.
 │   ├── app/src/main/java/io/github/gabriewg/poltergeist/
 │   │   ├── MainActivity.kt     # interface, perfis e pareamento/MITM
 │   │   ├── RemoteClient.kt     # TLS, handshake e recebimento do vídeo
-│   │   ├── H264Decoder.kt      # decodificação H.264 via MediaCodec
+│   │   ├── VideoDecoder.kt     # decodificação H.264/HEVC via MediaCodec
 │   │   ├── AudioPlayer.kt      # decodifica Opus (MediaCodec) e toca no AudioTrack
 │   │   ├── FileClient.kt       # canal de arquivos (envio/recebimento e retomada)
 │   │   ├── FileTransferService.kt # foreground service + notificação de progresso
@@ -309,7 +351,7 @@ shell). O servidor mostra a versão, os IPs e a impressão digital da chave
 pública:
 
 ```
-[2026-01-01 12:00:00] versao 2.5.5
+[2026-01-01 12:00:00] versao 2.7.0
 [2026-01-01 12:00:00] TLS 1.3 ativo (certificado ECDSA P-256).
 [2026-01-01 12:00:00] impressao digital da chave publica (confira no app):
 [2026-01-01 12:00:00]   nkIw NS/a dvHD L5Fg ipLe G0/t /KuQ B7Lm 7bgt TohR vYc=
@@ -340,8 +382,8 @@ opções de console:
 | `--width` | `1600` | Largura inicial do vídeo |
 | `--quality` | `70` | Qualidade JPEG inicial |
 | `--fps` | `30` | FPS inicial |
-| `--video` | `auto` | `auto` (H.264 quando o app suportar), `h264` ou `jpeg` |
-| `--encoder` | `auto` | `auto`, `h264_qsv`, `h264_nvenc`, `h264_amf` ou `libx264` |
+| `--video` | `auto` | `auto` (H.264/HEVC quando o app suportar), `h264`, `hevc` ou `jpeg` |
+| `--encoder` | `auto` | `auto`, `h264_qsv`, `h264_nvenc`, `h264_amf`, `libx264`, `hevc_qsv`, `hevc_nvenc`, `hevc_amf` ou `libx265` |
 | `--no-gpu` | — | Força captura GDI (`mss`) em vez de DXGI |
 | `--pair-ttl` | `180` | Validade do QR em segundos (30 a 600) |
 | `--no-qr` | — | Não mostra o QR ao iniciar (use `q` no console) |
@@ -376,8 +418,11 @@ pelo Python, em `server/` (tudo ignorado pelo Git):
 | `pin.txt` | salt + chave derivada do PIN (PBKDF2-HMAC-SHA256, 210 mil iterações). **Não contém o PIN.** |
 | `cert.pem` | certificado autoassinado ECDSA P-256, validade de 5 anos |
 | `key.pem` | chave privada (permissões restritas à sua conta) |
+| `trusted.pem` | certificado Let's Encrypt do nome MagicDNS obtido via `tailscale cert` (opcional; usado só no SNI `.ts.net`) |
+| `trusted.key` | chave privada do certificado confiável (permissões restritas) |
 | `auth_state.json` | tentativas/bloqueios de PIN (persistem entre reinícios) |
 | `devices.json` | credenciais dos aparelhos pareados (ID + chave de 32 bytes) |
+| `trust.json` | controles de confiança: aprovação, confiança temporária, bloqueios, limites, modo viagem e redes conhecidas (ignorado pelo git) |
 | `pair.png` | último QR gerado no modo console (apague depois de usar) |
 | `server.log` | log rotativo, com data/hora e IP de cada falha |
 
@@ -592,6 +637,109 @@ Dicas:
   conexão mesmo na rede local. Ainda assim, **não abra a porta 8765 no
   roteador**: o servidor foi feito para LAN/Tailscale, não para a internet.
 
+### Modo viagem e alertas de nova rede
+
+Para usar o PC fora de casa com frequência, ligue **Modo viagem (só
+Tailscale/USB)** no cartão **CONFIANÇA** da janela do PC. Com ele:
+
+- o servidor só aceita conexões pelo Tailscale (`100.64.0.0/10` ou
+  `fd7a:115c:a1e0::/48`) ou pelo cabo USB (`127.0.0.1`); tentativas pela rede
+  local são recusadas com `modo viagem ativo no PC`;
+- a descoberta UDP fica muda (o app conecta pelo perfil **Fora** com o IP
+  `100.x.y.z` ou o nome MagicDNS);
+- o QR de pareamento passa a usar o IP do Tailscale em vez do IP da LAN.
+
+No celular, o app avisa **“Nova rede: …”** quando você troca de Wi-Fi para dados
+móveis (ou liga/desliga o Tailscale). Se o PC não estiver num endereço do
+Tailscale/MagicDNS, a dica lembra de usar o perfil **Fora**; com Tailscale a
+conexão reconecta sozinha. A busca na rede local também avisa quando o celular
+não está em Wi-Fi/cabo, em vez de procurar em vão.
+
+No PC, quando um aparelho **pareado** conecta de um IP que ele ainda não tinha
+usado (outro Wi-Fi, 4G ou Tailscale), o Poltergeist mostra um aviso **“Nova
+rede: … conectou de …”** na janela e na bandeja, sem bloquear a conexão. O
+primeiro IP de cada aparelho é guardado em silêncio no `trust.json`; revogar ou
+esquecer o aparelho limpa esse histórico.
+
+Se o celular não alcançar o PC em `100.x.y.z`: confira se o Tailscale está
+ligado e online nos dois aparelhos (mesma conta), se o Android não está
+economizando bateria do Tailscale e se o firewall do Windows permite o servidor
+na rede do Tailscale (perfil Privado/Domínio). O nome MagicDNS anunciado no
+`SCREEN` oferece um segundo caminho quando o IP muda.
+
+### Cliente web (navegador)
+
+Abra `https://<IP-DO-PC>:8765/` no navegador do celular ou do computador e
+aceite o aviso de certificado local (o certificado é autoassinado; a conexão
+continua protegida por TLS 1.3). Digite o PIN do PC, escolha qualidade/FPS e
+toque em **Conectar**. O cliente web usa só JPEG, desenha a tela e o cursor em
+`<canvas>`, envia mouse/toque, rolagem, clique direito, teclado e troca de
+monitor, e mostra a aprovação pendente no PC com contagem regressiva. Por baixo
+o navegador fala HTTP/HTTPS e WebSocket na mesma porta do app (ALPN
+`http/1.1`), então PIN, bloqueio, aprovação, modo viagem, limites de sessão e
+alerta de rede são os mesmos do app. Requer TLS (`--no-tls` não tem cliente
+web), pois o WebCrypto do navegador só funciona em contexto seguro (HTTPS). A
+janela desktop tem o link **Abrir no navegador** e a linha **NO NAVEGADOR**
+para copiar o endereço.
+
+Para abrir **sem o aviso de certificado** do navegador, use o **Tailscale**:
+
+1. Ligue o Tailscale no PC e no celular (mesma conta) e ative **HTTPS
+   Certificates** no painel do Tailscale
+   (`https://login.tailscale.com/admin/dns`). Sem isso o comando
+   `tailscale cert` responde que a conta não suporta certificados.
+2. Na janela do PC, cartão **SERVIDOR**, clique em **Ativar HTTPS confiável**.
+   O servidor pede ao Tailscale um certificado Let's Encrypt para o nome
+   MagicDNS (`<pc>.<tailnet>.ts.net`), confere o nome/chave/validade e grava em
+   `trusted.pem`/`trusted.key` (renovado sozinho quando faltar pouco).
+3. Abra `https://<pc>.<tailnet>.ts.net:8765/` no navegador: o servidor apresenta
+   esse certificado somente quando o navegador pede esse nome via SNI. Conexões
+   por IP e o app Android continuam no certificado autoassinado com pinning
+   SPKI, sem mudar nada para aparelhos já pareados. O mesmo modal permite
+   renovar ou remover o certificado e mostra os dias restantes; sem ele, tudo
+   funciona como antes (aceitando o aviso local).
+
+A barra inferior reúne **Toque/Touchpad**, **Som**, **Teclado**, **Teclas**,
+**Macros** e **Ajustes**. O modo Touchpad segue o app (toque = clique, segurar
+= arrastar, dois dedos = rolar, toque duplo = clique duplo, dois dedos tocando =
+clique direito) e tem sensibilidade de 0,5× a 3,0× salva no navegador. **Teclas**
+tem modificadores (Ctrl/Alt/Shift/Win) e teclas especiais; **Macros** cria,
+edita e executa atalhos no mesmo formato do app (até 24 passos, `wait:` e
+`texto:`); **Ajustes** troca preset/FPS, liga latência mínima, apaga/acende o
+monitor, e envia ou recebe texto da área de transferência. Com a sincronização
+automática ligada, o texto copiado no PC aparece no campo do navegador (o
+navegador não pode ler o clipboard local sem um toque, então o envio do
+navegador para o PC continua manual). **Som** transmite o áudio do PC em Opus
+para o WebCodecs do navegador quando o aparelho tem suporte. Ficam fora do
+cliente web o Wake-on-LAN, o envio de arquivos e os cartões de UAC do app.
+
+Se a página abrir **sem estilo** (texto solto, botões cinza), confira se você
+está no endereço `https://IP-DO-PC:8765/` e não abrindo o arquivo
+`server/web/index.html` direto pelo Explorer; recarregue com **Ctrl+F5**. Para
+testar, abra `https://IP-DO-PC:8765/style.css`: deve aparecer o código do CSS,
+não um erro 404.
+
+### Ligar o PC desligado (Wake-on-LAN)
+
+Com o PC ligado uma vez, o servidor anuncia os MACs das placas físicas
+(Ethernet/Wi-Fi) no `SCREEN` e na descoberta UDP; o app guarda por perfil e
+mostra o botão **Ligar PC (Wake-on-LAN)** na tela inicial. Toque nele com o
+celular na **mesma rede Wi-Fi/cabo** do PC: o app envia o pacote mágico em
+broadcast nas portas 9 e 7. Para o PC realmente acordar:
+
+- habilite **Wake on LAN / Power on by PCI-E (PME)** na BIOS/UEFI;
+- no Windows, ative **Wake on Magic Packet** nas propriedades do adaptador
+  (Gerenciador de Dispositivos → Adaptador de rede → Avançado) e permita que o
+  adaptador acorde o computador;
+- se o PC não ligar desligado por completo, desative a **Inicialização
+  Rápida** do Windows (Painel de Controle → Opções de Energia → Escolher o que
+  os botões de energia fazem → Alterar configurações não disponíveis);
+- apenas MACs de placas físicas são anunciados (adaptadores virtuais, VPN,
+  Tailscale, Bluetooth e túneis ficam de fora).
+
+WOL funciona só na rede local (não atravessa o Tailscale/4G) e o PC precisa
+estar desligado em S5 ou suspenso com a placa ainda energizada.
+
 ## 4. Gestos
 
 | Gesto | Ação |
@@ -610,6 +758,9 @@ Dicas:
 | **MON n** | Alterna entre monitores (se houver mais de um) |
 | **Área de transferência** | Envia/pega texto e liga a sincronização automática |
 | **Som do PC** | Liga/desliga o áudio do PC no celular (vem desligado) |
+| **Latência mínima** | Liga/desliga o perfil de encoder sem fila extra |
+| **Diagnóstico** | Mostra fps, bitrate, custos, fila, RTT e codec do PC |
+| **Apagar/Acender tela do PC** | Apaga ou acende o monitor físico do PC |
 | **⋯ → Macros** | Cria, edita e executa atalhos personalizados no PC |
 | **⋯ → Recentes** | PCs por onde você já passou: um toque reconecta |
 
@@ -675,24 +826,32 @@ Toda mensagem nos dois sentidos:
 [4 bytes: tamanho big-endian][1 byte: tipo][payload]
 ```
 
+A mesma porta TLS também atende o **cliente web**: navegadores negociam ALPN
+`http/1.1` e recebem HTTP/HTTPS + WebSocket em `/ws`, que por dentro usa o
+mesmo protocolo binário acima (`HELLO {"v":5,...,"mac"}` com
+`video:["jpeg"]`); clientes sem ALPN (app Android e clientes antigos) continuam
+no protocolo binário de sempre. O cliente web não usa H.264/HEVC.
+
 | Tipo | Direção | Payload |
 |---|---|---|
 | `0x01` VIDEO | servidor → app | `[2 bytes cursorX][2 bytes cursorY][JPEG]` |
-| `0x02` SCREEN | servidor → app | JSON `{name, version, w, h, monitor, monitors, tls, codec, encoder, fps, bitrate, vw, vh, auto?, files_ok?, files?, clip_ok?, audio_ok?, secure_ok?, secure_uac_ok?, secure_uac_input_ok?, secure_elevated_input_ok?, secure_idle_minutes?, dns?}` |
-| `0x03` CURSOR | servidor → app | `[2 bytes cursorX][2 bytes cursorY]` (só o cursor) |
-| `0x10` HELLO | app → servidor | JSON `{v:4, name, width, quality, fps, bitrate, video, clip?, clip_auto?, mac}` + `pid` (QR) ou `device` (aparelho) |
-| `0x11` INPUT | app → servidor | JSON do evento; `{"t":"audio","on":bool}` liga/desliga o som; `{"t":"macro","s":[{k,mods}|{kt}|{delay}]}` executa um atalho no PC (até 24 passos e 2 s) |
+| `0x02` SCREEN | servidor → app | JSON `{name, version, w, h, monitor, monitors, tls, codec, encoder, fps, bitrate, vw, vh, auto?, files_ok?, files?, clip_ok?, audio_ok?, secure_ok?, secure_uac_ok?, secure_uac_input_ok?, secure_elevated_input_ok?, secure_idle_minutes?, dns?, wol_macs?}` |
+| `0x03` CURSOR | servidor → app | `[2 bytes cursorX][2 bytes cursorY]` (só o cursor, ~60 Hz independente do vídeo) |
+| `0x10` HELLO | app → servidor | JSON `{v:5, name, width, quality, fps, bitrate, video, clip?, clip_auto?, latency?, mac}` + `pid` (QR) ou `device` (aparelho); `video` lista `hevc`/`h264`/`jpeg` |
+| `0x11` INPUT | app → servidor | JSON do evento; `{"t":"audio","on":bool}` liga/desliga o som; `{"t":"macro","s":[{k,mods}|{kt}|{delay}]}` executa um atalho no PC (até 24 passos e 2 s); `{"t":"r",...,"video":"h264"\|"hevc"\|"jpeg","latency":"min"\|"normal"}` reconfigura; `{"t":"key"}` pede IDR/IRAP; `{"t":"display","off":bool}` apaga/acende o monitor; `{"t":"ping","ts","rtt"}` mede a latência; `ts` em `b`/`c`/`s`/`k`/`kt` gera `INPUT_ACK` |
 | `0x12` INFO | servidor → app | JSON `{warn?, on?, control?, uac?, uac_req?, error?}` (aviso não fatal ou erro fatal) |
-| `0x13/0x14` PING/PONG | ambos | JSON `{ts}` e, do app novo, `{ts,rtt}` (latência medida) |
+| `0x13/0x14` PING/PONG | ambos | JSON `{ts}`; o app novo manda `{"t":"ping","ts","rtt"}` em `INPUT` e recebe o PONG com `{ts}` |
 | `0x15` CHALLENGE | servidor → app | JSON `{v, kdf, iter, salt, nonce, auth}` |
 | `0x16` PAIR_OK | servidor → app | JSON `{v, id, key, name}` (credencial do aparelho, só no pareamento) |
-| `0x17` VIDEO_H264 | servidor → app | `[2 bytes cursorX][2 bytes cursorY][1 byte flags][Annex-B]` (bit0 = keyframe) |
-| `0x18` VIDEO_CONFIG | servidor → app | `[2 bytes largura][2 bytes altura][SPS/PPS Annex-B]` |
+| `0x17` VIDEO_H264 | servidor → app | `[2 bytes cursorX][2 bytes cursorY][1 byte flags][Annex-B]` (bit0 = keyframe); carrega H.264 ou HEVC, conforme o `codec` do `SCREEN` |
+| `0x18` VIDEO_CONFIG | servidor → app | H.264: `[2 bytes largura][2 bytes altura][SPS/PPS Annex-B]`; HEVC: `[2 bytes largura][2 bytes altura][0x01][VPS/SPS/PPS Annex-B]` |
 | `0x19` FILE_READY | servidor → app | JSON `{ok, max, chunk, rate, dir, resume}` |
 | `0x1A` CLIP | ambos | JSON `{"text":...}` (texto nos dois sentidos), `{"pull":true}` (pede o texto do PC), `{"auto":bool}` (sincronização automática); respostas `{"ok":true}`, `{"text":...}`, `{"empty":true}` ou `{"error":...}` |
 | `0x1B` UAC | ambos | servidor → app: `{"t":"info","info":{...}}` com os dados do `consent.exe` (`token, pid, title, program, publisher, path, texts, buttons, can_decide, approve, deny, expires_in, reason`) ou `{"t":"result", ok, code, msg}`; app → servidor: `{"t":"refresh"}` ou `{"t":"decide","approve":bool,"token":...}` |
 | `0x1C` AUDIO | servidor → app | pacote **Opus** (48 kHz, 20 ms) do som do PC |
 | `0x1D` AUDIO_CFG | servidor → app | JSON `{"ok":true,"codec":"opus","rate":48000,"ch":2,"frame_ms":20}` ou `{"ok":false,"error":...}` |
+| `0x1E` STATS | servidor → app | JSON a cada 1 s `{fps, target, kbps, bitrate, enc_ms, cap_ms, grab_ms, queue, rtt, codec, enc, w, h}` |
+| `0x1F` INPUT_ACK | servidor → app | JSON `{ts}` ecoado de um evento discreto (`b`/`c`/`s`/`k`/`kt` com `ts`) |
 | `0x20` FILE_OFFER | ambos | JSON `{id, name, size, mtime, batch, index, total[, rel]}` |
 | `0x21` FILE_ACCEPT | ambos | JSON `{id, offset}` (`offset < 0` = recusado) |
 | `0x22` FILE_DATA | ambos | `[4 bytes id][4 bytes seq][dados]` (blocos de 64 KiB) |
@@ -739,60 +898,83 @@ coordenada), sem adivinhar botão. Se a leitura do `consent.exe` passar de 2 s,
 o `INFO` avisa primeiro que há UAC e os detalhes chegam depois pelo `0x1B` (e
 por um novo `INFO` com `uac_req`).
 
-### Vídeo H.264 (opcional, com fallback)
+### Vídeo H.264/HEVC (opcional, com fallback)
 
-O app anuncia em `HELLO` os codecs que aceita (`video: ["h264","jpeg"]`) e o
-bitrate alvo. Se o servidor tiver o PyAV e um encoder utilizável (`h264_qsv`,
-`h264_nvenc`, `h264_amf` ou `libx264`), ele responde com `codec: "h264"` no
-`SCREEN` e passa a mandar `0x18` (SPS/PPS) seguido de `0x17`. O app decodifica
-direto no `TextureView` com **MediaCodec** e usa o `RemoteView` só como camada
-transparente de cursor/gestos.
+O app anuncia em `HELLO` os codecs que aceita (`video: ["hevc","h264","jpeg"]`,
+conforme o aparelho) e o bitrate alvo. Se o servidor tiver o PyAV e um encoder
+utilizável (`hevc_qsv`, `hevc_nvenc`, `hevc_amf`, `libx265`, `h264_qsv`,
+`h264_nvenc`, `h264_amf` ou `libx264`), ele escolhe HEVC quando o app oferece e
+há encoder HEVC; senão H.264; senão JPEG. O `SCREEN` informa o `codec` ativo
+(`hevc`/`h264`/`jpeg`) e o `encoder`, e o servidor manda `0x18` (CSD) seguido de
+`0x17`. O app decodifica no `TextureView` com **MediaCodec** e usa o `RemoteView`
+só como camada transparente de cursor/gestos.
 
-Se o app for antigo, se o PyAV/encoder não existir, se o decoder do aparelho
-falhar ou se o usuário pedir JPEG (`{"t":"r","video":"jpeg"}`), o vídeo volta
-para JPEG (`0x01`) sem derrubar a sessão. O app também pode pedir um keyframe
-(IDR) com `{"t":"key"}` — usado ao abrir o decoder ou depois de um resync.
+No HEVC o CSD vai como VPS+SPS+PPS e o `VIDEO_CONFIG` leva o marcador `0x01`
+antes do Annex-B; no H.264 o formato histórico (SPS/PPS, sem marcador) continua
+igual. Apps antigos nunca anunciam `hevc` e continuam recebendo só H.264/JPEG;
+servidores antigos não conhecem o marcador. Se o decoder do aparelho falhar, o
+app pede H.264 (`{"t":"r","video":"h264"}`) antes de cair para JPEG; se o
+encoder HEVC falhar no PC, o servidor faz a mesma queda sem derrubar a sessão.
+Pedir JPEG (`{"t":"r","video":"jpeg"}`) continua funcionando, e o app pode pedir
+um keyframe (IDR/IRAP) com `{"t":"key"}`.
 
 Presets com 60 fps são **opcionais** e o padrão continua 30 fps. O preset
 `Fluida 60` (720p60) é o alvo em máquinas com encoder forte. O servidor usa um
 **pipeline de duas threads**: uma thread captura continuamente e guarda apenas o
 quadro mais novo; a outra codifica o quadro anterior. Assim captura e encode
 ficam sobrepostos, e se o encoder atrasar o quadro velho é substituído (nunca
-enfileirado) — o atraso não acumula e a taxa passa a ser limitada pelo mais
-lento dos dois, não pela soma. O app mostra o **fps
-real/fps pedido** no status (ex.: `58/60 fps`), então dá para ver na hora quando
-o PC não acompanha. Medido numa Intel UHD 620 de notebook (i5-8265U, QSV, tela
-de 1080p): captura ~1–4 ms e encode 720p60 em 7–14 ms, com picos de 30 ms sob
-carga — o suficiente para chegar perto de 60 fps num PC livre, mas o encoder é
-quem manda nessa classe de máquina. Onde ele não cabe em 16,7 ms por quadro o
-vídeo fica no limite e o adaptativo entra em ação. `60 exp.` (1600×900) e
-`1080p60` são experimentais. Se o
-maior custo entre captura e encode não couber no intervalo por duas janelas de
-2 s, o servidor reduz sozinho para 720p60 e depois 720p30 e avisa o app pelo
-`SCREEN` com `auto: true`. Ao trocar de codec ou monitor, ou entrar/sair do UAC,
-a captura é pausada e retomada numa geração nova — os objetos DXGI/mss só são
-tocados pela thread que os criou. Na tela segura (UAC/bloqueio/login) a thread
-não chama `dxcam`/`mss`: ela fica pausada e reabre o duplicador quando a área de
-trabalho normal volta. Se uma chamada nativa travar por mais de 4 s, o vigia
-(`stallwatch.py`) despeja as pilhas de todas as threads no log e reinicia a
-captura numa geração nova, abandonando a thread presa sem tocar na câmera
-atual.
+enfileirado) - o atraso não acumula e a taxa passa a ser limitada pelo mais
+lento dos dois, não pela soma. O app mostra o **fps real/fps pedido** no status
+(ex.: `58/60 fps`), então dá para ver na hora quando o PC não acompanha. Medido
+numa Intel UHD 620 de notebook (i5-8265U, QSV, tela de 1080p): captura ~1-4 ms e
+encode 720p60 em 7-14 ms, com picos de 30 ms sob carga - o suficiente para
+chegar perto de 60 fps num PC livre, mas o encoder é quem manda nessa classe de
+máquina. `60 exp.` (1600×900) e `1080p60` são experimentais.
 
-Além do custo de captura/encode, a qualidade reage à **latência medida no app**.
-O app já pinga o PC a cada ~2,2 s para mostrar o ping; agora manda o RTT medido
-junto do próximo ping (`{"t":"ping","ts":…,"rtt":132}`) e o servidor guarda a
-última medida (vale por 6 s). A cada janela de 2 s do vídeo H.264:
+O perfil **Latência mínima** (menu **?**) desliga a fila extra do QSV
+(`async_depth=1`) e reabre o encoder com um keyframe ao ligar/desligar; sem ele
+o comportamento anterior continua. Em todos os encoders o bitrate tem teto
+VBV/CBR aproximado (`max_bit_rate` e buffer de 0,5 s), e `libx264`/`libx265`
+usam `intra-refresh=1` com `scenecut=0`: não há IDR gigante periódico, mas um
+keyframe explícito continua saindo como IDR/IRAP. A conversão de cor reaproveita
+o buffer de resize por stream e monta o NV12 direto (sem swscale), ~27-34% mais
+rápida em 1080p→720p.
 
-- RTT acima de **220 ms** por duas janelas: desce um degrau (bitrate a 70%,
-  depois 30 fps), com piso de 1,5 Mbps;
-- RTT abaixo de **90 ms** por seis janelas: sobe um degrau de volta até o preset;
-- entre 90 e 220 ms: mantém (histerese, para não oscilar);
-- app antigo, que não manda `rtt`: o backlog local vale como sinal ruim (desce
-  um degrau), mas nunca sobe sozinho.
+Além do custo de captura/encode, a qualidade reage ao **RTT medido no app**, à
+**vazão realmente enviada** e ao custo local. O app manda o RTT junto do ping
+(`{"t":"ping","ts":.,"rtt":132}`) e o servidor guarda a última medida (vale por
+6 s). A cada janela de 2 s do vídeo H.264/HEVC:
+
+- RTT acima de **220 ms**, backlog ou custo alto por duas janelas: multiplica o
+  bitrate por 0,7 até o piso de 0,5; ao chegar no piso desce um degrau de
+  resolução (`1280 → 960 → 640`), reorganizando o multiplicador para não
+  aumentar a banda. Só depois do último degrau o fps cai para 30 (presets de
+  30 fps não mudam). Custo alto de captura/encode desce a resolução direto,
+  porque cortar bitrate não resolve CPU.
+- A vazão medida só limita o corte quando houve backlog local: o novo alvo é o
+  menor entre `bitrate × 0,7` e `vazão × 0,9`, respeitando o piso. Tela parada
+  (poucos quadros) não é confundida com rede ruim.
+- RTT abaixo de **90 ms**, sem congestão e sem custo alto por seis janelas:
+  devolve o fps primeiro, depois sobe o bitrate aditivamente (+0,2) e só por
+  último a resolução (com multiplicador 0,7). Entre 90 e 220 ms mantém
+  (histerese, para não oscilar).
+- App antigo, que não manda `rtt`: o backlog local vale como sinal ruim (desce),
+  mas nunca sobe sozinho.
 
 Trocar o preset em tempo real reancora o encoder: o servidor força um keyframe e
-reenvia o SPS/PPS, e o app reconfigura o decoder e refaz o enquadramento. Isso
-evita o quadro congelado e o vídeo "com zoom"/cortado ao mudar de resolução.
+reenvia o CSD, e o app reconfigura o decoder e refaz o enquadramento. Isso evita
+o quadro congelado e o vídeo "com zoom"/cortado ao mudar de resolução. Ao trocar
+de codec ou monitor, ou entrar/sair do UAC, a captura é pausada e retomada numa
+geração nova - os objetos DXGI/mss só são tocados pela thread que os criou. Na
+tela segura (UAC/bloqueio/login) a thread não chama `dxcam`/`mss`: ela fica
+pausada e reabre o duplicador quando a área de trabalho normal volta. Se uma
+chamada nativa travar por mais de 4 s, o vigia (`stallwatch.py`) despeja as
+pilhas de todas as threads no log e reinicia a captura numa geração nova,
+abandonando a thread presa sem tocar na câmera atual.
+
+Na reconexão, a captura/encoder continuam vivos por **10 s** e o último IDR/IRAP
+(com CSD e resolução) fica em cache por 10 s; se o app voltar nesse período, o
+primeiro quadro sai do cache antes do próximo keyframe, sem esperar a tela mudar.
 
 ### Transferência de arquivos (PC ↔ celular)
 
@@ -909,12 +1091,15 @@ Eventos de entrada:
 ```json
 {"t":"m","x":0.5,"y":0.5}           // cursor absoluto (0..1)
 {"t":"mr","dx":12,"dy":-3}          // cursor relativo (pixels)
-{"t":"b","btn":"left","down":true}  // botão pressionado/solto
-{"t":"c","btn":"left","count":1}    // clique
-{"t":"s","dy":-120,"dx":0}          // rolagem
-{"t":"k","key":"c","mods":["ctrl"]} // tecla + modificadores
-{"t":"kt","text":"ola mundo"}       // texto digitado
-{"t":"r","width":1600,"quality":72,"fps":30}
+{"t":"b","btn":"left","down":true,"ts":123} // botão (ts gera INPUT_ACK)
+{"t":"c","btn":"left","count":1,"ts":124}    // clique
+{"t":"s","dy":-120,"dx":0,"ts":125}          // rolagem
+{"t":"k","key":"c","mods":["ctrl"],"ts":126} // tecla + modificadores
+{"t":"kt","text":"ola mundo","ts":127}       // texto digitado
+{"t":"r","width":1600,"quality":72,"fps":30,"video":"hevc","latency":"min"}
+{"t":"key"}                         // pede IDR/IRAP
+{"t":"display","off":true}          // apaga o monitor do PC
+{"t":"ping","ts":128,"rtt":42}      // latência medida no app
 {"t":"mon","i":2}
 ```
 
@@ -963,8 +1148,9 @@ H.264; usam um grabber falso, sem abrir a tela):
 .venv\Scripts\python.exe test_pipeline.py
 ```
 
-Testes da qualidade adaptativa pela latência (degraus do RTT, histerese, piso
-de bitrate e o ping do app guardando a medida; não usam rede nem celular):
+Testes da qualidade adaptativa (escada de resolução, AIMD do bitrate, vazão
+medida, recuperação em seis janelas, histerese do RTT e o ping do app guardando
+a medida; não usam rede nem celular):
 
 ```powershell
 .venv\Scripts\python.exe test_quality.py
@@ -986,6 +1172,79 @@ verdade):
 .venv\Scripts\python.exe test_magicdns.py
 ```
 
+Testes dos controles de confiança (aprovação no PC, confiança temporária,
+bloqueio por aparelho/IP, limites de sessões/duração, biometria de servidor,
+modo viagem, alerta de nova rede e limite de redes; 114 verificações, sem
+celular):
+
+```powershell
+.venv\Scripts\python.exe test_trust.py
+```
+
+Testes do cliente web (HTTP/HTTPS + WebSocket na mesma porta TLS, ALPN,
+arquivos estáticos, origem bloqueada, PIN via PBKDF2/HMAC, sessão completa,
+`PING`/`PONG`, PIN errado, aprovação no PC, comandos de touchpad/gestos, teclas,
+macros, ajustes, clipboard e áudio Opus pelo WebSocket; 38 verificações):
+
+```powershell
+.venv\Scripts\python.exe test_web.py
+```
+
+Testes do HTTPS confiável do Tailscale (nome MagicDNS, tradução dos erros do
+`tailscale cert`, validação SAN/chave/validade, `fetch` e renovação simulados,
+estado/ações do host e handshake TLS real com troca de certificado por SNI:
+navegador no nome `.ts.net` recebe o confiável, app/IP recebe o autoassinado;
+72 verificações):
+
+```powershell
+.venv\Scripts\python.exe test_tls_cert.py
+```
+
+Testes do Wake-on-LAN (normalização de MAC, pacote mágico, filtro de
+adaptadores físicos/virtuais e anúncio de `wol_macs` no `SCREEN` e na
+descoberta UDP; 27 verificações):
+
+```powershell
+.venv\Scripts\python.exe test_wol.py
+```
+
+Testes do encoder H.264/HEVC (opções de x264/x265/QSV, CSD e keyframe dos
+dois codecs, negociação e queda HEVC → H.264 → JPEG, perfil de latência,
+intra-refresh e conversão de cor I420/NV12; o encode real é pulado se o encoder
+não existir):
+
+```powershell
+.venv\Scripts\python.exe test_encoder.py
+```
+
+Testes de energia (contador de sessões, manter acordado e apagar/acender o
+monitor sem tocar no hardware real):
+
+```powershell
+.venv\Scripts\python.exe test_power.py
+```
+
+Testes do cursor independente (posição inicial, mudança, dedupe e payload de
+4 bytes, sem esperar quadro de vídeo):
+
+```powershell
+.venv\Scripts\python.exe test_cursor.py
+```
+
+Testes do diagnóstico (`STATS` com fps/kbps/custos/fila/RTT/codec, RTT velho
+virando `-1`, contadores zerados e `INPUT_ACK` só para eventos com `ts`):
+
+```powershell
+.venv\Scripts\python.exe test_stats.py
+```
+
+Testes da reconexão instantânea (período de graça da captura, cache do IDR/IRAP
+por codec e primeiro quadro saindo do cache):
+
+```powershell
+.venv\Scripts\python.exe test_reconnect.py
+```
+
 Testes do serviço (Fases 1 a 4: enquadramento, protocolo, SDDL, identidade,
 configuração, máquina de estados, gate do `consent.exe` com backend falso,
 interruptor em tempo real, conversão do quadro, hash da imagem, decisão
@@ -1004,11 +1263,14 @@ Lint (as mesmas regras que rodam no CI):
 ```
 
 O CI (`.github/workflows/ci.yml`) roda o lint, a checagem de sintaxe, os
-imports, o `test_version.py` e os nove conjuntos de testes: os **190** sem
-celular (28 do pareamento, 22 do canal de arquivos, 5 da área de
-transferência, 14 do áudio, 19 do pipeline H.264, 43 da qualidade adaptativa,
-21 das macros e 38 do MagicDNS) e os testes do serviço (Fases 1–4), em cada PR
-e push na `main`.
+imports, o `test_version.py` e os demais conjuntos: os **608** sem celular
+(28 do pareamento, 22 do canal de arquivos, 5 da área de transferência,
+14 do áudio, 19 do pipeline H.264, 79 do encoder H.264/HEVC e conversão,
+69 da qualidade adaptativa, 21 das macros, 38 do MagicDNS, 72 do HTTPS
+confiável, 114 dos controles de confiança, 38 do cliente web, 27 do
+Wake-on-LAN, 12 de energia, 4 do cursor, 22 do diagnóstico e 24 da
+reconexão) e os **157** testes do serviço (Fases 1-4), em cada PR e push
+na `main`.
 
 Validação em aparelho real (Moto G86 5G, Android 16) por USB com `adb reverse`:
 envio e recebimento de pastas com subpastas nos dois sentidos, SHA-256 dos
@@ -1149,6 +1411,8 @@ serve para publicar. A chave usada na 2.0.0 foi aposentada.
 | "autenticacao falhou" | O PIN do app é diferente do PC. Rode `definir-pin.bat` e use o mesmo PIN |
 | "muitas tentativas de PIN" | Bloqueio após falhas. Espere o tempo indicado; com o servidor parado, apague `server/auth_state.json` para zerar |
 | "A chave do PC mudou" | O `cert.pem`/`key.pem` foi regenerado. Confira a digital no PC e só re-pareie se foi você |
+| Navegador continua avisando que a conexão não é segura | O aviso é do certificado local. Com Tailscale, ative **HTTPS Certificates** em `https://login.tailscale.com/admin/dns`, clique em **Ativar HTTPS confiável** na janela e abra `https://<pc>.<tailnet>.ts.net:8765/` |
+| `tailscale cert` diz "does not support getting TLS certs" | A conta/tailnet ainda não tem certificados HTTPS: ative **HTTPS Certificates** no painel do Tailscale (`https://login.tailscale.com/admin/dns`) e clique em **Ativar HTTPS confiável** de novo |
 | "QR inválido ou incompleto" | Link truncado, QR vencido ou de outra versão. Gere outro com `q` no console e leia de novo |
 | "pareamento invalido ou expirado" | O token já foi usado ou passou do `--pair-ttl`. Gere um novo QR; se persistir, veja o relógio do PC |
 | "aparelho nao reconhecido" | O aparelho foi revogado (`--forget-devices` ou bandeja) ou o `devices.json` foi apagado. Pareie de novo |
@@ -1207,7 +1471,7 @@ de um processo não elevado, UIPI). O desligamento por ociosidade
 
 ## 9. Roadmap
 
-- [x] Vídeo com H.264/MediaCodec (menos banda, mais FPS)
+- [x] Vídeo com H.264/HEVC e MediaCodec (menos banda, mais FPS)
 - [x] Tela parada sempre "ao vivo": o GDI confere a tela a cada 180 ms quando o
       DXGI fica calado e, após qualquer toque/tecla, em todo quadro por 0,6 s;
       um heartbeat H.264 mantém o fps real acima de zero. Mudanças feitas no PC
@@ -1233,8 +1497,16 @@ de um processo não elevado, UIPI). O desligamento por ociosidade
 - [x] Reconexão automática no app quando a rede cai
 - [x] Histórico de PCs recentes (até 8, um toque para conectar) e nome
       MagicDNS do Tailscale anunciado no `SCREEN` para um endereço estável
-- [x] Qualidade de vídeo adaptativa pela latência medida (RTT do ping; desce
-      bitrate/fps com histerese e volta ao preset quando a rede melhora)
+- [x] Qualidade de vídeo adaptativa por RTT, vazão medida e custo (AIMD no
+      bitrate, escada de resolução antes dos fps e histerese entre 90 e 220 ms)
+- [x] Fase 6 - Latência e fluidez: perfil de latência mínima, VBV/CBR com
+      intra-refresh, HEVC opcional, conversão de cor mais rápida, entrada
+      coalescida, cursor a 60 Hz independente do vídeo, HUD de diagnóstico,
+      vazão medida com escada de resolução, PC acordado + monitor apagado e
+      reconexão instantânea (captura em graça + IDR em cache)
+- [x] Fase 7 - Controles de confiança: aprovação no PC, confiança temporária,
+      bloqueio por aparelho/IP, limites de sessões/duração, biometria no app,
+      modo viagem, alerta de nova rede, cliente web no navegador e Wake-on-LAN
 - [x] Derrubar a sessão na hora ao revogar um aparelho
 - [x] TLS 1.3 com certificado local e pinning da chave pública
 - [x] PIN por desafio-resposta + rate limit persistente
@@ -1276,6 +1548,11 @@ de um processo não elevado, UIPI). O desligamento por ociosidade
 - `cert.pem`/`key.pem` são gerados na primeira execução (ECDSA P-256, 5 anos) e
   `key.pem` recebe ACL restrita no Windows. A impressão digital exibida é a
   SHA-256 da **SPKI**.
+- Os certificados Let's Encrypt (`trusted.pem`/`trusted.key`) são opcionais e
+  validados a cada boot (SAN do nome `.ts.net`, chave correspondente e
+  validade); só entram no handshake quando o cliente pede aquele nome via SNI
+  (`set_servername_callback` troca o `SSLContext`), então o pinning SPKI do app
+  e o certificado autoassinado por IP continuam iguais.
 - `ssl.SSLContext` com `minimum_version = TLSv1_3`, `ssl=` no
   `asyncio.start_server` e `ssl_handshake_timeout` de 5 s.
 - `RateLimiter` persistente: 5 falhas/5 min por IP → 5 min de bloqueio;

@@ -92,6 +92,22 @@ jobs:
         working-directory: server
         run: python test_magicdns.py
 
+      - name: Testes dos controles de confianca (aprovacao, bloqueio, limites)
+        working-directory: server
+        run: python test_trust.py
+
+      - name: Testes do cliente web (HTTP/WebSocket na mesma porta TLS)
+        working-directory: server
+        run: python test_web.py
+
+      - name: Testes do HTTPS confiavel do Tailscale (Let's Encrypt/SNI)
+        working-directory: server
+        run: python test_tls_cert.py
+
+      - name: Testes do Wake-on-LAN (MACs, pacote magico, SCREEN/descoberta)
+        working-directory: server
+        run: python test_wol.py
+
       - name: Testes do servico (Fases 1 a 4)
         working-directory: server
         run: python test_service.py

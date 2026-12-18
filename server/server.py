@@ -24,7 +24,12 @@ Protocolo (os dois sentidos): [4 bytes tamanho][1 byte tipo][payload]
   0x15 CHALLENGE: JSON {"nonce","salt","iter","kdf"} enviado antes do HELLO
   0x16 PAIR_OK  : JSON {"id","key","name"} apos pareamento por QR (so uma vez)
   0x17 VIDEO_H264: 2 bytes cursorX + 2 bytes cursorY + 1 byte flags + Annex-B
-  0x18 VIDEO_CFG : 2 bytes largura + 2 bytes altura + SPS/PPS (Annex-B)
+                  (o mesmo tipo carrega H.264 ou HEVC; o codec vem do SCREEN
+                  e do marcador opcional no VIDEO_CFG)
+  0x18 VIDEO_CFG : 2 bytes largura + 2 bytes altura + CSD (Annex-B);
+                  H.264: SPS+PPS (formato historico, sem marcador);
+                  HEVC : byte 0x01 + VPS+SPS+PPS (so' para apps que anunciam
+                  "hevc" no HELLO; apps antigos nunca recebem)
   0x19 FILE_READY: JSON do canal de arquivos (limite, chunk, pasta de destino)
   0x1A CLIP     : JSON {"text":...} nos dois sentidos; {"pull":true} pede ao PC;
                   {"auto":bool} liga/desliga a sincronizacao automatica
@@ -32,6 +37,8 @@ Protocolo (os dois sentidos): [4 bytes tamanho][1 byte tipo][payload]
                   botoes) e do app com {"t":"decide","approve":bool,"token":...}
   0x1C AUDIO    : pacote Opus mono/estéreo (48 kHz, 20 ms) do som do PC
   0x1D AUDIO_CFG: JSON {"ok":bool,"rate":48000,"ch":2,"codec":"opus"} e erros
+  0x1E STATS    : JSON periodico (1 s) com fps, kbps, encode/captura, fila, RTT
+  0x1F INPUT_ACK: JSON {"ts":...} eco do timestamp de um evento discreto
   0x20..0x28    : arquivos (OFFER/ACCEPT/DATA/ACK/END/RESULT/CANCEL/AVAILABLE)
   0x30..0x32    : reservados para navegar pastas do PC (v2, opt-in)
 
@@ -41,8 +48,11 @@ o backlog e o controle de fluxo do video nunca sao afetados. App antigo e
 servidor antigo continuam exatamente como antes.
 
 Quando o app anuncia "h264" no HELLO e ha encoder disponivel, o video sai em
-H.264 (0x17/0x18) em vez de JPEG (0x01). App antigo, servidor sem PyAV ou
-encoder indisponivel continuam no JPEG, sem mudanca de comportamento.
+H.264 (0x17/0x18) em vez de JPEG (0x01). Se o app tambem anunciar "hevc" e o
+servidor tiver encoder HEVC (e nao estiver em --video h264/jpeg), o HEVC e'
+preferido, com queda automatica para H.264 e depois JPEG. App antigo, servidor
+sem PyAV ou encoder indisponivel continuam no JPEG, sem mudanca de
+comportamento.
 
 O PIN nunca trafega: o servidor manda um nonce novo a cada conexao e o app
 responde com HMAC-SHA256(chave_derivada_do_PIN, nonce). O pin.txt guarda apenas
@@ -96,7 +106,12 @@ import stallwatch
 import wininput
 import clipboard
 import magicdns
+import power
+import tailscale_cert
 import quality
+import trust
+import webclient
+import wol
 from files import FileService, MSG_FILES_AVAILABLE
 
 try:
@@ -137,6 +152,8 @@ MSG_CLIP = 0x1A
 MSG_UAC = 0x1B
 MSG_AUDIO = 0x1C
 MSG_AUDIO_CFG = 0x1D
+MSG_STATS = 0x1E
+MSG_INPUT_ACK = 0x1F
 
 DISCOVERY_PORT = 8766
 DISCOVERY_MAGIC = b"POLTERGEIST_DISCOVER"
@@ -153,6 +170,9 @@ MAX_CLIP_BYTES = 16 * 1024
 CLIP_POLL = 0.5
 # Tempo para o app responder ao desafio e mandar o HELLO.
 HELLO_TIMEOUT = 5.0
+# Tempo que uma conexao espera o usuario clicar Aprovar/Negar no PC quando
+# "exigir aprovacao no PC" esta ligado.
+APPROVAL_TIMEOUT = 30.0
 KEEPALIVE = 1.0  # reenvia o ultimo quadro parado a cada 1s (seguranca)
 
 # Tela parada: o Desktop Duplication pode ficar "preso" e nao avisar quando o
@@ -171,6 +191,12 @@ SECURE_VIDEO_IDLE = 8.0
 # Thread de captura sem dar sinal de vida por este tempo: o vigia despeja as
 # pilhas e recomeca a captura em uma geracao nova.
 CAPTURE_STALL = 4.0
+# Reconexao instantanea: depois que a ultima conexao H.264 cai, a thread de
+# captura e o encoder ficam vivos por este tempo. Se o app voltar dentro da
+# janela, o primeiro quadro sai na hora (IDR em cache) em vez de reabrir tudo.
+FEEDER_GRACE = 10.0
+# Validade do ultimo IDR guardado para o primeiro quadro da reconexao.
+KEY_CACHE_AGE = 10.0
 
 # Controle de fluxo. Se o cliente nao acompanha (4G, Wi-Fi ruim), o buffer de
 # escrita do socket cresce e cada frame novo entra atras de varios antigos: a
@@ -193,7 +219,7 @@ MACRO_GAP = 0.03  # s entre teclas de uma macro
 # fluxo so reagiria tarde demais (latencia alta mesmo "pulando frames").
 SEND_BUFFER_BYTES = 128 * 1024
 
-VERSION = "2.5.5"
+VERSION = "2.7.0"
 
 # Arquivos locais ficam ao lado do server.py (nao dependem do diretorio atual).
 # Nenhum deles vai para o Git: veja .gitignore.
@@ -204,6 +230,7 @@ CERT_PATH = BASE_DIR / "cert.pem"
 KEY_PATH = BASE_DIR / "key.pem"
 STATE_PATH = BASE_DIR / "auth_state.json"
 DEVICES_PATH = BASE_DIR / "devices.json"
+TRUST_PATH = BASE_DIR / "trust.json"
 PAIR_IMAGE_PATH = BASE_DIR / "pair.png"
 LOG_MAX_BYTES = 1_000_000
 LOG_BACKUPS = 3
@@ -216,7 +243,7 @@ def set_data_dir(path: Path) -> None:
     PyInstaller o diretorio do server.py e' temporario e some a cada execucao.
     """
     global BASE_DIR, LOG_PATH, PIN_PATH, CERT_PATH, KEY_PATH, STATE_PATH
-    global DEVICES_PATH, PAIR_IMAGE_PATH
+    global DEVICES_PATH, TRUST_PATH, PAIR_IMAGE_PATH
     pasta = Path(path).expanduser().resolve()
     pasta.mkdir(parents=True, exist_ok=True)
     BASE_DIR = pasta
@@ -226,6 +253,7 @@ def set_data_dir(path: Path) -> None:
     KEY_PATH = pasta / "key.pem"
     STATE_PATH = pasta / "auth_state.json"
     DEVICES_PATH = pasta / "devices.json"
+    TRUST_PATH = pasta / "trust.json"
     PAIR_IMAGE_PATH = pasta / "pair.png"
 
 
@@ -341,7 +369,7 @@ class RawFrame:
 
 
 class VideoUnavailable(RuntimeError):
-    """O encoder H.264 falhou; a sessao deve voltar para JPEG."""
+    """O encoder de video (H.264/HEVC) falhou; a sessao deve cair de codec."""
 
 
 class Grabber:
@@ -363,6 +391,13 @@ class Grabber:
         self._feeder_seq = 0
         self._feeder_fps = 60
         self._feeder_notify = None
+        # Quantos streams H.264 usam a captura agora; quando zera, a parada e'
+        # adiada por FEEDER_GRACE para a reconexao ser instantanea.
+        self._feeder_refs = 0
+        self._feeder_grace_task: asyncio.Task | None = None
+        self._feeder_stopping = False
+        # Ultimo IDR (com o CSD da epoca) para o primeiro quadro ao reconectar.
+        self._key_cache: dict | None = None
         # Geracao da thread de captura: uma thread presa em uma chamada nativa
         # (dxcam/GDI na tela segura) pode ficar viva para sempre. Ao reiniciar,
         # a geracao sobe e a antiga para de publicar quadros.
@@ -391,10 +426,13 @@ class Grabber:
         self.backend = "gdi" if self._gpu_disabled else "dxgi"
         self._cache: bytes | None = None
         self._cache_kw: tuple[int, int] = (0, 0)
-        # H.264: um encoder por Grabber, sempre usado na thread do pool.
-        # `h264_name` e' definido pelo servidor (None = so JPEG).
+        # H.264/HEVC: um encoder por Grabber, sempre usado na thread do pool.
+        # `h264_name`/`hevc_name` sao definidos pelo servidor (None = sem o
+        # codec). O stream ativo escolhe o codec via `codec=` no encode.
         self.h264_name: str | None = None
+        self.hevc_name: str | None = None
         self._video = None
+        self._video_codec: str | None = None
         self._last_arr = None
         self._last_is_bgr = True
         # Depois de um erro do DXGI (ACCESS_LOST quando o Windows troca para a
@@ -472,6 +510,7 @@ class Grabber:
             except Exception:  # noqa: BLE001
                 pass
             self._video = None
+        self._video_codec = None
 
     def _release(self) -> None:
         self._drop_camera()
@@ -676,6 +715,67 @@ class Grabber:
             return
         await asyncio.to_thread(self._stop_feeder_blocking)
 
+    async def acquire_h264_feeder(self) -> None:
+        """Registra um stream H.264 e cancela a parada adiada, se houver."""
+        # Se a parada adiada ja' comecou (join em andamento), espera terminar:
+        # duas threads de captura no mesmo dxcam travaria o video.
+        while self._feeder_stopping:
+            await asyncio.sleep(0.01)
+        self._feeder_refs += 1
+        task = self._feeder_grace_task
+        self._feeder_grace_task = None
+        if task is not None and not task.done():
+            task.cancel()
+
+    async def release_h264_feeder(self, grace: float = FEEDER_GRACE) -> None:
+        """Solta um uso da captura H.264.
+
+        Com `grace > 0` a thread/encoder continuam vivos por algum tempo (se o
+        app reconectar logo, o video volta no primeiro quadro). `grace <= 0`
+        encerra na hora (troca para JPEG/UAC ou falha do encoder).
+        """
+        self._feeder_refs = max(0, self._feeder_refs - 1)
+        if self._feeder_refs > 0 or self._feeder is None:
+            return
+        task = self._feeder_grace_task
+        self._feeder_grace_task = None
+        if task is not None and not task.done():
+            task.cancel()
+        if grace <= 0:
+            self.set_feeder_notify(None)
+            await self.stop_h264_feeder()
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+
+        async def _stop_later() -> None:
+            try:
+                await asyncio.sleep(grace)
+            except asyncio.CancelledError:
+                return
+            if self._feeder_refs > 0:
+                return
+            self._feeder_stopping = True
+            try:
+                self.set_feeder_notify(None)
+                await self.stop_h264_feeder()
+            finally:
+                self._feeder_stopping = False
+
+        self._feeder_grace_task = loop.create_task(_stop_later())
+
+    async def stop_feeder_now(self) -> None:
+        """Encerra a captura H.264 sem periodo de graca (troca de codec)."""
+        self._feeder_refs = 0
+        task = self._feeder_grace_task
+        self._feeder_grace_task = None
+        if task is not None and not task.done():
+            task.cancel()
+        self.set_feeder_notify(None)
+        await self.stop_h264_feeder()
+
     def _release_capture_objects(self, gen: int | None = None) -> None:
         """Fecha camera e mss na thread atual (deve ser a dona deles).
 
@@ -693,8 +793,10 @@ class Grabber:
             self._mss = None
 
     def _stop_feeder_blocking(self) -> None:
-        self._feeder_stop.set()
-        thread = self._feeder
+        with self._feeder_lock:
+            stop = self._feeder_stop
+            thread = self._feeder
+        stop.set()
         if (
             thread is not None
             and thread.is_alive()
@@ -706,12 +808,16 @@ class Grabber:
                 # ela voltar, nao feche a camera/mss que outra captura ja' usa.
                 log("thread de captura H.264 nao encerrou a tempo")
                 with self._feeder_lock:
-                    self._feeder_gen += 1
-                self._cam = None
-                self._cam_output = None
-                self._mss = None
-        self._feeder = None
-        self._cap_owner = None
+                    if self._feeder is thread:
+                        self._feeder_gen += 1
+                        self._cam = None
+                        self._cam_output = None
+                        self._mss = None
+        # So' limpa se nenhuma captura nova assumiu nesse meio-tempo.
+        with self._feeder_lock:
+            if self._feeder is thread:
+                self._feeder = None
+                self._cap_owner = None
 
     def feeder_heartbeat(self) -> float:
         """Instante da ultima volta da thread de captura (para o vigia)."""
@@ -732,6 +838,34 @@ class Grabber:
         inteiro e poderia consumir so' metade dos quadros a 60 fps.
         """
         self._feeder_notify = callback
+
+    def clear_feeder_notify(self, callback) -> None:
+        """Desregistra o aviso so' se ele ainda for o desta conexao."""
+        if self._feeder_notify == callback:
+            self._feeder_notify = None
+
+    def cached_keyframe(
+        self,
+        width: int,
+        height: int,
+        max_age: float = KEY_CACHE_AGE,
+        codec: str = "h264",
+    ) -> tuple[list[bytes], bytes] | None:
+        """Ultimo IDR/IRAP + CSD, se ainda for recente, da resolucao e codec."""
+        cache = self._key_cache
+        if not cache:
+            return None
+        if time.monotonic() - cache["at"] > max_age:
+            return None
+        if abs(cache["width"] - width) > 2 or abs(cache["height"] - height) > 2:
+            return None
+        if cache.get("codec", "h264") != codec:
+            return None
+        csd = cache.get("csd")
+        packets = cache.get("packets")
+        if not csd or not packets:
+            return None
+        return list(packets), csd
 
     def latest_h264_frame(self) -> tuple[RawFrame | None, int]:
         with self._feeder_lock:
@@ -771,7 +905,14 @@ class Grabber:
             self._resume_pending = True
 
     async def encode_h264_frame(
-        self, raw: RawFrame, width: int, fps: int, bitrate: int, force_key: bool
+        self,
+        raw: RawFrame,
+        width: int,
+        fps: int,
+        bitrate: int,
+        force_key: bool,
+        low_latency: bool = False,
+        codec: str = "h264",
     ) -> VideoChunk:
         loop = asyncio.get_running_loop()
         return await loop.run_in_executor(
@@ -782,6 +923,8 @@ class Grabber:
             fps,
             bitrate,
             force_key,
+            low_latency,
+            codec,
         )
 
     def _feed_loop(self, gen: int, stop: threading.Event) -> None:
@@ -876,9 +1019,11 @@ class Grabber:
         """Forca a proxima captura H.264 a reabrir o encoder (troca de codec)."""
 
         def _drop() -> None:
+            self._key_cache = None
             if self._video is not None:
                 self._video.close()
                 self._video = None
+            self._video_codec = None
 
         try:
             self._enc_pool.submit(_drop).result(5)
@@ -1135,8 +1280,12 @@ class Grabber:
         fps: int,
         bitrate: int,
         force_key: bool,
+        low_latency: bool = False,
+        codec: str = "h264",
     ) -> VideoChunk:
         t0 = time.perf_counter()
+        codec = codec if codec in ("h264", "hevc") else "h264"
+        rotulo = "HEVC" if codec == "hevc" else "H.264"
         arr, is_bgr, mudou = raw.arr, raw.is_bgr, raw.changed
         if not mudou:
             if force_key and self._last_arr is not None:
@@ -1148,11 +1297,23 @@ class Grabber:
 
         if arr is None:
             return VideoChunk([], None, False, 0, 0, (time.perf_counter() - t0) * 1000.0)
-        if self.h264_name is None or h264 is None:
-            raise VideoUnavailable("encoder H.264 indisponivel")
+        nome_encoder = self.hevc_name if codec == "hevc" else self.h264_name
+        if nome_encoder is None or h264 is None:
+            raise VideoUnavailable(f"encoder {rotulo} indisponivel")
 
+        if (
+            self._video is not None
+            and self._video_codec is not None
+            and self._video_codec != codec
+        ):
+            # Sessao mudou de codec (HEVC <-> H.264): o stream antigo nao serve.
+            self._release_encoder()
+            self._key_cache = None
         if self._video is None:
-            self._video = h264.H264Stream(self.h264_name)
+            self._video = h264.H264Stream(nome_encoder, codec=codec)
+            self._video_codec = codec
+        elif self._video_codec is None:
+            self._video_codec = codec
 
         src_h, src_w = arr.shape[:2]
         out_w = width if 0 < width < src_w else src_w
@@ -1160,25 +1321,44 @@ class Grabber:
         out_h = int(round(src_h * out_w / max(1, src_w)))
         out_h -= out_h % 2
         if out_w < 16 or out_h < 16:
-            raise VideoUnavailable(f"resolucao H.264 invalida ({out_w}x{out_h})")
+            raise VideoUnavailable(f"resolucao de video invalida ({out_w}x{out_h})")
 
         try:
-            reconfigurou = self._video.configure(out_w, out_h, fps, bitrate)
+            reconfigurou = self._video.configure(
+                out_w, out_h, fps, bitrate, low_latency=low_latency
+            )
             if reconfigurou:
                 self.reset_cache()
             packets = self._video.encode(arr, is_bgr, force_key=force_key)
             if force_key:
-                # QSV com async_depth=2 devolve o IDR alguns quadros depois:
-                # repete o mesmo quadro ate' o keyframe sair (no maximo 3).
+                # QSV com async_depth=2 devolve o keyframe alguns quadros
+                # depois: repete o mesmo quadro ate' ele sair (no maximo 3).
                 for _ in range(3):
-                    if any(h264.is_keyframe(p) for p in packets):
+                    if any(h264.is_keyframe(p, codec) for p in packets):
                         break
                     packets += self._video.encode(arr, is_bgr, force_key=True)
         except Exception as exc:  # noqa: BLE001
-            raise VideoUnavailable(f"falha ao codificar H.264: {exc!r}") from exc
+            raise VideoUnavailable(f"falha ao codificar {rotulo}: {exc!r}") from exc
 
         csd = self._video.take_csd()
-        key = any(h264.is_keyframe(p) for p in packets)
+        key = any(h264.is_keyframe(p, codec) for p in packets)
+        if key:
+            # Guarda do IDR/IRAP em diante: o primeiro pacote pode ser um
+            # P-frame atrasado da fila assincrona do QSV, que nao serve de
+            # referencia.
+            idx = next(i for i, p in enumerate(packets) if h264.is_keyframe(p, codec))
+            csd_now = csd or self._video.current_csd()
+            if csd_now:
+                self._key_cache = {
+                    "packets": list(packets[idx:]),
+                    "csd": csd_now,
+                    "width": out_w,
+                    "height": out_h,
+                    "codec": codec,
+                    "at": time.monotonic(),
+                }
+        elif reconfigurou:
+            self._key_cache = None
         self.last_grab_ms = (time.perf_counter() - t0) * 1000.0
         return VideoChunk(
             packets, csd, key, out_w, out_h, self.last_grab_ms
@@ -1306,6 +1486,9 @@ class Conn:
         # Preenchido quando a autenticacao e' por chave/pareamento do aparelho;
         # permite derrubar a conexao na hora ao revogar.
         self.device_id: str | None = None
+        # IP de origem (preenchido em handle_client) e usado no bloqueio pelo
+        # PC e nos controles de confianca.
+        self.ip: str = ""
 
     async def send(self, mtype: int, payload: bytes = b"", *, drain: bool = True) -> None:
         async with self._lock:
@@ -1337,20 +1520,24 @@ class Conn:
 class Session:
     name: str = "celular"
     ip: str = ""
+    device_id: str = ""          # credencial de aparelho (vazio = conexao por PIN)
+    started_at: float = 0.0      # epoch do inicio (limite de duracao)
     width: int = 1600
     quality: int = 70
     fps: int = 30
     monitor: int = 1
-    video: str = "jpeg"          # "h264" ou "jpeg"
+    video: str = "jpeg"          # "h264", "hevc" ou "jpeg"
+    video_offers: tuple[str, ...] = ()  # codecs anunciados pelo app no HELLO
+    low_latency: bool = False    # perfil "Latencia minima" (encoder sem fila)
     bitrate: int = 4_000_000
+    preset_width: int = 0        # largura pedida pelo app (topo da escada)
     preset_fps: int = 30         # o que o app pediu (teto da adaptacao)
     preset_bitrate: int = 4_000_000
     rtt_ms: float = 0.0          # ultima latencia medida pelo app
     rtt_at: float = 0.0          # quando essa medida chegou
-    gov: "quality.LatencyGovernor" = field(
-        default_factory=lambda: quality.LatencyGovernor()
+    gov: "quality.QualityGovernor" = field(
+        default_factory=lambda: quality.QualityGovernor()
     )
-    auto_level: int = 0          # 0 = original; 1 = 720p60; 2 = 720p30
     monitors: list[dict] = field(default_factory=list)
     key_request: bool = False    # app pediu IDR (perda/reconexao do decoder)
     clip: bool = False           # app anunciou suporte a area de transferencia
@@ -1359,6 +1546,14 @@ class Session:
     audio: bool = False          # app pediu o som do PC nesta sessao
     audio_task: asyncio.Task | None = None
     macro_running: bool = False  # uma macro de cada vez por conexao
+    # Telemetria da janela de 1 s do MSG_STATS (zerada a cada envio).
+    stat_frames: int = 0
+    stat_bytes: int = 0
+    stat_encode_ms: float = 0.0
+
+    def __post_init__(self) -> None:
+        if self.preset_width <= 0:
+            self.preset_width = self.width
 
 
 def _clamp_int(value: object, default: int, low: int, high: int) -> int:
@@ -1407,12 +1602,41 @@ def _mod_list(value: object) -> list[str]:
     return limpos
 
 
-def _offers_h264(hello: dict) -> bool:
-    """O app anunciou suporte a H.264? (apps antigos nao mandam `video`)."""
+def _video_offers(hello: dict) -> tuple[str, ...]:
+    """Codecs de video anunciados pelo app no HELLO, sem duplicatas."""
     offered = hello.get("video")
     if not isinstance(offered, list):
-        return False
-    return any(str(item).strip().lower() == "h264" for item in offered)
+        return ()
+    codecs: list[str] = []
+    for item in offered:
+        if isinstance(item, str):
+            codec = item.strip().lower()
+            if codec in ("h264", "hevc", "jpeg") and codec not in codecs:
+                codecs.append(codec)
+    return tuple(codecs)
+
+
+def _offers_codec(hello: dict, codec: str) -> bool:
+    """O app anunciou suporte a este codec? (apps antigos nao mandam `video`)."""
+    return codec in _video_offers(hello)
+
+
+def _offers_h264(hello: dict) -> bool:
+    """O app anunciou suporte a H.264? (mantido para compatibilidade)."""
+    return _offers_codec(hello, "h264")
+
+
+def _selected_encoder(server: object, codec: str) -> str | None:
+    """Nome do encoder escolhido para o codec (ou None se indisponivel)."""
+    if codec == "hevc":
+        return getattr(server, "encoder_hevc", None)
+    if codec == "h264":
+        return getattr(server, "encoder", None)
+    return None
+
+
+def _codec_label(codec: str) -> str:
+    return "HEVC" if codec == "hevc" else "H.264"
 
 
 MOD_KEYS = ("ctrl", "alt", "shift", "win")
@@ -1492,23 +1716,50 @@ class Server:
         activity_cb=None,
         ready_cb=None,
         file_cb=None,
+        approval_cb=None,
+        trust_store: trust.TrustStore | None = None,
+        network_cb=None,
+        trusted_https: bool = False,
     ) -> None:
         self.args = args
         self.pin_record = pin_record
         self.limiter = limiter
         self.tls_enabled = tls_enabled
+        # True quando o contexto TLS tambem tem o certificado confiavel
+        # (Let's Encrypt via Tailscale) para o SNI do nome MagicDNS.
+        self.trusted_https = bool(trusted_https)
         self.grabber = Grabber(use_gpu=not args.no_gpu)
         self.grabber.monitor_index = args.monitor
-        # Encoder H.264: detectado uma vez, usado por todas as sessoes. Sem
-        # PyAV/encoder (ou com --video jpeg) o video continua em JPEG.
+        # Encoders de video: detectados uma vez, usados por todas as sessoes.
+        # Sem PyAV/encoder (ou com --video jpeg) o video continua em JPEG.
+        # `encoder` e' o H.264 (nome historico); `encoder_hevc` e' o opcional.
         self.encoder: str | None = None
-        if h264 is not None and getattr(args, "video", "auto") != "jpeg":
-            try:
-                self.encoder = h264.detect(getattr(args, "encoder", "auto"))
-            except Exception as exc:  # noqa: BLE001
-                log(f"aviso: deteccao do H.264 falhou ({exc!r})")
-                self.encoder = None
+        self.encoder_hevc: str | None = None
+        pref_video = str(getattr(args, "video", "auto") or "auto").strip().lower()
+        pref_encoder = str(getattr(args, "encoder", "auto") or "auto")
+        if h264 is not None and pref_video != "jpeg":
+            h264_pref = (
+                pref_encoder if pref_encoder in h264.ENCODER_CANDIDATES else "auto"
+            )
+            hevc_pref = (
+                pref_encoder
+                if pref_encoder in h264.HEVC_ENCODER_CANDIDATES
+                else "auto"
+            )
+            if pref_video in ("auto", "h264", "hevc"):
+                try:
+                    self.encoder = h264.detect(h264_pref, codec="h264")
+                except Exception as exc:  # noqa: BLE001
+                    log(f"aviso: deteccao do H.264 falhou ({exc!r})")
+                    self.encoder = None
+            if pref_video in ("auto", "hevc"):
+                try:
+                    self.encoder_hevc = h264.detect(hevc_pref, codec="hevc")
+                except Exception as exc:  # noqa: BLE001
+                    log(f"aviso: deteccao do HEVC falhou ({exc!r})")
+                    self.encoder_hevc = None
         self.grabber.h264_name = self.encoder
+        self.grabber.hevc_name = self.encoder_hevc
         self.mouse = wininput.Mouse()
         self.keyboard = wininput.Keyboard()
         # Instante da ultima entrada: usado so' para medir a latencia da
@@ -1517,6 +1768,10 @@ class Server:
         # Nome MagicDNS do Tailscale, se houver: preenchido uma vez no `run()`
         # e anunciado no `SCREEN` para o app oferecer um endereco estavel.
         self.dns_name = ""
+        # MACs das placas fisicas para Wake-on-LAN (opcional, nunca derruba o
+        # boot). Anunciados no SCREEN e na descoberta; quem manda o pacote
+        # magico e' o app na mesma rede.
+        self.wol_macs = wol.local_macs()
 
         self.tokens = tokens or security.PairingTokens(
             getattr(args, "pair_ttl", security.PAIR_TTL)
@@ -1526,6 +1781,13 @@ class Server:
         self.activity_cb = activity_cb
         self.ready_cb = ready_cb
         self._file_cb = file_cb
+        self.approval_cb = approval_cb
+        self.network_cb = network_cb
+        self.trust = trust_store or trust.TrustStore(TRUST_PATH)
+        self._approvals: dict[int, dict] = {}
+        self._approval_seq = 0
+        self._pending_sessions = 0
+        self._bg_tasks: set[asyncio.Task] = set()
         self._controls: dict[str, Conn] = {}
         # Canal de arquivos: socket proprio, com o proprio limite de banda.
         self.files = FileService(
@@ -1545,7 +1807,7 @@ class Server:
         self._beat = time.monotonic()
         self._beat_task: asyncio.Task | None = None
         self._vigia: stallwatch.StallWatchdog | None = None
-        self._sessions: dict[int, tuple[str, str, float]] = {}
+        self._sessions: dict[int, Session] = {}
         self._session_seq = 0
         # Conexoes autenticadas vivas (controle + canal de arquivos). Usado para
         # revogar um aparelho e encerrar a sessao aberta sem esperar o app sair.
@@ -1568,7 +1830,7 @@ class Server:
     def _activity_changed(self) -> None:
         """Atualiza o icone/notificacao do PC quando alguem conecta ou sai."""
         count = len(self._sessions)
-        nomes = ", ".join(sorted({name for name, _ip, _t in self._sessions.values()}))
+        nomes = ", ".join(sorted({s.name for s in self._sessions.values()}))
         if self.activity_cb is not None:
             try:
                 self.activity_cb(count, nomes)
@@ -1582,17 +1844,207 @@ class Server:
         else:
             _set_console_title(count, nomes)
 
-    def _session_started(self, name: str, ip: str) -> int:
+    def _session_started(self, session: Session) -> int:
         self._session_seq += 1
         key = self._session_seq
-        self._sessions[key] = (name, ip, time.time())
-        log(f">>> CONEXAO ATIVA: {name} ({ip}) | {len(self._sessions)} ativa(s)")
+        session.started_at = time.time()
+        self._sessions[key] = session
+        log(
+            f">>> CONEXAO ATIVA: {session.name} ({session.ip}) | "
+            f"{len(self._sessions)} ativa(s)"
+        )
         self._activity_changed()
         return key
 
     def _session_ended(self, key: int) -> None:
         self._sessions.pop(key, None)
         self._activity_changed()
+
+    # -------------------------------------------------------------- confianca
+
+    def _new_network_alert(self, name: str, device_id: str, ip: str) -> None:
+        """Avisa o dono do PC que um aparelho pareado veio de outra rede."""
+        info = {"name": name, "ip": ip, "device": device_id}
+        if self.network_cb is not None:
+            try:
+                self.network_cb(info)
+                return
+            except Exception as exc:  # noqa: BLE001 - aviso nunca derruba sessao
+                log(f"aviso: alerta de nova rede falhou ({exc!r})")
+        if self.tray is not None:
+            try:
+                self.tray.notify("Nova rede", f"{name} conectou de {ip}")
+            except Exception:  # noqa: BLE001
+                pass
+
+    async def _ask_approval(self, name: str, ip: str, device_id: str) -> str:
+        """Pede ao usuario do PC para aprovar a conexao (opt-in).
+
+        Devolve "approved", "denied", "timeout" ou "blocked". Sem interface
+        para perguntar (console/servidor sem janela, ou callback que falhou),
+        libera a conexao e registra no log: exigir aprovacao nao pode virar
+        um bloqueio silencioso quando a janela nao esta disponivel (fail-open).
+        """
+        cb = self.approval_cb
+        if cb is None:
+            log(
+                f"aprovacao indisponivel para {name} ({ip}); "
+                "conexao liberada (fail-open)"
+            )
+            return "approved"
+        loop = asyncio.get_running_loop()
+        self._approval_seq += 1
+        req_id = self._approval_seq
+        fut: asyncio.Future[bool] = loop.create_future()
+        info = {
+            "id": req_id,
+            "name": name,
+            "ip": ip,
+            "device": device_id or "",
+            "timeout": int(APPROVAL_TIMEOUT),
+        }
+        self._approvals[req_id] = {
+            "future": fut,
+            "name": name,
+            "ip": ip,
+            "device_id": device_id or "",
+        }
+        try:
+            cb(info)
+        except Exception as exc:  # noqa: BLE001
+            self._approvals.pop(req_id, None)
+            log(
+                f"falha ao pedir aprovacao no PC ({exc!r}); "
+                "conexao liberada (fail-open)"
+            )
+            return "approved"
+        try:
+            aprovado = bool(await asyncio.wait_for(fut, timeout=APPROVAL_TIMEOUT))
+        except asyncio.TimeoutError:
+            log(f"aprovacao no PC expirou para {name} ({ip})")
+            return "timeout"
+        finally:
+            self._approvals.pop(req_id, None)
+        if aprovado:
+            return "approved"
+        if self.trust.is_blocked(device_id, ip):
+            return "blocked"
+        return "denied"
+
+    def answer_approval(
+        self,
+        req_id: int,
+        approved: bool,
+        *,
+        trust_it: bool = True,
+        block: bool = False,
+    ) -> bool:
+        """Resposta da janela do PC a um pedido de aprovacao pendente."""
+        try:
+            key = int(req_id)
+        except (TypeError, ValueError):
+            return False
+        entry = self._approvals.get(key)
+        if entry is None:
+            return False
+        device_id = entry["device_id"]
+        ip = entry["ip"]
+        if block:
+            self.trust.block(device_id, ip)
+            self.trust.revoke_trust(device_id, ip)
+            approved = False
+        elif approved and trust_it:
+            self.trust.grant_trust(device_id, ip)
+        fut = entry["future"]
+        if not fut.done():
+            fut.set_result(bool(approved))
+        if block:
+            self._disconnect_matching(device_id, ip)
+        return True
+
+    def _disconnect_matching(self, device_id: str, ip: str) -> int:
+        alvo = [
+            conn
+            for conn in self._live
+            if (device_id and conn.device_id == device_id)
+            or (ip and conn.ip == ip)
+        ]
+        for conn in alvo:
+            self._reject_and_close(conn, "acesso bloqueado no PC")
+        return len(alvo)
+
+    def _reject_and_close(self, conn: Conn, reason: str) -> None:
+        async def _close() -> None:
+            try:
+                await asyncio.wait_for(
+                    conn.send_json(MSG_INFO, {"error": reason}), timeout=2.0
+                )
+            except Exception:  # noqa: BLE001
+                pass
+            conn.close()
+
+        try:
+            task = asyncio.create_task(_close())
+        except RuntimeError:
+            conn.close()
+            return
+        self._bg_tasks.add(task)
+        task.add_done_callback(self._bg_tasks.discard)
+
+    def block_connection(
+        self, device_id: str, ip: str, *, minutes: int | None = None
+    ) -> float:
+        """Bloqueia o aparelho/IP no PC e derruba conexoes e aprovacoes ativas."""
+        expiry = self.trust.block(device_id, ip, minutes=minutes)
+        self.trust.revoke_trust(device_id, ip)
+        # Pedidos de aprovacao pendentes do mesmo aparelho/IP sao negados.
+        for entry in list(self._approvals.values()):
+            if (device_id and entry["device_id"] == device_id) or (
+                ip and entry["ip"] == ip
+            ):
+                fut = entry["future"]
+                if not fut.done():
+                    fut.set_result(False)
+        fechadas = self._disconnect_matching(device_id, ip)
+        minutos = max(1, int(round((expiry - time.time()) / 60.0)))
+        alvo = device_id or ip
+        log(
+            f"bloqueado no PC: {alvo} por {minutos} min "
+            f"({fechadas} conexao(oes) encerrada(s))"
+        )
+        return expiry
+
+    async def _session_limit_watch(
+        self, key: int, conn: Conn, session: Session
+    ) -> None:
+        """Encerra a sessao quando passa do limite de duracao configurado."""
+        try:
+            minutos = float(self.trust.session_minutes or 0)
+        except (TypeError, ValueError):
+            minutos = 0.0
+        if minutos <= 0:
+            return
+        restante = session.started_at + minutos * 60.0 - time.time()
+        if restante > 0:
+            try:
+                await asyncio.sleep(restante)
+            except asyncio.CancelledError:
+                return
+        log(
+            f"limite de duracao atingido: {session.name} ({session.ip}) "
+            f"apos {minutos:g} min"
+        )
+        try:
+            await asyncio.wait_for(
+                conn.send_json(
+                    MSG_INFO,
+                    {"error": "limite de duracao da sessao atingido no PC"},
+                ),
+                timeout=2.0,
+            )
+        except Exception:  # noqa: BLE001
+            pass
+        conn.close()
 
     def _set_warning(self, kind: str | None) -> None:
         """Muda o aviso global; cada stream envia o novo estado uma vez."""
@@ -1694,6 +2146,12 @@ class Server:
         if bind not in ("0.0.0.0", "::", ""):
             return bind
         ips = local_ips()
+        # Modo viagem: o celular esta' fora de casa, entao o QR precisa
+        # apontar para o IP do Tailscale (o unico aceito pela politica).
+        if self.trust.travel_mode:
+            for ip in ips:
+                if trust.is_tailscale_ip(ip):
+                    return ip
         # Prefere um IP de LAN privado; Tailscale (100.64/10) fica por ultimo
         # porque o QR normalmente e lido com o celular na mesma rede Wi-Fi.
         for ip in ips:
@@ -1753,8 +2211,13 @@ class Server:
         """Sessoes ativas (para a janela do PC)."""
         agora = time.time()
         return [
-            {"name": nome, "ip": ip, "seconds": int(max(0, agora - inicio))}
-            for nome, ip, inicio in self._sessions.values()
+            {
+                "name": s.name,
+                "ip": s.ip,
+                "seconds": int(max(0, agora - s.started_at)),
+                "device_id": s.device_id,
+            }
+            for s in self._sessions.values()
         ]
 
     def print_devices(self) -> None:
@@ -1792,6 +2255,7 @@ class Server:
         quantidade = len(self.devices.all())
         self.devices.clear()
         self.tokens.clear()
+        self.trust.clear_networks()
         fechadas = self.disconnect_all()
         log(
             f"{quantidade} aparelho(s) pareado(s) esquecido(s); "
@@ -1872,6 +2336,24 @@ class Server:
         out_h = max(16, cls._even(int(round(src_h * out_w / src_w))))
         return out_w, out_h
 
+    def _choose_video(self, pref: str, offers: tuple[str, ...]) -> str:
+        """Codec inicial: HEVC quando app/servidor aceitam, senao H.264/JPEG."""
+        pref = str(pref or "auto").strip().lower()
+        if pref == "jpeg":
+            return "jpeg"
+        tem_h264 = _selected_encoder(self, "h264") is not None
+        tem_hevc = _selected_encoder(self, "hevc") is not None
+        if pref == "h264":
+            return "h264" if tem_h264 and "h264" in offers else "jpeg"
+        # auto (e hevc, que tambem aceita cair para H.264): o HEVC so' e'
+        # escolhido se o app anunciou "hevc" e existe encoder na maquina.
+        if pref in ("auto", "hevc"):
+            if tem_hevc and "hevc" in offers:
+                return "hevc"
+            if tem_h264 and "h264" in offers:
+                return "h264"
+        return "jpeg"
+
     def _screen_payload(
         self, session: Session, monitors: list[dict], *, auto: bool = False
     ) -> dict:
@@ -1900,7 +2382,7 @@ class Server:
             "monitors": max(0, len(monitors) - 1),
             "tls": self.tls_enabled,
             "codec": session.video,
-            "encoder": self.encoder or "",
+            "encoder": _selected_encoder(self, session.video) or "",
             "fps": session.fps,
             "bitrate": session.bitrate,
             "vw": view_w,
@@ -1932,6 +2414,10 @@ class Server:
             # Nome estavel no Tailscale (`<maquina>.<tailnet>.ts.net`). App novo
             # guarda e oferece para conectar; app antigo ignora a chave.
             payload["dns"] = self.dns_name
+        macs_wol = getattr(self, "wol_macs", None) or []
+        if macs_wol:
+            # MACs para Wake-on-LAN. Chave opcional: app/servidor antigo ignora.
+            payload["wol_macs"] = list(macs_wol)
         return payload
 
     def _detect_dns(self) -> str:
@@ -2066,29 +2552,47 @@ class Server:
             pass
 
     async def stream(self, conn: Conn, session: Session) -> None:
-        """Escolhe H.264 ou JPEG e mantem o video ate' a conexao cair.
+        """Escolhe H.264/HEVC ou JPEG e mantem o video ate' a conexao cair.
 
-        Se o encoder H.264 falhar no meio da sessao (driver/GPU), a sessao cai
-        automaticamente para JPEG e o app e' avisado por SCREEN.
+        Se o encoder falhar no meio da sessao (driver/GPU), a sessao cai
+        automaticamente: HEVC tenta H.264 (se o app suportar) e depois JPEG;
+        H.264 vai para JPEG. O app e' avisado por SCREEN.
         """
         while True:
             # UAC: o quadro vem do agente em JPEG, mesmo que o app tenha
-            # escolhido H.264. Ao voltar ao desktop normal, o codec preferido
-            # e' retomado (o encoder recebe um keyframe novo).
+            # escolhido H.264/HEVC. Ao voltar ao desktop normal, o codec
+            # preferido e' retomado (o encoder recebe um keyframe novo).
             if self.secure is not None and self.secure.video_active():
                 await self._stream_jpeg(conn, session, force_secure=True)
                 continue
-            if session.video == "h264" and self.encoder is not None:
+            codec = session.video
+            if codec in ("h264", "hevc") and _selected_encoder(self, codec) is not None:
                 try:
                     await self._stream_h264(conn, session)
                 except VideoUnavailable as exc:
-                    log(f"video H.264 falhou ({exc}); continuando em JPEG")
-                    session.video = "jpeg"
+                    rotulo = _codec_label(codec)
+                    # HEVC e' opcional: se falhou, tenta H.264 antes do JPEG.
+                    proximo = "jpeg"
+                    if (
+                        codec == "hevc"
+                        and "h264" in session.video_offers
+                        and _selected_encoder(self, "h264") is not None
+                    ):
+                        proximo = "h264"
+                    if proximo == "h264":
+                        log(f"video {rotulo} falhou ({exc}); tentando H.264")
+                    else:
+                        log(f"video {rotulo} falhou ({exc}); continuando em JPEG")
+                    session.video = proximo
+                    try:
+                        await self.grabber.stop_feeder_now()
+                    except Exception:  # noqa: BLE001 - segue no fallback de qualquer jeito
+                        pass
                     try:
                         await asyncio.wait_for(
                             asyncio.to_thread(self.grabber.invalidate_video), timeout=6.0
                         )
-                    except Exception:  # noqa: BLE001 - segue em JPEG de qualquer jeito
+                    except Exception:  # noqa: BLE001 - segue de qualquer jeito
                         pass
                     try:
                         await conn.send_json(
@@ -2099,7 +2603,7 @@ class Server:
                     except (ConnectionError, OSError):
                         return
                     continue
-                # Saiu do loop H.264: o app pediu JPEG (`{"t":"r","video":"jpeg"}`).
+                # Saiu do loop de video: o app pediu outro codec/JPEG.
                 continue
             await self._stream_jpeg(conn, session)
 
@@ -2146,8 +2650,10 @@ class Server:
             ):
                 # O UAC terminou: o dispatcher retoma o codec preferido.
                 return
-            if not force_secure and session.video == "h264" and self.encoder is not None:
-                # O app pediu H.264: volta para o dispatcher de codec.
+            if not force_secure and session.video in ("h264", "hevc") and (
+                _selected_encoder(self, session.video) is not None
+            ):
+                # O app pediu H.264/HEVC: volta para o dispatcher de codec.
                 return
             t0 = time.perf_counter()
             # O preset pode mudar em tempo real (`{"t":"r","fps":...}`): reler
@@ -2242,6 +2748,8 @@ class Server:
 
             if jpeg is not None and (changed or now - last_sent >= KEEPALIVE):
                 await conn.send(MSG_VIDEO, struct.pack(">HH", nx, ny) + jpeg, drain=drain)
+                session.stat_frames += 1
+                session.stat_bytes += len(jpeg)
                 last_sent = now
                 frames += 1
 
@@ -2262,9 +2770,11 @@ class Server:
             await asyncio.sleep(wait if wait > 0 else 0.01)
 
     async def _stream_h264(self, conn: Conn, session: Session) -> None:
-        """Video H.264: captura sobreposta ao encode, sempre no quadro mais novo."""
+        """Video H.264/HEVC: captura sobreposta ao encode, sempre no quadro mais novo."""
+        codec = session.video if session.video in ("h264", "hevc") else "h264"
+        rotulo = _codec_label(codec)
+        encoder_name = _selected_encoder(self, codec) or "auto"
         interval = 1.0 / max(1, session.fps)
-        last_cursor: tuple[int, int] | None = None
         frames = 0
         mark = time.perf_counter()
         congested = False
@@ -2279,29 +2789,20 @@ class Server:
         # nunca sai do lugar (tela congelada no ultimo quadro).
         resend_csd = True
 
-        # Experimento 1080p60: se o trabalho nao caber no intervalo, cai para
-        # 720p60 e depois para 720p30. Duas janelas de 2 s evitam reacao a um
-        # pico isolado. Nao conta frames pulados por rede (isso nao e' encoder).
+        # Adaptacao automatica: duas janelas de 2 s evitam reagir a um pico
+        # isolado. O custo do encoder, a vazao medida e o backlog entram junto
+        # com o RTT no mesmo governador (escada de resolucao antes dos fps).
         janela = time.perf_counter()
         janela_frames = 0
+        janela_bytes = 0
         janela_work = 0.0
         janela_congestionada = False
-        strikes = 0
         ultimo_pacote = time.perf_counter()
 
         log(
-            f"video H.264: {self.encoder} | {session.width}px "
+            f"video {rotulo}: {encoder_name} | {session.width}px "
             f"{session.fps}fps {session.bitrate // 1000} kbps"
         )
-        try:
-            # O pool de captura pode estar preso num encode que nao voltou
-            # (troca para o desktop seguro). O limite evita congelar a tela.
-            await asyncio.wait_for(self.grabber.prepare_h264_capture(), timeout=5.0)
-        except TimeoutError as exc:
-            raise VideoUnavailable("thread de captura nao subiu a tempo") from exc
-        except Exception as exc:  # noqa: BLE001 - sem a thread, cai para JPEG
-            raise VideoUnavailable(f"captura em thread falhou: {exc!r}") from exc
-
         # Consome o quadro mais novo deixado pela thread de captura. Se ela ja'
         # tiver capturado outro durante o encode, o antigo e' descartado: o
         # atraso nunca acumula e captura/encode ficam sobrepostos.
@@ -2316,11 +2817,54 @@ class Server:
                 # Loop fechado: a conexao ja' caiu.
                 pass
 
-        self.grabber.set_feeder_notify(_novo_quadro)
+        # Reconexao instantanea: a captura H.264 fica viva por um tempo de
+        # graca depois que a conexao cai (release no finally).
+        await self.grabber.acquire_h264_feeder()
         try:
+            # O pool de captura pode estar preso num encode que nao voltou
+            # (troca para o desktop seguro). O limite evita congelar a tela.
+            try:
+                await asyncio.wait_for(
+                    self.grabber.prepare_h264_capture(), timeout=5.0
+                )
+            except TimeoutError as exc:
+                raise VideoUnavailable(
+                    "thread de captura nao subiu a tempo"
+                ) from exc
+            except Exception as exc:  # noqa: BLE001 - sem a thread, cai para JPEG
+                raise VideoUnavailable(f"captura em thread falhou: {exc!r}") from exc
+
+            self.grabber.set_feeder_notify(_novo_quadro)
+
+            # Primeiro quadro instantaneo: se o encoder rodou ha' pouco, manda
+            # o ultimo IDR + SPS/PPS guardados antes de pedir um IDR novo. O
+            # app mostra a imagem na hora e o decoder se alinha no keyframe
+            # fresco que vem em seguida (os P-frames velhos sao descartados).
+            if session.monitors:
+                cached = None
+                try:
+                    mon = session.monitors[session.monitor]
+                    vw, vh = self._target_size(session, mon)
+                    cached = self.grabber.cached_keyframe(vw, vh, codec=codec)
+                except Exception:  # noqa: BLE001 - cache e' opcional
+                    cached = None
+                if cached is not None and h264 is not None:
+                    packets, csd = cached
+                    nx, ny = self._cursor_norm(self.grabber.bbox)
+                    await conn.send(
+                        MSG_VIDEO_CONFIG,
+                        h264.csd_for(vw, vh, csd, codec=codec),
+                        drain=False,
+                    )
+                    header = struct.pack(">HHB", nx, ny, 1)
+                    for pacote in packets:
+                        await conn.send(MSG_VIDEO_H264, header + pacote, drain=False)
+                    resend_csd = False
+                    ultimo_pacote = time.perf_counter()
+
             while True:
-                if session.video != "h264":
-                    # O app pediu JPEG: sai para o dispatcher trocar de codec.
+                if session.video != codec:
+                    # O app pediu outro codec/JPEG: sai para o dispatcher trocar.
                     return
                 if self.secure is not None and self.secure.video_active():
                     # UAC: o dispatcher passa a usar os quadros do agente.
@@ -2361,15 +2905,8 @@ class Server:
                 if raw is None or seq == last_seq:
                     # Nao ha' quadro novo ainda: espera o aviso da thread de
                     # captura em vez de dormir um intervalo inteiro (a 60 fps
-                    # isso consumiria so' metade dos quadros).
-                    nx, ny = self._cursor_norm(self.grabber.bbox)
-                    if last_cursor != (nx, ny):
-                        await conn.send(
-                            MSG_CURSOR,
-                            struct.pack(">HH", nx, ny),
-                            drain=conn.backlog() < FLOW_LOW_BYTES,
-                        )
-                        last_cursor = (nx, ny)
+                    # isso consumiria so' metade dos quadros). O cursor tem
+                    # task propria (`cursor_loop`), entao nao depende disto.
                     frame_event.clear()
                     raw, seq = self.grabber.latest_h264_frame()
                     if raw is None or seq == last_seq:
@@ -2406,19 +2943,22 @@ class Server:
                 last_seq = seq
 
                 nx, ny = self._cursor_norm(self.grabber.bbox)
-                drain = conn.backlog() < FLOW_LOW_BYTES
-                if last_cursor != (nx, ny):
-                    await conn.send(MSG_CURSOR, struct.pack(">HH", nx, ny), drain=drain)
-                    last_cursor = (nx, ny)
 
                 if not raw.changed and not force_key:
                     # Tela parada e sem keyframe pendente: nao ha' o que codificar.
                     continue
 
+                pediu_key = force_key
                 try:
                     chunk = await asyncio.wait_for(
                         self.grabber.encode_h264_frame(
-                            raw, session.width, session.fps, session.bitrate, force_key
+                            raw,
+                            session.width,
+                            session.fps,
+                            session.bitrate,
+                            force_key,
+                            low_latency=session.low_latency,
+                            codec=codec,
                         ),
                         timeout=CAPTURE_TIMEOUT,
                     )
@@ -2428,11 +2968,34 @@ class Server:
                     erros_encode += 1
                     if erros_encode >= 3:
                         raise VideoUnavailable(
-                            "encoder H.264 parou de responder"
+                            f"encoder {rotulo} parou de responder"
                         ) from None
                     force_key = True
                     continue
                 erros_encode = 0
+                if pediu_key:
+                    # A fila assincrona do encoder (QSV) pode devolver P-frames
+                    # da sequencia antiga antes do IDR novo. Quem acabou de
+                    # (re)conectar nao tem essas referencias: descarta ate' o
+                    # keyframe chegar (continua pedindo).
+                    key_idx = None
+                    if h264 is not None:
+                        for i, pacote in enumerate(chunk.packets):
+                            if h264.is_keyframe(pacote, codec):
+                                key_idx = i
+                                break
+                    if key_idx is None:
+                        force_key = True
+                        continue
+                    if key_idx > 0 or not chunk.keyframe:
+                        chunk = VideoChunk(
+                            chunk.packets[key_idx:],
+                            chunk.csd,
+                            True,
+                            chunk.width,
+                            chunk.height,
+                            chunk.work_ms,
+                        )
                 force_key = False
 
                 csd = chunk.csd
@@ -2441,7 +3004,7 @@ class Server:
                 if csd is not None and h264 is not None and chunk.width >= 16:
                     await conn.send(
                         MSG_VIDEO_CONFIG,
-                        h264.csd_for(chunk.width, chunk.height, csd),
+                        h264.csd_for(chunk.width, chunk.height, csd, codec=codec),
                         drain=False,
                     )
                     resend_csd = False
@@ -2461,19 +3024,29 @@ class Server:
                         log(f"resposta a entrada: {atraso:.0f} ms ({self.grabber.backend})")
                         self._input_at = 0.0
                     ultimo_pacote = agora_pacote
+                    bytes_bloco = sum(len(p) for p in chunk.packets)
                     header = struct.pack(">HHB", nx, ny, 1 if chunk.keyframe else 0)
                     for pacote in chunk.packets:
                         await conn.send(MSG_VIDEO_H264, header + pacote, drain=False)
                     frames += len(chunk.packets)
+                    session.stat_frames += 1
+                    session.stat_bytes += bytes_bloco
+                    if session.stat_encode_ms <= 0:
+                        session.stat_encode_ms = chunk.work_ms
+                    else:
+                        session.stat_encode_ms = (
+                            session.stat_encode_ms * 0.8 + chunk.work_ms * 0.2
+                        )
 
                     janela_frames += 1
+                    janela_bytes += bytes_bloco
                     janela_work += chunk.work_ms
 
                     if frames >= 120:
                         elapsed = time.perf_counter() - mark
-                        kb = sum(len(p) for p in chunk.packets) / 1024
+                        kb = bytes_bloco / 1024
                         log(
-                            f"video H.264: {frames / max(elapsed, 0.001):4.1f} fps "
+                            f"video {rotulo}: {frames / max(elapsed, 0.001):4.1f} fps "
                             f"| {chunk.width}x{chunk.height} "
                             f"| {self.grabber.backend} "
                             f"| {chunk.work_ms:4.1f} ms | {kb:5.1f} KB/bloco"
@@ -2481,80 +3054,99 @@ class Server:
                         frames = 0
                         mark = time.perf_counter()
 
-                # ---- adaptacao automatica (so em 60 fps acima de 720p)
+                # ---- adaptacao automatica (RTT, vazao medida e custo)
                 agora = time.perf_counter()
-                if agora - janela >= 2.0:
-                    # Latencia medida no app (RTT do ping). Sem medida recente
-                    # fica None e a congestao local vale como sinal.
-                    rtt = None
-                    if session.rtt_at and agora - session.rtt_at <= 6.0:
-                        rtt = session.rtt_ms
-                    comando = session.gov.feed(rtt, congested=janela_congestionada)
-                    if comando:
-                        fps_alvo, bit_alvo = quality.target(
-                            session.preset_fps,
-                            session.preset_bitrate,
-                            session.gov.step,
-                        )
-                        if session.auto_level >= 2:
-                            # O encoder ja' pediu 30 fps: a latencia nao sobe isso.
-                            fps_alvo = min(fps_alvo, 30)
-                        if (fps_alvo, bit_alvo) != (session.fps, session.bitrate):
-                            mudou_fps = fps_alvo != session.fps
-                            session.fps, session.bitrate = fps_alvo, bit_alvo
-                            interval = 1.0 / max(1, session.fps)
-                            force_key = True
-                            sinal = f"{rtt:.0f} ms" if rtt else "rede congestionada"
-                            log(
-                                f"video: latencia {sinal}; degrau "
-                                f"{session.gov.step} = {session.fps} fps "
-                                f"{session.bitrate // 1000} kbps"
-                            )
-                            # So' avisa no app quando algo visivel muda.
-                            self._send_screen(conn, session, auto=mudou_fps)
-                    janela_congestionada = False
-
+                duracao_janela = agora - janela
+                if duracao_janela >= 2.0:
+                    # Custo de captura/encode: se o maior dos dois nao cabe no
+                    # intervalo, o governador desce a escada de resolucao (e o
+                    # fps so' depois do ultimo degrau).
+                    custo_alto = False
                     if janela_frames > 0:
                         media = janela_work / janela_frames
-                        # Captura e encode agora correm em paralelo: o custo do
-                        # quadro e' o maior dos dois, nao a soma.
                         media = max(media, self.grabber.last_capture_ms)
                         # margem de 10%: 1080p60 nesta classe de maquina fica em
                         # 9-17 ms sem escala e estoura com frequencia.
-                        ruim = media > interval * 1000.0 * 0.90
-                        if ruim:
-                            strikes += 1
-                        else:
-                            strikes = 0
-                    pode_cair = session.fps >= 60 and (
-                        session.width > 1280 or session.auto_level == 1
-                    ) and session.auto_level < 2
-                    if strikes >= 2 and pode_cair:
-                        if session.auto_level == 0:
-                            session.width = 1280
-                            session.bitrate = 6_000_000
-                            session.auto_level = 1
-                            destino = "720p60"
-                        else:
-                            session.fps = 30
-                            session.bitrate = 4_000_000
-                            session.auto_level = 2
-                            destino = "720p30"
-                        # Nova base: a latencia escala a partir daqui.
-                        session.preset_bitrate = session.bitrate
-                        session.preset_fps = session.fps
-                        session.gov.reset()
-                        interval = 1.0 / max(1, session.fps)
-                        strikes = 0
-                        force_key = True
-                        log(f"video: nao acompanhou 60 fps; caindo para {destino}")
-                        self._send_screen(conn, session, auto=True)
+                        custo_alto = media > interval * 1000.0 * 0.90
+                    # Vazao medida (bytes de video realmente enviados / tempo).
+                    # So' vale com video de verdade: tela parada gera poucos
+                    # quadros e nao diz nada sobre a capacidade da rede.
+                    vazao_kbps: float | None = None
+                    minimo_frames = max(
+                        2, int(max(1, session.fps) * duracao_janela * 0.3)
+                    )
+                    if janela_frames >= minimo_frames:
+                        vazao_kbps = (
+                            janela_bytes
+                            * 8.0
+                            / max(duracao_janela, 0.001)
+                            / 1000.0
+                        )
+                    # Latencia medida no app (RTT do ping). Sem medida recente
+                    # fica None e congestao/custo local valem como sinal.
+                    rtt = None
+                    if session.rtt_at and agora - session.rtt_at <= 6.0:
+                        rtt = session.rtt_ms
+                    comando = session.gov.feed(
+                        rtt,
+                        congested=janela_congestionada,
+                        cost_high=custo_alto,
+                        throughput_kbps=vazao_kbps,
+                        preset_width=session.preset_width,
+                        preset_fps=session.preset_fps,
+                        preset_bitrate=session.preset_bitrate,
+                    )
+                    if comando:
+                        larg_alvo, fps_alvo, bit_alvo = session.gov.plan(
+                            session.preset_width,
+                            session.preset_fps,
+                            session.preset_bitrate,
+                        )
+                        if (larg_alvo, fps_alvo, bit_alvo) != (
+                            session.width,
+                            session.fps,
+                            session.bitrate,
+                        ):
+                            mudou_visivel = (
+                                larg_alvo != session.width
+                                or fps_alvo != session.fps
+                            )
+                            session.width = larg_alvo
+                            session.fps = fps_alvo
+                            session.bitrate = bit_alvo
+                            interval = 1.0 / max(1, session.fps)
+                            force_key = True
+                            if rtt is not None:
+                                sinal = f"latencia {rtt:.0f} ms"
+                            elif custo_alto:
+                                sinal = "custo alto"
+                            else:
+                                sinal = "rede congestionada"
+                            if vazao_kbps is not None:
+                                sinal += f", vazao {vazao_kbps:.0f} kbps"
+                            log(
+                                f"video: {sinal}; nivel {session.gov.rung} "
+                                f"= {session.width}px {session.fps} fps "
+                                f"{session.bitrate // 1000} kbps"
+                            )
+                            # So' avisa no app quando algo visivel muda.
+                            self._send_screen(conn, session, auto=mudou_visivel)
                     janela = agora
                     janela_frames = 0
+                    janela_bytes = 0
                     janela_work = 0.0
+                    janela_congestionada = False
         finally:
-            self.grabber.set_feeder_notify(None)
-            await self.grabber.stop_h264_feeder()
+            self.grabber.clear_feeder_notify(_novo_quadro)
+            # Troca para JPEG/UAC encerra na hora (o pool/GDI precisa da
+            # camera); queda de conexao mantem a captura viva pela graca para
+            # a reconexao sair no primeiro quadro.
+            keep_alive = session.video == codec and not (
+                self.secure is not None and self.secure.video_active()
+            )
+            await self.grabber.release_h264_feeder(
+                FEEDER_GRACE if keep_alive else 0.0
+            )
 
     def _send_screen(self, conn: Conn, session: Session, *, auto: bool = False) -> None:
         """Agenda o SCREEN (a conexao ja existe); nao segura o loop de video."""
@@ -2580,6 +3172,89 @@ class Server:
             pass
 
     # -------------------------------------------------------------- entrada
+
+    async def cursor_loop(self, conn: Conn, session: Session) -> None:
+        """Envia a posicao do cursor independente dos quadros de video.
+
+        O cabecalho de VIDEO/VIDEO_H264 ja leva o cursor no instante do quadro,
+        mas a 30 fps (ou com a tela parada) isso prende o ponteiro ao ritmo do
+        video. Esta task a ~60 Hz faz o cursor responder ao dedo na hora, sem
+        esperar o proximo quadro. So envia quando a posicao muda.
+        """
+        last: tuple[int, int] | None = None
+        while True:
+            try:
+                if self.secure is not None and self.secure.video_active():
+                    bbox = wininput.virtual_bounds()
+                else:
+                    bbox = self.grabber.bbox
+                pos: tuple[int, int] | None = self._cursor_norm(bbox)
+            except Exception:  # noqa: BLE001 - cursor nunca derruba a sessao
+                pos = None
+            if pos is not None and pos != last:
+                try:
+                    await conn.send(
+                        MSG_CURSOR, struct.pack(">HH", pos[0], pos[1]), drain=False
+                    )
+                except (ConnectionError, OSError):
+                    return
+                except Exception:  # noqa: BLE001
+                    return
+                last = pos
+            await self._sleep_until(time.perf_counter() + 1.0 / 60)
+
+    def _stats_payload(self, conn: Conn, session: Session, dt: float) -> dict:
+        """Monta o MSG_STATS e zera os contadores da janela."""
+        now = time.perf_counter()
+        frames = session.stat_frames
+        nbytes = session.stat_bytes
+        session.stat_frames = 0
+        session.stat_bytes = 0
+        rtt = -1.0
+        if session.rtt_at and now - session.rtt_at <= 6.0:
+            rtt = float(session.rtt_ms)
+        try:
+            cap_ms = float(self.grabber.last_capture_ms)
+            grab_ms = float(self.grabber.last_grab_ms)
+        except Exception:  # noqa: BLE001
+            cap_ms = 0.0
+            grab_ms = 0.0
+        try:
+            monitors = self.grabber.monitors_cached()
+            index = session.monitor
+            mon = monitors[index] if 0 <= index < len(monitors) else None
+            vw, vh = self._target_size(session, mon) if mon else (0, 0)
+        except Exception:  # noqa: BLE001
+            vw, vh = 0, 0
+        return {
+            "fps": round(frames / dt, 1),
+            "target": session.fps,
+            "kbps": round(nbytes * 8 / dt / 1000.0, 1),
+            "bitrate": session.bitrate,
+            "enc_ms": round(session.stat_encode_ms, 2),
+            "cap_ms": round(cap_ms, 2),
+            "grab_ms": round(grab_ms, 2),
+            "queue": conn.backlog(),
+            "rtt": round(rtt, 1),
+            "codec": session.video,
+            "enc": _selected_encoder(self, session.video) or "",
+            "w": vw,
+            "h": vh,
+        }
+
+    async def stats_loop(self, conn: Conn, session: Session) -> None:
+        """Envia MSG_STATS a cada segundo para o HUD de diagnostico do app."""
+        last_at = time.perf_counter()
+        while True:
+            await asyncio.sleep(1.0)
+            now = time.perf_counter()
+            dt = max(0.001, now - last_at)
+            last_at = now
+            payload = self._stats_payload(conn, session, dt)
+            try:
+                await conn.send_json(MSG_STATS, payload, drain=False)
+            except (ConnectionError, OSError):
+                return
 
     async def input_loop(self, conn: Conn, session: Session) -> None:
         while True:
@@ -2741,35 +3416,58 @@ class Server:
                 if tarefa is not None:
                     tarefa.cancel()
         elif kind == "r":  # reconfigurar qualidade/tamanho/fps/bitrate/codec
+            mudou_preset = False
             if "width" in msg:
                 session.width = _clamp_int(msg["width"], session.width, 320, 2560)
+                session.preset_width = session.width
+                mudou_preset = True
             if "quality" in msg:
                 session.quality = _clamp_int(msg["quality"], session.quality, 20, 95)
             if "fps" in msg:
                 session.fps = _clamp_int(msg["fps"], session.fps, 5, 60)
                 session.preset_fps = session.fps
+                mudou_preset = True
             if "bitrate" in msg:
                 session.bitrate = _clamp_int(
                     msg["bitrate"], session.bitrate, 500_000, 20_000_000
                 )
                 session.preset_bitrate = session.bitrate
+                mudou_preset = True
             novo_video = None
             if "video" in msg:
                 escolha = str(msg["video"]).strip().lower()
-                if escolha not in ("h264", "jpeg"):
+                if escolha not in ("h264", "hevc", "jpeg"):
                     escolha = ""
-                if escolha == "h264" and self.encoder is None:
+                if escolha == "h264" and _selected_encoder(self, "h264") is None:
+                    escolha = "jpeg"
+                if escolha == "hevc" and (
+                    _selected_encoder(self, "hevc") is None
+                    or "hevc" not in session.video_offers
+                ):
+                    # HEVC nunca vai para app que nao anunciou suporte no HELLO.
                     escolha = "jpeg"
                 if escolha and escolha != session.video:
                     session.video = escolha
                     novo_video = escolha
-            # Troca de preset pelo usuario: volta ao topo da adaptacao (custo e
-            # latencia), com o novo preset como teto.
-            session.auto_level = 0
-            session.gov.reset()
-            session.fps, session.bitrate = quality.target(
-                session.preset_fps, session.preset_bitrate, 0
-            )
+                    mudou_preset = True
+            if "low_latency" in msg:
+                session.low_latency = bool(msg["low_latency"])
+            elif "latency" in msg:
+                perfil = str(msg["latency"]).strip().lower()
+                if perfil in ("min", "minimum", "low"):
+                    session.low_latency = True
+                elif perfil in ("normal", "off", "default"):
+                    session.low_latency = False
+            # Troca de preset pelo usuario: volta ao topo da escada (custo e
+            # latencia), com o novo preset como teto. Ajuste so' do perfil de
+            # latencia (sem preset novo) nao derruba a resolucao conquistada.
+            if mudou_preset:
+                session.gov.reset()
+                session.width, session.fps, session.bitrate = session.gov.plan(
+                    session.preset_width,
+                    session.preset_fps,
+                    session.preset_bitrate,
+                )
             # Pede um keyframe ja' na proxima captura. O encoder le a nova
             # resolucao/codec dentro de `capture_h264`; sem isso, com a tela
             # parada ele nao reconfigura e o app continua exibindo o ultimo
@@ -2778,7 +3476,8 @@ class Server:
             log(
                 f"qualidade ajustada: {session.width}px q{session.quality} "
                 f"{session.fps}fps {session.bitrate // 1000} kbps "
-                f"({session.video})"
+                f"({session.video}"
+                f"{', latencia minima' if session.low_latency else ''})"
             )
             if novo_video is not None:
                 # Recria o encoder na proxima captura (troca de resolucao/codec).
@@ -2790,8 +3489,15 @@ class Server:
                     pass
                 log(f"codec alterado para {novo_video}")
             self._send_screen(conn, session)
-        elif kind == "key":  # pede um keyframe (IDR) ao encoder H.264
+        elif kind == "key":  # pede um keyframe (IDR/IRAP) ao encoder de video
             session.key_request = True
+        elif kind == "display":  # apaga/acende o monitor fisico do PC
+            off = bool(msg.get("off", True))
+            ok = power.monitor_off() if off else power.monitor_on()
+            log(f"monitor do PC {'apagado' if off else 'aceso'} por {session.ip}")
+            await conn.send_json(
+                MSG_INFO, {"t": "display", "off": off, "ok": ok}, drain=False
+            )
         elif kind == "mon":  # trocar de monitor
             index = _clamp_int(msg.get("i"), 1, 1, 16)
             try:
@@ -2819,6 +3525,13 @@ class Server:
             self.grabber.bump()
             if kind in ("b", "c", "k", "kt"):
                 self._input_at = time.perf_counter()
+            # RTT de entrada: o app manda o proprio relogio no evento discreto
+            # e recebe o eco depois de a injecao acontecer. Movimento fica de
+            # fora para nao virar um ack por evento coalescido.
+            if kind in ("b", "c", "s", "k", "kt"):
+                ts = msg.get("ts")
+                if isinstance(ts, (int, float)) and not isinstance(ts, bool):
+                    await conn.send_json(MSG_INPUT_ACK, {"ts": ts}, drain=False)
 
     async def run_macro(self, session: Session, steps: object) -> None:
         """Executa um atalho personalizado (sequencia de teclas/texto).
@@ -3134,7 +3847,22 @@ class Server:
     ) -> None:
         peer = writer.get_extra_info("peername") or ("?", 0)
         ip = str(peer[0])
+
+        # Navegador (ALPN http/1.1) na mesma porta TLS do app: HTTP/WSS com o
+        # cliente web, que depois entra no fluxo normal via transporte virtual.
+        ssl_obj = writer.get_extra_info("ssl_object")
+        if ssl_obj is not None:
+            try:
+                alpn = ssl_obj.selected_alpn_protocol()
+            except Exception:  # noqa: BLE001
+                alpn = None
+            if alpn == "http/1.1":
+                porta = int(peer[1]) if isinstance(peer, tuple) and len(peer) > 1 else 0
+                await webclient.handle_http(reader, writer, self, ip, porta)
+                return
+
         conn = Conn(reader, writer)
+        conn.ip = ip
 
         # Teto no buffer do kernel: mantem a fila de envio curta para o controle
         # de fluxo (que olha o buffer do asyncio) enxergar a congestao cedo.
@@ -3153,10 +3881,28 @@ class Server:
 
         log(f"conexao de {ip}")
 
+        # Modo viagem: so' Tailscale (100.64/10 ou fd7a:...) e USB (loopback).
+        # A rede local fica de fora mesmo que o aparelho esteja pareado.
+        if self.trust.travel_mode and not trust.is_local_or_tailscale(ip):
+            await conn.send_json(
+                MSG_INFO,
+                {"error": "modo viagem ativo no PC; conecte pelo Tailscale ou USB"},
+            )
+            log(f"conexao de {ip} recusada: modo viagem (fora do Tailscale/USB)")
+            return
+
         stream_task: asyncio.Task | None = None
+        cursor_task: asyncio.Task | None = None
+        stats_task: asyncio.Task | None = None
+        # Energia: a sessao segura a suspensao/monitor acordado. A flag garante
+        # que o `allow_sleep` case com o `keep_awake` mesmo se a abertura falhar
+        # no meio.
+        awake = False
         clip_task: asyncio.Task | None = None
+        limit_task: asyncio.Task | None = None
         session: Session | None = None
         session_key: int | None = None
+        session_reserved = False
         try:
             bloqueio = self.limiter.blocked_for(ip)
             if bloqueio > 0:
@@ -3168,6 +3914,22 @@ class Server:
                     },
                 )
                 log(f"conexao de {ip} recusada: bloqueado por mais {bloqueio:.0f}s")
+                return
+
+            bloqueio_pc = self.trust.blocked_for("", ip)
+            if bloqueio_pc > 0:
+                minutos = max(1, int(math.ceil(bloqueio_pc / 60.0)))
+                await conn.send_json(
+                    MSG_INFO,
+                    {
+                        "error": "acesso bloqueado no PC; "
+                        f"tente de novo em {minutos} min"
+                    },
+                )
+                log(
+                    f"conexao de {ip} recusada: bloqueada no PC "
+                    f"por mais {bloqueio_pc:.0f}s"
+                )
                 return
 
             # 1) Desafio: nonce novo a cada conexao. Sem ele, um MAC capturado
@@ -3211,6 +3973,25 @@ class Server:
             ):
                 return
             self._live.add(conn)
+            device_id = conn.device_id or ""
+
+            # Bloqueio pelo aparelho pareado (pode ter vindo de outro IP) ou
+            # pelo IP, definido no botao "Bloquear" da janela do PC.
+            resta = self.trust.blocked_for(device_id, ip)
+            if resta > 0:
+                minutos = max(1, int(math.ceil(resta / 60.0)))
+                await conn.send_json(
+                    MSG_INFO,
+                    {
+                        "error": "acesso bloqueado no PC; "
+                        f"tente de novo em {minutos} min"
+                    },
+                )
+                log(
+                    f"conexao de {ip} recusada: bloqueada no PC "
+                    f"por mais {resta:.0f}s"
+                )
+                return
 
             if is_files:
                 await self.files.serve(
@@ -3218,9 +3999,75 @@ class Server:
                 )
                 return
 
+            # Nova rede: o primeiro IP do aparelho e' guardado em silencio;
+            # quando um aparelho pareado aparece de outro IP (outro Wi-Fi, 4G,
+            # Tailscale), o PC avisa (bandeja/janela + log). Nunca bloqueia.
+            if device_id:
+                rec_aparelho = self.devices.get(device_id)
+                nome_aviso = (
+                    rec_aparelho.name
+                    if rec_aparelho is not None
+                    else security.clean_device_name(hello.get("name", "celular"))
+                )
+                if self.trust.note_network(device_id, ip):
+                    log(
+                        f"alerta: {nome_aviso} conectou de uma rede nova: {ip}"
+                    )
+                    self._new_network_alert(nome_aviso, device_id, ip)
+
+            # Limite de sessoes simultaneas (opt-in; 0 = sem limite). Conta
+            # tambem conexoes aguardando aprovacao para nao estourar o limite.
+            limite = int(self.trust.max_sessions or 0)
+            if limite > 0 and (
+                len(self._sessions) + self._pending_sessions >= limite
+            ):
+                await conn.send_json(
+                    MSG_INFO,
+                    {
+                        "error": "limite de sessoes simultaneas do PC atingido "
+                        f"({limite})"
+                    },
+                )
+                log(
+                    f"conexao de {ip} recusada: limite de {limite} "
+                    "sessao(oes) simultanea(s)"
+                )
+                return
+            self._pending_sessions += 1
+            session_reserved = True
+
+            nome_sessao = security.clean_device_name(hello.get("name", "celular"))
+            # "Exigir aprovacao no PC" (opt-in). Aparelho/IP com confianca
+            # temporaria ativa nao pergunta de novo ate expirar.
+            if self.trust.require_approval and not self.trust.is_trusted(
+                device_id, ip
+            ):
+                await conn.send_json(
+                    MSG_INFO,
+                    {
+                        "t": "approval",
+                        "state": "pending",
+                        "timeout": int(APPROVAL_TIMEOUT),
+                    },
+                )
+                log(f"pedindo aprovacao no PC para {nome_sessao} ({ip})")
+                resultado = await self._ask_approval(nome_sessao, ip, device_id)
+                if resultado != "approved":
+                    motivo = {
+                        "blocked": "acesso bloqueado no PC",
+                        "timeout": "aprovacao no PC expirou",
+                    }.get(resultado, "conexao negada no PC")
+                    await conn.send_json(MSG_INFO, {"error": motivo})
+                    log(f"conexao de {nome_sessao} ({ip}) recusada: {motivo}")
+                    return
+                await conn.send_json(
+                    MSG_INFO, {"t": "approval", "state": "approved"}
+                )
+
             session = Session(
-                name=security.clean_device_name(hello.get("name", "celular")),
+                name=nome_sessao,
                 ip=ip,
+                device_id=device_id,
                 width=_clamp_int(hello.get("width"), self.args.width, 320, 2560),
                 quality=_clamp_int(hello.get("quality"), self.args.quality, 20, 95),
                 fps=_clamp_int(hello.get("fps"), self.args.fps, 5, 60),
@@ -3232,22 +4079,41 @@ class Server:
                 500_000,
                 20_000_000,
             )
-            # Preset do app: teto da adaptacao por custo e por latencia.
+            # Preset do app: teto da adaptacao por custo, vazao e latencia.
+            session.preset_width = session.width
             session.preset_fps = session.fps
             session.preset_bitrate = session.bitrate
             # Area de transferencia: so' quando o app anuncia (0x1A). App
             # antigo continua sem receber nada deste canal.
             session.clip = bool(hello.get("clip")) and clipboard.available()
             session.clip_auto = bool(hello.get("clip_auto", True))
-            # H.264 so quando o app anuncia suporte E existe encoder. Qualquer
-            # outro caso (app antigo, PyAV ausente, --video jpeg) fica em JPEG.
-            pref = getattr(self.args, "video", "auto")
-            if pref != "jpeg" and self.encoder is not None and _offers_h264(hello):
-                session.video = "h264"
-            else:
-                session.video = "jpeg"
+            # Perfil "Latencia minima" (opcional): apps antigos nao mandam e
+            # ficam no perfil padrao, que ja' e' de baixa latencia.
+            session.low_latency = (
+                str(hello.get("latency", "")).strip().lower()
+                in ("min", "minimum", "low")
+                or hello.get("low_latency") is True
+            )
+            # H.264/HEVC so' quando o app anuncia suporte E existe encoder.
+            # Qualquer outro caso (app antigo, PyAV ausente, --video jpeg) fica
+            # em JPEG. Apps antigos nunca anunciam "hevc", entao nunca recebem.
+            session.video_offers = _video_offers(hello)
+            session.video = self._choose_video(
+                getattr(self.args, "video", "auto"), session.video_offers
+            )
 
-            session_key = self._session_started(session.name, ip)
+            session_key = self._session_started(session)
+            self._pending_sessions = max(0, self._pending_sessions - 1)
+            session_reserved = False
+            limit_task = asyncio.create_task(
+                self._session_limit_watch(session_key, conn, session)
+            )
+            # Enquanto houver sessao, o PC nao suspende nem apaga o monitor por
+            # inatividade local. Sem isso, o caso classico "cheguei fora de casa
+            # e o PC dormiu" acontece justamente quando nao ha ninguem para
+            # acordar a maquina.
+            power.keep_awake()
+            awake = True
             self._controls[ip] = conn
             # Fora do loop: enumerar monitores usa o worker de captura e pode
             # esperar a tela segura. Atualiza tambem as capacidades do servico
@@ -3284,15 +4150,18 @@ class Server:
                 f"app conectado: {session.name} ({ip}) | {session.width}px "
                 f"q{session.quality} {session.fps}fps | video {session.video}"
             )
-            if session.video == "h264":
+            if session.video in ("h264", "hevc"):
                 log(
-                    f"video H.264 ativo ({self.encoder}) a "
+                    f"video {_codec_label(session.video)} ativo "
+                    f"({_selected_encoder(self, session.video)}) a "
                     f"{session.bitrate // 1000} kbps"
                 )
 
             stream_task = asyncio.create_task(self.stream(conn, session))
             stream_task.add_done_callback(self._stream_done)
             clip_task = asyncio.create_task(self.clip_loop(conn, session))
+            cursor_task = asyncio.create_task(self.cursor_loop(conn, session))
+            stats_task = asyncio.create_task(self.stats_loop(conn, session))
             await self.input_loop(conn, session)
 
         except asyncio.IncompleteReadError:
@@ -3309,6 +4178,14 @@ class Server:
         except Exception as exc:  # noqa: BLE001
             log(f"erro na conexao de {ip}: {exc!r}")
         finally:
+            if session_reserved:
+                self._pending_sessions = max(0, self._pending_sessions - 1)
+            if limit_task is not None:
+                limit_task.cancel()
+                try:
+                    await limit_task
+                except BaseException:
+                    pass
             if stream_task is not None:
                 stream_task.cancel()
                 try:
@@ -3321,6 +4198,18 @@ class Server:
                     await clip_task
                 except BaseException:
                     pass
+            if cursor_task is not None:
+                cursor_task.cancel()
+                try:
+                    await cursor_task
+                except BaseException:
+                    pass
+            if stats_task is not None:
+                stats_task.cancel()
+                try:
+                    await stats_task
+                except BaseException:
+                    pass
             if session is not None:
                 session.audio = False
                 if session.audio_task is not None:
@@ -3330,6 +4219,8 @@ class Server:
                     except BaseException:
                         pass
                     session.audio_task = None
+            if awake:
+                power.allow_sleep()
             if session_key is not None:
                 self._session_ended(session_key)
             if self._controls.get(ip) is conn:
@@ -3344,6 +4235,10 @@ class Server:
         loop = asyncio.get_running_loop()
         port = self.args.port
         dport = self.args.discovery_port
+        trust_store = self.trust
+        tls_enabled = self.tls_enabled
+        hostname = socket.gethostname()
+        macs = list(self.wol_macs)
 
         class Protocol(asyncio.DatagramProtocol):
             def connection_made(self, transport) -> None:  # type: ignore[override]
@@ -3352,13 +4247,20 @@ class Server:
             def datagram_received(self, data: bytes, addr: tuple) -> None:  # type: ignore[override]
                 if data.strip() not in (DISCOVERY_MAGIC, DISCOVERY_MAGIC_LEGACY):
                     return
+                # Modo viagem: a descoberta na rede local fica muda; o app
+                # conecta pelo IP do Tailscale guardado no perfil Fora.
+                if trust_store.travel_mode:
+                    return
                 info = {
                     "app": "poltergeist",
-                    "name": socket.gethostname(),
+                    "name": hostname,
                     "port": port,
                     "version": VERSION,
-                    "tls": self.tls_enabled,
+                    "tls": tls_enabled,
                 }
+                if macs:
+                    # Usado pelo app para guardar o MAC antes mesmo de conectar.
+                    info["wol_macs"] = macs
                 self.transport.sendto(json.dumps(info).encode(), addr)
 
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -3407,6 +4309,11 @@ class Server:
         # loop, para o app poder oferecer um endereco que nao muda. Sem
         # Tailscale, a consulta devolve "" e nada muda.
         self.dns_name = await asyncio.to_thread(self._detect_dns)
+        if self.trust.travel_mode:
+            log(
+                "modo viagem ativo: so' conexoes pelo Tailscale "
+                "(100.64.0.0/10) ou USB; descoberta UDP silenciosa"
+            )
 
         # Detecta UAC/bloqueio/login e janelas elevadas desde o inicio, para que
         # um app que conecte no meio do aviso ja receba o estado atual.
@@ -3431,6 +4338,21 @@ class Server:
             "USB: rode  adb reverse tcp:%d tcp:%d  e use 127.0.0.1"
             % (self.args.port, self.args.port)
         )
+        if ssl_ctx is not None:
+            if self.trusted_https and self.dns_name:
+                log(
+                    "cliente web: https://%s:%d/ (HTTPS confiavel via Tailscale, "
+                    "sem aviso no navegador)" % (self.dns_name, self.args.port)
+                )
+                log(
+                    "cliente web (LAN): https://%s:%d/ (certificado local)"
+                    % (self.pairing_host(), self.args.port)
+                )
+            else:
+                log(
+                    "cliente web: https://%s:%d/ (aceite o certificado local "
+                    "no navegador)" % (self.pairing_host(), self.args.port)
+                )
 
         self.start_tray()
         self.start_console()
@@ -3573,14 +4495,20 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--fps", type=int, default=30, help="fps inicial")
     parser.add_argument(
         "--video",
-        choices=("auto", "h264", "jpeg"),
+        choices=("auto", "h264", "hevc", "jpeg"),
         default="auto",
-        help="video: h264 quando o app suportar, jpeg forcado, ou auto (padrao)",
+        help=(
+            "video: auto (HEVC se o app suportar, senao H.264), hevc preferido, "
+            "h264 forcado, jpeg forcado"
+        ),
     )
     parser.add_argument(
         "--encoder",
         default="auto",
-        help="encoder H.264: auto, h264_qsv, h264_nvenc, h264_amf ou libx264",
+        help=(
+            "encoder de video: auto, h264_qsv, h264_nvenc, h264_amf, libx264, "
+            "hevc_qsv, hevc_nvenc, hevc_amf ou libx265"
+        ),
     )
     parser.add_argument("--no-gpu", action="store_true", help="forcar captura GDI (mss)")
     parser.add_argument(
@@ -3707,6 +4635,7 @@ def main() -> None:
     if args.forget_devices:
         quantidade = len(devices.all())
         devices.clear()
+        trust.TrustStore(TRUST_PATH).clear_networks()
         print(f"{quantidade} aparelho(s) pareado(s) esquecido(s).")
         print("Os aparelhos precisarao parear de novo (QR ou PIN).")
         return
@@ -3730,10 +4659,22 @@ def main() -> None:
 
     ssl_ctx = None
     fingerprint = ""
+    trusted_name = ""
     if tls_enabled:
         try:
             novo = security.ensure_certificate(cert_path, key_path)
-            ssl_ctx = security.build_ssl_context(cert_path, key_path)
+            # Certificado Let's Encrypt do nome MagicDNS (opcional): quando
+            # existe, o navegador abre o cliente web sem aviso. O app continua
+            # recebendo o autoassinado (pinning SPKI).
+            trusted_name = tailscale_cert.prepare(cert_path.parent)
+            tcert, tkey = tailscale_cert.cert_paths(cert_path.parent)
+            ssl_ctx = security.build_ssl_context(
+                cert_path,
+                key_path,
+                trusted_cert=tcert if trusted_name else None,
+                trusted_key=tkey if trusted_name else None,
+                trusted_names=(trusted_name,) if trusted_name else (),
+            )
             fingerprint = security.spki_fingerprint(cert_path)
         except Exception as exc:  # noqa: BLE001
             print(f"erro ao preparar o TLS: {exc}")
@@ -3757,6 +4698,11 @@ def main() -> None:
         log("TLS 1.3 ativo (certificado ECDSA P-256).")
         if novo:
             log(f"certificado novo em {cert_path}")
+        if trusted_name:
+            log(
+                "HTTPS confiavel ativo para %s (certificado Tailscale/Let's "
+                "Encrypt)" % trusted_name
+            )
         log("impressao digital da chave publica (confira no app):")
         log("  " + security.format_fingerprint(fingerprint))
     else:
@@ -3776,11 +4722,17 @@ def main() -> None:
             tokens=tokens,
             devices=devices,
             fingerprint=fingerprint,
+            trusted_https=bool(trusted_name),
         )
         if server.encoder is not None:
             log(f"video H.264 disponivel ({server.encoder}); padrao do app: 30 fps")
-        else:
-            log("video: JPEG (encoder H.264 indisponivel ou desativado)")
+        if server.encoder_hevc is not None:
+            log(
+                f"video HEVC disponivel ({server.encoder_hevc}); "
+                "usado quando o app anuncia suporte"
+            )
+        if server.encoder is None and server.encoder_hevc is None:
+            log("video: JPEG (encoder H.264/HEVC indisponivel ou desativado)")
         asyncio.run(server.run(ssl_ctx))
     except KeyboardInterrupt:
         print()

@@ -3,6 +3,131 @@
 Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 O histórico detalhado de cada mudança fica no `git log`.
 
+## [2.7.0] - 2026-12-17
+
+### Adicionado
+
+- **Fase 7 — Controles de confiança** (itens 7.1 a 7.6):
+  - **Aprovação no PC, confiança temporária e bloqueio** (`server/trust.py`,
+    `trust.json`): aparelhos novos podem esperar aprovação do usuário do PC,
+    com confiança temporária, bloqueio por aparelho/IP, limites de sessões e
+    duração e cartão **CONFIANÇA** na janela desktop; opções `--require-approval`,
+    `--trust-minutes`, `--max-sessions`, `--session-minutes` e
+    `--forget-devices`.
+  - **Biometria no app** para conectar/parear e **aprovação pendente** com
+    contagem regressiva na tela.
+  - **Modo viagem** (`travel_mode`): servidor só aceita Tailscale/USB, descoberta
+    UDP fica muda, QR prefere o IP do Tailscale.
+  - **Alerta de nova rede**: o PC avisa na janela/bandeja quando um aparelho
+    pareado conecta de um IP novo; o app avisa ao trocar Wi-Fi/dados/VPN e os
+    guias do README documentam Tailscale.
+  - **Cliente web no navegador**: HTTP/HTTPS e WebSocket na mesma porta TLS do
+    app via ALPN `http/1.1` (`https://IP-DO-PC:8765/`), com WebCrypto para o
+    PIN, vídeo JPEG, mouse/teclado/rolagem e os mesmos controles de confiança,
+    bloqueio, modo viagem e limites do app Android; assets em `server/web/` e
+    linha **NO NAVEGADOR** / **Abrir no navegador** na janela desktop, com a
+    mesma identidade visual do site e do app (azul-noite, fantasma em pixel art,
+    estrelas e Pixelify Sans local).
+  - **Paridade do cliente web com o app**: modo Toque/Touchpad com gestos
+    (toque clique, segurar arrasta, dois dedos rolam, toque duplo e dois dedos =
+    direito), sensibilidade 0,5–3,0× persistida; painel de teclas com
+    modificadores e teclas especiais; macros no mesmo formato do app (até 24
+    passos, `wait:` e `texto:`); ajustes com 7 presets, latência mínima, apagar/
+    acender monitor e área de transferência manual e automática (o modo
+    automático preenche o campo com o texto do PC; o envio local continua
+    manual); som do PC por Opus + WebCodecs `AudioDecoder`. Sem WOL, arquivos
+    ou UAC no cliente web.
+  - **HTTPS confiável no navegador (Tailscale/Let's Encrypt)**: com o Tailscale
+    ligado, **Ativar HTTPS confiável** no cartão SERVIDOR pede ao
+    `tailscale cert` um certificado Let's Encrypt para o nome MagicDNS
+    (`<pc>.<tailnet>.ts.net`), valida SAN/chave/validade e grava em
+    `trusted.pem`/`trusted.key` (opcional; renovado perto de vencer). O
+    servidor troca o certificado por SNI só quando o navegador abre o nome
+    `.ts.net`, então o aviso de conexão não segura some; o app Android e
+    conexões por IP continuam no certificado autoassinado com pinning SPKI
+    (o app também aceita um certificado de CA pública válido para o nome DNS
+    conectado). Janela com status/ativação/remoção e aviso de como habilitar
+    **HTTPS Certificates** no painel do Tailscale. Validado com certificado
+    Let's Encrypt real emitido pelo Tailscale, aberto no Edge/iPhone sem aviso,
+    mantendo o autoassinado por IP e no app Android (pinning SPKI).
+  - **Wake-on-LAN**: o servidor anuncia `wol_macs` no `SCREEN` e na descoberta
+    UDP; o app guarda os MACs por perfil e oferece o botão **Ligar PC
+    (Wake-on-LAN)**, enviando o pacote mágico em broadcast (portas 9 e 7).
+- Testes novos `test_trust.py` (114 verificações), `test_web.py` (38),
+  `test_wol.py` (27) e `test_tls_cert.py` (72); CI atualizado.
+
+### Alterado
+
+- `security.build_ssl_context` anuncia ALPN `http/1.1`; clientes sem ALPN
+  (app e clientes antigos) continuam no protocolo binário de sempre.
+- `server/Poltergeist.spec` empacota a pasta `web`; `.gitignore` ignora
+  `server/trust.json`.
+- Documentação: README/README.en com cliente web, Wake-on-LAN e Fase 7;
+  `docs/fase-7.md` registra os seis itens.
+
+## [2.6.0] - 2026-12-17
+
+### Adicionado
+
+- **Perfil "Latência mínima"** (menu **?** do app, persistido e enviado no
+  `HELLO`): com o perfil ligado o QSV (H.264 e HEVC) usa `async_depth=1`, sem
+  fila extra de quadros entre captura e encode. Ligar/desligar em tempo real
+  reabre o encoder e pede um IDR/IRAP; apps antigos não enviam o campo e
+  continuam no perfil padrão.
+- **Vídeo HEVC opcional**: o app anuncia `hevc` no `HELLO` quando o MediaCodec
+  do aparelho suporta `video/hevc`; o servidor prefere HEVC quando o app oferece
+  e há encoder HEVC (`hevc_qsv`, `hevc_nvenc`, `hevc_amf` ou `libx265`), com
+  queda automática para H.264 e depois JPEG se o decoder do aparelho ou o
+  encoder falhar. O bitstream reaproveita `0x17 VIDEO_H264`; o `0x18
+  VIDEO_CONFIG` leva o marcador `0x01` antes de VPS/SPS/PPS. Apps antigos nunca
+  recebem HEVC e servidores antigos continuam vendo só H.264/JPEG.
+- **Escada de resolução e vazão medida**: o `QualityGovernor` decide bitrate,
+  resolução e fps numa única janela de 2 s. Em sinal ruim reduz primeiro o
+  bitrate (×0,7 até 0,5), depois desce a resolução (`1280 → 960 → 640`) e só
+  por último o fps (em presets acima de 30). A recuperação devolve o fps, depois
+  o bitrate e por fim a resolução. A vazão realmente enviada limita o corte
+  quando há backlog local; custo alto de captura/encode pula direto para a
+  resolução menor. App antigo sem `rtt` continua reagindo ao backlog, mas não
+  sobe sozinho.
+- **Reconexão instantânea**: a thread de captura H.264 e o encoder sobrevivem
+  por 10 s depois de uma queda; se o app voltar nesse período o stream continua
+  de onde estava. O último IDR/IRAP (com CSD e resolução, por codec) fica em
+  cache por 10 s e é reenviado na reconexão antes de pedir um novo keyframe.
+- **Cursor independente do vídeo**: o servidor envia `0x03 CURSOR` a ~60 Hz
+  quando a posição muda, sem esperar o próximo quadro (inclusive com a tela
+  parada e no UAC). O cabeçalho de `0x17` continua levando a posição por
+  compatibilidade.
+- **Entrada coalescida no app**: movimentos pendentes são drenados a cada ~8 ms
+  e cliques/teclas/rolagem dão flush antes de sair, preservando a ordem; a
+  escrita no socket agrupa o que estiver na fila em um único flush.
+- **Diagnóstico (HUD)**: o servidor manda `0x1E STATS` a cada 1 s (fps real/alvo,
+  kbps real/alvo, encode, captura, grab, fila de envio, RTT, codec, encoder e
+  resolução) e `0x1F INPUT_ACK` ecoando o `ts` de eventos discretos. O menu **? →
+  Diagnóstico** (ou tocar no status) mostra os números do PC, o RTT do ping, o
+  RTT do último evento de entrada e o fps medido no app.
+- **PC acordado e monitor apagado**: enquanto há sessão autenticada o servidor
+  renova `SetThreadExecutionState` para o Windows não suspender nem apagar o
+  monitor por inatividade. O item **Apagar tela do PC** / **Acender tela do PC**
+  (menu **?**) envia `{"t":"display","off":true|false}` e apaga/acende o
+  monitor físico via `WM_SYSCOMMAND`/`SC_MONITORPOWER`.
+
+### Alterado
+
+- **Qualidade adaptativa**: nova escada de resolução, AIMD no bitrate, vazão
+  medida sob congestão local e recuperação em seis janelas boas (RTT < 90 ms);
+  histerese entre 90 e 220 ms e piso de 1,5 Mbps mantidos.
+- **Codificação H.264/HEVC**: VBV/CBR aproximado (`max_bit_rate` e
+  `rc_buffer_size` de 0,5 s) em todos os encoders; `libx264` e `libx265` usam
+  `intra-refresh=1` (sem IDR gigante periódico, mantendo keyframe explícito) e
+  modo zero-latency.
+- **Conversão de cor mais rápida**: buffer intermediário de resize reaproveitado
+  por stream (recriado só quando muda resolução/canais) e montagem direta do
+  NV12 com `cv2.merge` na view do plano UV; ~27-34% mais rápida em 1080p→720p.
+- **Testes**: novas suítes para encoder/HEVC/conversão, qualidade, cursor,
+  diagnóstico, reconexão e energia; contagem atualizada para **357** verificações
+  sem celular (mais 10 de versão) e **157** do serviço. `:app:compileDebugKotlin`
+  e `ruff` passam.
+
 ## [2.5.5] - 2026-12-16
 
 ### Corrigido

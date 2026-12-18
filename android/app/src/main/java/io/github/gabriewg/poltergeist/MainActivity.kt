@@ -6,7 +6,6 @@ import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
-import android.app.Activity
 import android.app.AlertDialog
 import android.app.Dialog
 import android.app.DownloadManager
@@ -27,6 +26,9 @@ import android.graphics.Matrix
 import android.graphics.SurfaceTexture
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -57,6 +59,9 @@ import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.FrameLayout
 import android.widget.TextView
+import androidx.biometric.BiometricManager
+import androidx.biometric.BiometricPrompt
+import androidx.fragment.app.FragmentActivity
 import com.google.zxing.integration.android.IntentIntegrator
 import org.json.JSONArray
 import org.json.JSONObject
@@ -64,7 +69,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Locale
 
-class MainActivity : Activity(), RemoteView.Listener {
+class MainActivity : FragmentActivity(), RemoteView.Listener {
 
     private companion object {
         // Aviso de atualizacao: so' le a API publica e abre o GitHub no
@@ -151,8 +156,10 @@ class MainActivity : Activity(), RemoteView.Listener {
     private lateinit var pinInput: EditText
     private lateinit var connectBtn: TextView
     private lateinit var scanBtn: TextView
+    private lateinit var wakeBtn: TextView
     private lateinit var pairBtn: TextView
     private lateinit var forgetBtn: TextView
+    private lateinit var bioBtn: TextView
     private lateinit var connectStatus: TextView
     private lateinit var lastPcCard: View
     private lateinit var lastPcAvatar: ImageView
@@ -180,6 +187,7 @@ class MainActivity : Activity(), RemoteView.Listener {
     private lateinit var kbBtn: TextView
     private lateinit var keysBtn: TextView
     private lateinit var qualityBtn: TextView
+    private lateinit var latencyBtn: TextView
     private lateinit var hideBtn: TextView
     private lateinit var keysPanel: View
     private lateinit var keysRow: LinearLayout
@@ -200,6 +208,8 @@ class MainActivity : Activity(), RemoteView.Listener {
     private lateinit var filesCloseBtn: TextView
     private lateinit var clipBtn: TextView
     private lateinit var audioBtn: TextView
+    private lateinit var displayBtn: TextView
+    private lateinit var diagBtn: TextView
     private lateinit var macrosBtn: TextView
     private lateinit var recentesBtn: TextView
     private lateinit var recentesCardBtn: TextView
@@ -227,6 +237,12 @@ class MainActivity : Activity(), RemoteView.Listener {
     private var monitorIndex = 1
     private var monitorCount = 1
     private var latencyMs = 0
+    private var inputLatencyMs = 0
+    private var diagInfo: JSONObject? = null
+    private var serverEncoder = ""
+    private var serverVw = 0
+    private var serverVh = 0
+    private var serverBitrate = 0
     private var fpsNow = 0
     private var requestedFps = 0
     private var deviceName = ""
@@ -260,6 +276,32 @@ class MainActivity : Activity(), RemoteView.Listener {
         uacStatus.text = "O PC não respondeu. Tente de novo."
     }
     private var resumed = false
+    // Fase 7: biometria opcional ao conectar/parear (preferencia do aparelho).
+    private var bioBusy = false
+    private var bioGen = 0
+    private var bioPrompt: BiometricPrompt? = null
+    private var approvalDeadline = 0L
+    // Fase 7: alerta de nova rede (Wi-Fi <-> dados moveis <-> Tailscale).
+    private val connectivity by lazy {
+        getSystemService(ConnectivityManager::class.java)
+    }
+    private var netWatch: ConnectivityManager.NetworkCallback? = null
+    private var lastNetKey = ""
+    private var lastNetLabel = ""
+    private val approvalTick = object : Runnable {
+        override fun run() {
+            if (approvalDeadline <= 0L) return
+            val resta = ((approvalDeadline - System.currentTimeMillis() + 999) / 1000).toInt()
+            if (resta <= 0) return
+            if (connected) {
+                warningBanner.text = "Aguardando aprovação no PC… (${resta}s)"
+                warningBanner.visibility = View.VISIBLE
+            } else {
+                connectStatus.text = "Aguardando aprovação no PC… (${resta}s)"
+            }
+            ui.postDelayed(this, 500)
+        }
+    }
 
     // canal de arquivos (segunda conexao TLS, mesma porta)
     private var fileClient: FileClient? = null
@@ -292,12 +334,18 @@ class MainActivity : Activity(), RemoteView.Listener {
     // area de transferencia (texto) pela conexao de controle
     private var clipSupported = false
     private var clipAuto = true
+    // perfil "latencia minima" do encoder (preferencia do aparelho)
+    private var lowLatency = false
 
     // som do PC (Opus) pela conexao de controle
     private var audioSupported = false
     private var audioLegacyServer = false
     private var audioOn = false
     private var audioStarting = false
+
+    // tela do PC apagada a pedido do celular (o monitor fisico nao acende so
+    // porque o video continua)
+    private var pcMonitorOff = false
     private val clipboardManager by lazy {
         getSystemService(ClipboardManager::class.java)
     }
@@ -313,12 +361,14 @@ class MainActivity : Activity(), RemoteView.Listener {
         clipHandler.postDelayed(clipPoll, 350)
     }
 
-    // video: H.264 via MediaCodec no TextureView, ou JPEG no RemoteView
+    // video: H.264/HEVC via MediaCodec no TextureView, ou JPEG no RemoteView
     private var h264Supported = false
+    private var hevcSupported = false
     private var videoMode = false
+    private var videoCodec = "h264"
     private var videoWidth = 0
     private var videoHeight = 0
-    private var decoder: H264Decoder? = null
+    private var decoder: VideoDecoder? = null
     private var surfaceTexture: SurfaceTexture? = null
     private var pendingPair: Pairing.Info? = null
     private val REQ_CAMERA = 1001
@@ -343,12 +393,12 @@ class MainActivity : Activity(), RemoteView.Listener {
      * recebeu o VIDEO_CONFIG (rede ou UI); o `enqueue` so empilha, sem bloquear
      * a leitura do socket.
      */
-    private val h264Sink = object : RemoteClient.VideoSink {
-        override fun onVideoConfig(width: Int, height: Int, csd: ByteArray) {
+    private val videoSink = object : RemoteClient.VideoSink {
+        override fun onVideoConfig(width: Int, height: Int, csd: ByteArray, codec: String) {
             ui.post {
                 // Sempre volta ao video externo: o servidor usa JPEG cru no UAC
-                // e retoma o H.264 depois; o `setExternalVideo` idempotente
-                // desfaz o ultimo bitmap de UAC que ficaria por cima.
+                // e retoma o video codificado depois; o `setExternalVideo`
+                // idempotente desfaz o ultimo bitmap de UAC que ficaria por cima.
                 if (videoMode && width > 0 && height > 0) {
                     videoWidth = width
                     videoHeight = height
@@ -357,9 +407,9 @@ class MainActivity : Activity(), RemoteView.Listener {
             }
             val d = decoder ?: return
             try {
-                d.configure(width, height, csd)
+                d.configure(width, height, csd, codec)
             } catch (_: Exception) {
-                ui.post { fallbackToJpeg() }
+                ui.post { handleDecoderFailure(codec) }
             }
         }
 
@@ -408,8 +458,9 @@ class MainActivity : Activity(), RemoteView.Listener {
         remoteView.mode = prefs.getInt("mode", RemoteView.MODE_ABS)
         updateModeLabel()
 
-        // H.264: o TextureView fica atras e recebe a mesma matriz de zoom/pan.
-        h264Supported = H264Decoder.isSupported()
+        // H.264/HEVC: o TextureView fica atras e recebe a mesma matriz de zoom/pan.
+        h264Supported = VideoDecoder.isSupported(VideoDecoder.CODEC_H264)
+        hevcSupported = VideoDecoder.isSupported(VideoDecoder.CODEC_HEVC)
         remoteView.videoTransform = { matrix ->
             videoSurface.setTransform(matrix)
             // O layer do TextureView so' e' recomposto quando um quadro novo
@@ -439,8 +490,10 @@ class MainActivity : Activity(), RemoteView.Listener {
 
         connectBtn.setOnClickListener { doConnect() }
         scanBtn.setOnClickListener { scanNetwork() }
+        wakeBtn.setOnClickListener { wakeLastPc() }
         pairBtn.setOnClickListener { startQrScan() }
         forgetBtn.setOnClickListener { forgetPc() }
+        bioBtn.setOnClickListener { toggleBioLock() }
         profileHomeBtn.setOnClickListener { switchProfile(0) }
         profileAwayBtn.setOnClickListener { switchProfile(1) }
         personalizarBtn.setOnClickListener { showFantasmaDialog() }
@@ -455,6 +508,7 @@ class MainActivity : Activity(), RemoteView.Listener {
             toggleKeysPanel()
         }
         qualityBtn.setOnClickListener { cycleQuality() }
+        latencyBtn.setOnClickListener { toggleLowLatency() }
         hideBtn.setOnClickListener { setBarsVisible(false) }
         showBtn.setOnClickListener { setBarsVisible(true) }
         monitorBtn.setOnClickListener { cycleMonitor() }
@@ -476,6 +530,15 @@ class MainActivity : Activity(), RemoteView.Listener {
             closeMenus()
             toggleAudio()
         }
+        displayBtn.setOnClickListener {
+            closeMenus()
+            togglePcMonitor()
+        }
+        diagBtn.setOnClickListener {
+            closeMenus()
+            showDiagnosticsDialog()
+        }
+        statusText.setOnClickListener { showDiagnosticsDialog() }
         macrosBtn.setOnClickListener {
             closeMenus()
             showMacrosDialog()
@@ -490,6 +553,14 @@ class MainActivity : Activity(), RemoteView.Listener {
         filesCloseBtn.setOnClickListener { hideFilesPanel() }
 
         clipAuto = prefs.getBoolean("clip_auto", true)
+        lowLatency = prefs.getBoolean("low_latency", false)
+        refreshBioButton()
+        startNetworkWatch()
+        if (::latencyBtn.isInitialized) {
+            latencyBtn.text = getString(
+                if (lowLatency) R.string.latency_min_on else R.string.latency_min_off
+            )
+        }
         clipboardManager.addPrimaryClipChangedListener(onClipChanged)
 
         setupKeyboard()
@@ -510,8 +581,10 @@ class MainActivity : Activity(), RemoteView.Listener {
         pinInput = findViewById(R.id.pinInput)
         connectBtn = findViewById(R.id.connectBtn)
         scanBtn = findViewById(R.id.scanBtn)
+        wakeBtn = findViewById(R.id.wakeBtn)
         pairBtn = findViewById(R.id.pairBtn)
         forgetBtn = findViewById(R.id.forgetBtn)
+        bioBtn = findViewById(R.id.bioBtn)
         connectStatus = findViewById(R.id.connectStatus)
         lastPcCard = findViewById(R.id.lastPcCard)
         lastPcAvatar = findViewById(R.id.lastPcAvatar)
@@ -549,6 +622,7 @@ class MainActivity : Activity(), RemoteView.Listener {
         kbBtn = findViewById(R.id.kbBtn)
         keysBtn = findViewById(R.id.keysBtn)
         qualityBtn = findViewById(R.id.qualityBtn)
+        latencyBtn = findViewById(R.id.latencyBtn)
         hideBtn = findViewById(R.id.hideBtn)
         keysPanel = findViewById(R.id.keysPanel)
         keysRow = findViewById(R.id.keysRow)
@@ -568,6 +642,8 @@ class MainActivity : Activity(), RemoteView.Listener {
         filesCloseBtn = findViewById(R.id.filesCloseBtn)
         clipBtn = findViewById(R.id.clipBtn)
         audioBtn = findViewById(R.id.audioBtn)
+        displayBtn = findViewById(R.id.displayBtn)
+        diagBtn = findViewById(R.id.diagBtn)
         macrosBtn = findViewById(R.id.macrosBtn)
         recentesBtn = findViewById(R.id.recentesBtn)
         recentesCardBtn = findViewById(R.id.recentesCardBtn)
@@ -691,6 +767,12 @@ class MainActivity : Activity(), RemoteView.Listener {
         macroDialog = null
         recentesDialog?.dismiss()
         recentesDialog = null
+        stopApprovalCountdown()
+        stopNetworkWatch()
+        bioGen++
+        bioPrompt?.cancelAuthentication()
+        bioPrompt = null
+        bioBusy = false
         client?.stop()
         client = null
         decoder?.stop()
@@ -710,6 +792,7 @@ class MainActivity : Activity(), RemoteView.Listener {
     override fun onResume() {
         super.onResume()
         resumed = true
+        refreshBioButton()
         // De volta ao app: a confirmacao e o banner ja' mostram o pedido.
         cancelUacNotification()
         // Veio pela notificacao (ou voltou com o pedido aberto e ainda sem
@@ -864,24 +947,27 @@ class MainActivity : Activity(), RemoteView.Listener {
         }
         syncLinkChips()
         saveProfile()
-        pendingPair = info
         connectStatus.text = "QR lido: pareando com ${info.name.ifEmpty { info.host }}…"
         doPairing(info)
     }
 
     private fun doPairing(info: Pairing.Info) {
         if (client != null || connecting) return
-        connecting = true
-        connectBtn.isEnabled = false
-        pairBtn.isEnabled = false
-        startClient(
-            host = info.host,
-            port = info.port,
-            pin = null,
-            preset = presets[presetIndex],
-            fingerprint = info.fingerprint,
-            pairToken = info.token
-        )
+        withBiometric(getString(R.string.bio_title_pair)) {
+            if (client != null || connecting) return@withBiometric
+            pendingPair = info
+            connecting = true
+            connectBtn.isEnabled = false
+            pairBtn.isEnabled = false
+            startClient(
+                host = info.host,
+                port = info.port,
+                pin = null,
+                preset = presets[presetIndex],
+                fingerprint = info.fingerprint,
+                pairToken = info.token
+            )
+        }
     }
 
     private fun forgetPc() {
@@ -1358,6 +1444,7 @@ class MainActivity : Activity(), RemoteView.Listener {
      */
     private fun updateLastPcCard() {
         updateRecentesCard()
+        updateWakeButton()
         val chave = profileKeys[profile]
         val host = prefs.getString("host_" + chave, "").orEmpty()
         val visto = prefs.getLong("ultimo_" + chave, 0L)
@@ -1400,6 +1487,59 @@ class MainActivity : Activity(), RemoteView.Listener {
     private fun updateRecentesCard() {
         recentesCardBtn.visibility =
             if (loadRecentes().length() > 0) View.VISIBLE else View.GONE
+    }
+
+    // --------------------------------------------------- Wake-on-LAN
+
+    private fun wolMacsForProfile(): List<String> =
+        WakeOnLan.parseList(prefs.getString("wol_macs_" + profileKeys[profile], ""))
+
+    private fun saveWolMacs(macs: List<String>) {
+        val limpos = macs.mapNotNull { WakeOnLan.normalize(it) }.distinct()
+        if (limpos.isEmpty()) return
+        val chave = "wol_macs_" + profileKeys[profile]
+        val texto = limpos.joinToString(",")
+        if (prefs.getString(chave, "") != texto) {
+            prefs.edit().putString(chave, texto).apply()
+        }
+    }
+
+    private fun updateWakeButton() {
+        if (!::wakeBtn.isInitialized) return
+        wakeBtn.visibility = if (wolMacsForProfile().isNotEmpty()) View.VISIBLE else View.GONE
+    }
+
+    /** Envia o pacote magico em broadcast na rede local (o PC desligado nao responde). */
+    private fun wakeLastPc() {
+        val macs = wolMacsForProfile()
+        if (macs.isEmpty()) {
+            toast("Nenhum MAC salvo. Conecte uma vez com o PC ligado para guardar o Wake-on-LAN.")
+            return
+        }
+        if (!localNetworkAvailable()) {
+            toast("Ligue o Wi-Fi na mesma rede do PC para enviar o Wake-on-LAN.")
+            return
+        }
+        val nome = prefs.getString("nome_" + profileKeys[profile], "").orEmpty()
+            .ifEmpty { "o PC" }
+        wakeBtn.isEnabled = false
+        wakeBtn.text = getString(R.string.wake_sending, nome)
+        Thread {
+            val enviados = WakeOnLan.send(macs)
+            ui.post {
+                if (isFinishing || isDestroyed) return@post
+                wakeBtn.isEnabled = true
+                wakeBtn.text = getString(R.string.wake_pc)
+                if (enviados > 0) {
+                    connectStatus.text =
+                        "Wake-on-LAN enviado para $nome. O PC liga em alguns segundos."
+                    toast("Pacote mágico enviado para $nome. Aguarde ligar e toque em Conectar.")
+                } else {
+                    connectStatus.text = "Wake-on-LAN não saiu: verifique o Wi-Fi."
+                    toast("Não foi possível enviar o Wake-on-LAN.")
+                }
+            }
+        }.start()
     }
 
     // --------------------------------------------------- recentes (historico)
@@ -1572,49 +1712,190 @@ class MainActivity : Activity(), RemoteView.Listener {
             return
         }
 
-        saveProfile()
-        prefs.edit()
-            .putString("host", host)
-            .putString("port", port.toString())
-            .apply()
-        if (pin.isNotEmpty()) prefs.edit().putString("pin", pin).apply()
+        withBiometric(getString(R.string.bio_title_connect)) {
+            if (client != null || connecting) return@withBiometric
+            saveProfile()
+            prefs.edit()
+                .putString("host", host)
+                .putString("port", port.toString())
+                .apply()
+            if (pin.isNotEmpty()) prefs.edit().putString("pin", pin).apply()
 
-        val preset = presets[presetIndex]
-        connectStatus.text = "Conectando em $host:$port…"
-        connectBtn.isEnabled = false
-        connecting = true
+            val preset = presets[presetIndex]
+            connectStatus.text = "Conectando em $host:$port…"
+            connectBtn.isEnabled = false
+            connecting = true
 
-        val saved = prefs.getString(spkiKey(), "").orEmpty()
-        if (saved.isNotEmpty()) {
-            startClient(host, port, pin.ifEmpty { null }, preset, saved, device = device)
-            return
-        }
-
-        // Sem chave salva: o QR e' o caminho recomendado. Se o usuario digitou o
-        // PIN, faz a sondagem e pede confirmacao explicita da impressao digital.
-        if (pin.isEmpty()) {
-            connecting = false
-            connectBtn.isEnabled = true
-            connectStatus.text = "Sem pareamento salvo. Leia o QR do PC ou informe o PIN."
-            return
-        }
-        connectStatus.text = "Verificando o certificado do PC…"
-        Thread {
-            try {
-                val fingerprint = RemoteClient.probe(host, port)
-                ui.post {
-                    if (isFinishing || isDestroyed) return@post
-                    showPairingDialog(host, port, pin, preset, fingerprint)
-                }
-            } catch (e: Exception) {
-                ui.post {
-                    if (isFinishing || isDestroyed) return@post
-                    connecting = false
-                    connectBtn.isEnabled = true
-                    handleFailure(RemoteClient.describe(e, host))
-                }
+            val saved = prefs.getString(spkiKey(), "").orEmpty()
+            if (saved.isNotEmpty()) {
+                startClient(host, port, pin.ifEmpty { null }, preset, saved, device = device)
+                return@withBiometric
             }
-        }.start()
+
+            // Sem chave salva: o QR e' o caminho recomendado. Se o usuario digitou o
+            // PIN, faz a sondagem e pede confirmacao explicita da impressao digital.
+            if (pin.isEmpty()) {
+                connecting = false
+                connectBtn.isEnabled = true
+                connectStatus.text = "Sem pareamento salvo. Leia o QR do PC ou informe o PIN."
+                return@withBiometric
+            }
+            connectStatus.text = "Verificando o certificado do PC…"
+            Thread {
+                try {
+                    val fingerprint = RemoteClient.probe(host, port)
+                    ui.post {
+                        if (isFinishing || isDestroyed) return@post
+                        showPairingDialog(host, port, pin, preset, fingerprint)
+                    }
+                } catch (e: Exception) {
+                    ui.post {
+                        if (isFinishing || isDestroyed) return@post
+                        connecting = false
+                        connectBtn.isEnabled = true
+                        handleFailure(RemoteClient.describe(e, host))
+                    }
+                }
+            }.start()
+        }
+    }
+
+    // ------------------------------------------------------------ biometria
+
+    private fun bioStatus(): Int = try {
+        BiometricManager.from(this).canAuthenticate(
+            BiometricManager.Authenticators.BIOMETRIC_WEAK
+        )
+    } catch (_: Exception) {
+        BiometricManager.BIOMETRIC_ERROR_HW_UNAVAILABLE
+    }
+
+    private fun refreshBioButton() {
+        if (!::bioBtn.isInitialized) return
+        val status = bioStatus()
+        val ligado = prefs.getBoolean("bio_lock", false)
+        when {
+            status == BiometricManager.BIOMETRIC_SUCCESS -> {
+                bioBtn.visibility = View.VISIBLE
+                bioBtn.text = getString(
+                    if (ligado) R.string.bio_lock_on else R.string.bio_lock_off
+                )
+            }
+            status == BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED -> {
+                bioBtn.visibility = View.VISIBLE
+                bioBtn.text = getString(R.string.bio_lock_unavailable)
+            }
+            ligado -> {
+                // Ligado mas o aparelho perdeu a biometria: deixa desligar.
+                bioBtn.visibility = View.VISIBLE
+                bioBtn.text = getString(R.string.bio_lock_on)
+            }
+            else -> bioBtn.visibility = View.GONE
+        }
+    }
+
+    private fun toggleBioLock() {
+        val ligado = prefs.getBoolean("bio_lock", false)
+        if (ligado) {
+            prefs.edit().putBoolean("bio_lock", false).apply()
+            refreshBioButton()
+            toast("Biometria ao conectar desligada")
+            return
+        }
+        val status = bioStatus()
+        when (status) {
+            BiometricManager.BIOMETRIC_SUCCESS -> {
+                prefs.edit().putBoolean("bio_lock", true).apply()
+                refreshBioButton()
+                toast("Biometria ao conectar ligada")
+            }
+            BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED -> {
+                toast("Cadastre uma digital ou rosto no Android para usar esta trava")
+            }
+            else -> {
+                toast("Biometria indisponível neste aparelho")
+                refreshBioButton()
+            }
+        }
+    }
+
+    /**
+     * Trava opcional: com "Biometria ao conectar" ligada, so' segue para
+     * `action` depois que o Android confirmar a identidade do dono. Cancelar
+     * ou falhar nao cai para conexao sem biometria.
+     */
+    private fun withBiometric(title: String, action: () -> Unit) {
+        if (!prefs.getBoolean("bio_lock", false)) {
+            action()
+            return
+        }
+        val status = bioStatus()
+        if (status != BiometricManager.BIOMETRIC_SUCCESS) {
+            val msg = if (status == BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED) {
+                "Biometria não cadastrada no Android; cadastre ou desligue a biometria ao conectar"
+            } else {
+                "Biometria indisponível; desligue a biometria ao conectar para continuar"
+            }
+            connectStatus.text = msg
+            toast(msg)
+            return
+        }
+        if (bioBusy) return
+        bioBusy = true
+        val gen = ++bioGen
+        try {
+            val prompt = BiometricPrompt(
+                this,
+                mainExecutor,
+                object : BiometricPrompt.AuthenticationCallback() {
+                    override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                        if (gen != bioGen) return
+                        bioBusy = false
+                        bioPrompt = null
+                        if (isFinishing || isDestroyed) return
+                        if (errorCode == BiometricPrompt.ERROR_USER_CANCELED ||
+                            errorCode == BiometricPrompt.ERROR_CANCELED ||
+                            errorCode == BiometricPrompt.ERROR_NEGATIVE_BUTTON
+                        ) {
+                            connectStatus.text = "Conexão cancelada"
+                        } else {
+                            connectStatus.text = "Biometria não confirmada: $errString"
+                        }
+                    }
+
+                    override fun onAuthenticationSucceeded(
+                        result: BiometricPrompt.AuthenticationResult
+                    ) {
+                        if (gen != bioGen) return
+                        bioBusy = false
+                        bioPrompt = null
+                        if (isFinishing || isDestroyed) return
+                        action()
+                    }
+                }
+            )
+            val info = BiometricPrompt.PromptInfo.Builder()
+                .setTitle(title)
+                .setSubtitle("Poltergeist")
+                .setDescription("Confirme sua identidade para continuar")
+                .setNegativeButtonText("Cancelar")
+                .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_WEAK)
+                .build()
+            bioPrompt = prompt
+            prompt.authenticate(info)
+        } catch (_: Exception) {
+            if (gen == bioGen) {
+                bioBusy = false
+                bioPrompt = null
+            }
+            connectStatus.text = "Biometria indisponível neste aparelho"
+            toast("Biometria indisponível neste aparelho")
+        }
+    }
+
+    private fun stopApprovalCountdown() {
+        approvalDeadline = 0L
+        ui.removeCallbacks(approvalTick)
     }
 
     private fun showPairingDialog(
@@ -1696,11 +1977,14 @@ class MainActivity : Activity(), RemoteView.Listener {
             pairToken, device?.first, device?.second
         )
         c.offerH264 = h264Supported
+        c.offerHevc = hevcSupported
         c.clipAuto = clipAuto
+        c.lowLatency = lowLatency
         c.listener = object : RemoteClient.Listener {
 
             override fun onConnected() {
                 if (client !== c) return
+                stopApprovalCountdown()
                 retryAttempt = 0
                 connectBtn.isEnabled = true
                 connectStatus.text = ""
@@ -1753,6 +2037,9 @@ class MainActivity : Activity(), RemoteView.Listener {
                         .putString("dns_" + profileKeys[profile], dns)
                         .apply()
                 }
+                // Wake-on-LAN: guarda os MACs anunciados pelo servidor novo;
+                // servidor antigo nao manda a chave.
+                saveWolMacs(WakeOnLan.collect(info.optJSONArray("wol_macs")))
                 rememberRecent(
                     hostInput.text.toString().trim(),
                     portInput.text.toString().trim().ifEmpty { "8765" },
@@ -1766,6 +2053,10 @@ class MainActivity : Activity(), RemoteView.Listener {
                 monitorBtn.visibility = if (monitorCount > 1) View.VISIBLE else View.GONE
                 monitorBtn.text = "Monitor $monitorIndex"
                 requestedFps = info.optInt("fps", 0)
+                serverEncoder = info.optString("encoder", serverEncoder)
+                serverVw = info.optInt("vw", serverVw)
+                serverVh = info.optInt("vh", serverVh)
+                serverBitrate = info.optInt("bitrate", serverBitrate)
 
                 filesSupported = info.optBoolean("files_ok", false)
                 filesBtn.alpha = if (filesSupported) 1f else 0.45f
@@ -1795,10 +2086,11 @@ class MainActivity : Activity(), RemoteView.Listener {
                 updateUacModeBanner()
 
                 val codec = info.optString("codec", "jpeg")
-                if (codec == "h264") {
-                    enterH264(
+                if (codec == "h264" || codec == "hevc") {
+                    enterVideo(
                         info.optInt("vw", info.optInt("w", 0)),
-                        info.optInt("vh", info.optInt("h", 0))
+                        info.optInt("vh", info.optInt("h", 0)),
+                        codec
                     )
                 } else {
                     enterJpegMode(false)
@@ -1828,6 +2120,24 @@ class MainActivity : Activity(), RemoteView.Listener {
                 fpsNow = fps
                 this@MainActivity.latencyMs = latencyMs
                 updateStatus()
+            }
+
+            override fun onDiagnostics(info: JSONObject) {
+                if (client !== c) return
+                diagInfo = info
+                if (info.has("enc")) serverEncoder = info.optString("enc", serverEncoder)
+                if (info.has("bitrate")) {
+                    serverBitrate = info.optInt("bitrate", serverBitrate)
+                }
+                if (info.has("w")) {
+                    serverVw = info.optInt("w", serverVw)
+                    serverVh = info.optInt("h", serverVh)
+                }
+            }
+
+            override fun onInputLatency(ms: Int) {
+                if (client !== c) return
+                inputLatencyMs = ms
             }
 
             override fun onWarning(
@@ -1926,6 +2236,34 @@ class MainActivity : Activity(), RemoteView.Listener {
                 if (!on && message.isNotBlank()) toast(message)
             }
 
+            override fun onApproval(state: String, timeoutSec: Int) {
+                if (client !== c) return
+                when (state) {
+                    "pending" -> {
+                        stopApprovalCountdown()
+                        val espera = timeoutSec.coerceAtLeast(0)
+                        if (espera > 0) {
+                            approvalDeadline =
+                                System.currentTimeMillis() + espera * 1000L
+                            ui.post(approvalTick)
+                        } else if (connected) {
+                            warningBanner.text = "Aguardando aprovação no PC…"
+                            warningBanner.visibility = View.VISIBLE
+                        } else {
+                            connectStatus.text = "Aguardando aprovação no PC…"
+                        }
+                    }
+                    "approved" -> {
+                        stopApprovalCountdown()
+                        if (connected) {
+                            warningBanner.text = "Aprovado no PC. Reconectando…"
+                        } else {
+                            connectStatus.text = "Aprovado no PC. Conectando…"
+                        }
+                    }
+                }
+            }
+
             override fun onFilesAvailable(count: Int, from: String) {
                 if (client !== c) return
                 if (count <= 0) return
@@ -2011,9 +2349,17 @@ class MainActivity : Activity(), RemoteView.Listener {
         updateStatus()
     }
 
-    // ------------------------------------------------------------ video H.264
+    // ------------------------------------------------------------ video H.264/HEVC
 
-    private fun enterH264(width: Int, height: Int) {
+    private fun codecLabel(codec: String = videoCodec): String =
+        if (codec == VideoDecoder.CODEC_HEVC) "HEVC" else "H.264"
+
+    private fun enterVideo(width: Int, height: Int, codec: String) {
+        videoCodec = if (codec == VideoDecoder.CODEC_HEVC) {
+            VideoDecoder.CODEC_HEVC
+        } else {
+            VideoDecoder.CODEC_H264
+        }
         videoMode = true
         if (width > 0 && height > 0 && (width != videoWidth || height != videoHeight)) {
             videoWidth = width
@@ -2030,7 +2376,7 @@ class MainActivity : Activity(), RemoteView.Listener {
         val c = client ?: return
         val st = surfaceTexture ?: return
         if (decoder == null) {
-            decoder = H264Decoder(st, { client?.requestKeyframe() }) { w, h ->
+            decoder = VideoDecoder(st, { client?.requestKeyframe() }) { w, h ->
                 ui.post {
                     if (videoMode && w > 0 && h > 0 &&
                         (w != videoWidth || h != videoHeight)
@@ -2042,7 +2388,7 @@ class MainActivity : Activity(), RemoteView.Listener {
                 }
             }
         }
-        c.attachVideoSink(h264Sink)
+        c.attachVideoSink(videoSink)
     }
 
     /**
@@ -2063,15 +2409,29 @@ class MainActivity : Activity(), RemoteView.Listener {
         if (notifyServer && estava) client?.requestJpeg()
     }
 
+    /**
+     * Decoder recusou a configuracao. HEVC e' opcional: tenta H.264 antes de
+     * cair para JPEG (o servidor troca e manda SCREEN + VIDEO_CONFIG novos).
+     */
+    private fun handleDecoderFailure(codec: String) {
+        if (!videoMode) return
+        if (codec == VideoDecoder.CODEC_HEVC && h264Supported) {
+            client?.requestH264()
+        } else {
+            fallbackToJpeg()
+        }
+    }
+
     private fun fallbackToJpeg() {
         if (!videoMode) return
         enterJpegMode(true)
-        toast("H.264 indisponível neste aparelho; usando JPEG")
+        toast("Vídeo (H.264/HEVC) indisponível neste aparelho; usando JPEG")
     }
 
     /** Limpa decoder/Surface ao sair da sessao (desconexao, erro, troca de PC). */
     private fun resetVideo() {
         videoMode = false
+        videoCodec = VideoDecoder.CODEC_H264
         videoWidth = 0
         videoHeight = 0
         decoder?.stop()
@@ -2109,6 +2469,7 @@ class MainActivity : Activity(), RemoteView.Listener {
      * onFingerprintMismatch: nenhuma passa por aqui.
      */
     private fun scheduleRetry(host: String, port: Int, pin: String?, fingerprint: String) {
+        stopApprovalCountdown()
         if (retryAttempt >= MAX_RETRIES) {
             retryAttempt = 0
             handleFailure("conexão perdida")
@@ -2138,6 +2499,7 @@ class MainActivity : Activity(), RemoteView.Listener {
 
     private fun handleFailure(message: String) {
         cancelRetry()
+        stopApprovalCountdown()
         stopFiles()
         val c = client
         client = null
@@ -2181,6 +2543,30 @@ class MainActivity : Activity(), RemoteView.Listener {
             message.contains("muitas tentativas", ignoreCase = true) ->
                 "Muitas tentativas erradas. Espere o tempo indicado e confira o PIN."
 
+            message.contains("aprovacao", ignoreCase = true) &&
+                message.contains("expirou", ignoreCase = true) ->
+                "O pedido de aprovação expirou no PC. Tente de novo e toque em " +
+                    "Aprovar na janela do PC."
+
+            message.contains("negada", ignoreCase = true) ->
+                "A conexão foi negada no PC. Peça para aprovar na janela do PC " +
+                    "ou desligue \"Exigir aprovação no PC\"."
+
+            message.contains("bloqueado", ignoreCase = true) &&
+                message.contains("PC", ignoreCase = true) ->
+                "Este aparelho está bloqueado no PC. Espere o bloqueio acabar " +
+                    "ou use \"Limpar\" na janela do PC."
+
+            message.contains("limite de sessoes", ignoreCase = true) ->
+                "O PC atingiu o limite de sessões simultâneas configurado na janela do PC."
+
+            message.contains("limite de duracao", ignoreCase = true) ->
+                "O PC encerrou a sessão pelo limite de duração configurado na janela do PC."
+
+            message.contains("modo viagem", ignoreCase = true) ->
+                "O PC está em modo viagem: conecte pelo Tailscale (perfil Fora) " +
+                    "ou pelo cabo USB."
+
             message.contains("pin", ignoreCase = true) ||
                 message.contains("autentic", ignoreCase = true) ->
                 "O PIN tem que ser o mesmo configurado no PC (server.py --set-pin)."
@@ -2215,6 +2601,7 @@ class MainActivity : Activity(), RemoteView.Listener {
 
     private fun disconnect() {
         cancelRetry()
+        stopApprovalCountdown()
         stopFiles()
         val c = client
         client = null
@@ -2225,6 +2612,9 @@ class MainActivity : Activity(), RemoteView.Listener {
         connectBtn.isEnabled = true
         pairBtn.isEnabled = true
         remoteView.resetZoom()
+        resetPcMonitor()
+        diagInfo = null
+        inputLatencyMs = 0
         resetTransientUi()
         resetVideo()
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
@@ -2236,11 +2626,52 @@ class MainActivity : Activity(), RemoteView.Listener {
         updateLastPcCard()
     }
 
+    /** Caixa de diagnostico: numeros reais do PC + RTT de entrada medido no app. */
+    private fun showDiagnosticsDialog() {
+        if (!connected) return
+        val d = diagInfo
+        val sb = StringBuilder()
+        val codec = if (videoMode) codecLabel() else "JPEG"
+        val enc = serverEncoder.ifEmpty { "?" }
+        sb.appendLine("Video: $codec ($enc) ${serverVw}x${serverVh}")
+        if (d != null) {
+            sb.appendLine(
+                "FPS: ${d.optString("fps", "?")} (alvo ${d.optInt("target", requestedFps)})"
+            )
+            sb.appendLine(
+                "Bitrate: ${d.optString("kbps", "?")} kbps " +
+                    "(alvo ${d.optInt("bitrate", serverBitrate) / 1000} kbps)"
+            )
+            sb.appendLine(
+                "Encode: ${d.optString("enc_ms", "?")} ms  -  " +
+                    "Captura: ${d.optString("cap_ms", "?")} ms  -  " +
+                    "Grab: ${d.optString("grab_ms", "?")} ms"
+            )
+            sb.appendLine("Fila de envio: ${d.optInt("queue", 0) / 1024} KB")
+            val rtt = d.optDouble("rtt", -1.0)
+            sb.appendLine(
+                "RTT (ping): " + if (rtt >= 0) "${"%.0f".format(rtt)} ms" else "-"
+            )
+        } else {
+            sb.appendLine("Aguardando telemetria do PC (servidor antigo nao manda)...")
+        }
+        sb.appendLine(
+            "Entrada (ultimo evento): " +
+                if (inputLatencyMs > 0) "$inputLatencyMs ms" else "-"
+        )
+        sb.appendLine("FPS no app: $fpsNow  -  RTT do ping: $latencyMs ms")
+        AlertDialog.Builder(this)
+            .setTitle(R.string.diagnostics)
+            .setMessage(sb.toString().trim())
+            .setPositiveButton("OK", null)
+            .show()
+    }
+
     private fun updateStatus() {
         if (!connected) return
         val parts = ArrayList<String>(4)
         if (deviceName.isNotEmpty()) parts.add(deviceName)
-        parts.add(if (videoMode) "H.264" else "JPEG")
+        parts.add(if (videoMode) codecLabel() else "JPEG")
         if (videoMode && requestedFps > 0) {
             // fps real / fps pedido: deixa claro quando o PC nao acompanha.
             parts.add("$fpsNow/$requestedFps fps")
@@ -3149,10 +3580,112 @@ class MainActivity : Activity(), RemoteView.Listener {
         return String.format(Locale.US, "%.1f %s", value, units[i])
     }
 
+    // ------------------------------------------------------------ rede / Tailscale
+
+    private fun describeNetwork(caps: NetworkCapabilities?): String {
+        if (caps == null) return "rede"
+        return when {
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) -> "VPN/Tailscale"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "Wi-Fi"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "dados móveis"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "cabo"
+            else -> "rede"
+        }
+    }
+
+    private fun startNetworkWatch() {
+        if (netWatch != null) return
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                val caps = try {
+                    connectivity.getNetworkCapabilities(network)
+                } catch (_: Exception) {
+                    null
+                }
+                val label = describeNetwork(caps)
+                ui.post { onNetworkAvailable("$network|$label", label) }
+            }
+
+            override fun onCapabilitiesChanged(
+                network: Network,
+                caps: NetworkCapabilities
+            ) {
+                // Ligar/desligar o Tailscale (VPN) muda a descricao sem trocar
+                // a rede fisica; tambem conta como rede nova.
+                val label = describeNetwork(caps)
+                ui.post { onNetworkAvailable("$network|$label", label) }
+            }
+        }
+        try {
+            connectivity.registerDefaultNetworkCallback(cb, ui)
+            netWatch = cb
+        } catch (_: Exception) {
+            netWatch = null
+        }
+    }
+
+    private fun stopNetworkWatch() {
+        val cb = netWatch ?: return
+        netWatch = null
+        try {
+            connectivity.unregisterNetworkCallback(cb)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun onNetworkAvailable(key: String, label: String) {
+        if (lastNetKey.isEmpty()) {
+            lastNetKey = key
+            lastNetLabel = label
+            return
+        }
+        if (key == lastNetKey) return
+        val antigo = lastNetLabel
+        lastNetKey = key
+        lastNetLabel = label
+        val host = hostInput.text.toString().trim()
+        val usb = host.startsWith("127.") || host.equals("localhost", ignoreCase = true)
+        val dns = prefs.getString("dns_" + profileKeys[profile], "").orEmpty()
+        val peloTailscale = host.startsWith("100.") ||
+            (host.contains(".") && !Regex("^[0-9.]+$").matches(host)) ||
+            (dns.isNotEmpty() && host.equals(dns, ignoreCase = true))
+        val dica = when {
+            usb -> "O USB não depende da rede."
+            peloTailscale -> "A conexão pelo Tailscale reconecta sozinha."
+            label == "Wi-Fi" -> ""
+            else -> " Para acessar fora de casa, ligue o Tailscale e use o perfil Fora."
+        }
+        val msg = buildString {
+            append("Nova rede: ")
+            append(label)
+            if (antigo.isNotEmpty() && antigo != label) append(" (antes: $antigo)")
+            append(".")
+            if (dica.isNotEmpty()) append(' ').append(dica)
+        }
+        if (!connected && resumed) connectStatus.text = msg
+        if (resumed || connected) toast(msg)
+    }
+
+    private fun localNetworkAvailable(): Boolean = try {
+        connectivity.allNetworks.any { network ->
+            val caps = connectivity.getNetworkCapabilities(network) ?: return@any false
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+        }
+    } catch (_: Exception) {
+        true
+    }
+
     // ------------------------------------------------------------ descoberta
 
     private fun scanNetwork() {
         if (scanning) return
+        if (!localNetworkAvailable()) {
+            connectStatus.text =
+                "Sem Wi-Fi local: a busca não acha PCs em outra rede. " +
+                    "Use o perfil Fora com Tailscale ou o cabo USB."
+            return
+        }
         scanning = true
         scanBtn.isEnabled = false
         connectStatus.text = "Procurando PCs na rede…"
@@ -3169,6 +3702,10 @@ class MainActivity : Activity(), RemoteView.Listener {
                         hostInput.setText(found[0].host)
                         portInput.setText(found[0].port.toString())
                         connectStatus.text = "Encontrado: ${found[0].name}"
+                        if (found[0].macs.isNotEmpty()) {
+                            saveWolMacs(found[0].macs)
+                            updateWakeButton()
+                        }
                     }
 
                     else -> showDevicePicker(found)
@@ -3186,6 +3723,10 @@ class MainActivity : Activity(), RemoteView.Listener {
                 hostInput.setText(device.host)
                 portInput.setText(device.port.toString())
                 connectStatus.text = "Selecionado: ${device.name}"
+                if (device.macs.isNotEmpty()) {
+                    saveWolMacs(device.macs)
+                    updateWakeButton()
+                }
             }
             .setNegativeButton("Cancelar", null)
             .show()
@@ -3722,6 +4263,32 @@ class MainActivity : Activity(), RemoteView.Listener {
     // ------------------------------------------------------------- som do PC
 
     /** Liga/desliga o som do PC nesta sessao (desligado por padrao). */
+    /** Liga/desliga o perfil "Latencia minima" do encoder do PC. */
+    private fun toggleLowLatency() {
+        lowLatency = !lowLatency
+        prefs.edit().putBoolean("low_latency", lowLatency).apply()
+        latencyBtn.text = getString(
+            if (lowLatency) R.string.latency_min_on else R.string.latency_min_off
+        )
+        client?.applyLowLatency(lowLatency)
+    }
+
+    /** Liga/desliga o monitor fisico do PC sem interromper o video. */
+    private fun togglePcMonitor() {
+        if (!connected) return
+        val off = !pcMonitorOff
+        client?.setDisplay(off)
+        pcMonitorOff = off
+        displayBtn.text = getString(if (off) R.string.display_on else R.string.display_off)
+    }
+
+    private fun resetPcMonitor() {
+        pcMonitorOff = false
+        if (::displayBtn.isInitialized) {
+            displayBtn.text = getString(R.string.display_off)
+        }
+    }
+
     private fun toggleAudio() {
         if (!audioSupported) {
             toast(

@@ -334,6 +334,24 @@
                     android:textSize="14sp" />
 
                 <TextView
+                    android:id="@+id/wakeBtn"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:background="@drawable/bg_btn"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:foreground="?android:attr/selectableItemBackground"
+                    android:gravity="center"
+                    android:minHeight="46dp"
+                    android:paddingTop="8dp"
+                    android:paddingBottom="8dp"
+                    android:text="@string/wake_pc"
+                    android:textColor="@color/text"
+                    android:textSize="14sp"
+                    android:visibility="gone" />
+
+                <TextView
                     android:id="@+id/forgetBtn"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
@@ -349,6 +367,24 @@
                     android:text="@string/forget_pc"
                     android:textColor="@color/muted"
                     android:textSize="12sp" />
+
+                <!-- Trava opcional: pede biometria antes de conectar/parear. -->
+                <TextView
+                    android:id="@+id/bioBtn"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:background="@android:color/transparent"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:foreground="?android:attr/selectableItemBackground"
+                    android:gravity="center"
+                    android:minHeight="36dp"
+                    android:paddingTop="4dp"
+                    android:paddingBottom="4dp"
+                    android:text="@string/bio_lock_off"
+                    android:textColor="@color/muted"
+                    android:textSize="12sp"
+                    android:visibility="gone" />
             </LinearLayout>
 
             <TextView
@@ -827,6 +863,11 @@
                 android:text="@string/quality_medium" />
 
             <TextView
+                android:id="@+id/latencyBtn"
+                style="@style/MenuRow"
+                android:text="@string/latency_min_off" />
+
+            <TextView
                 android:id="@+id/monitorBtn"
                 style="@style/MenuRow"
                 android:text="@string/monitor_one"
@@ -848,6 +889,16 @@
                 style="@style/MenuRow"
                 android:alpha="0.45"
                 android:text="@string/audio_off" />
+
+            <TextView
+                android:id="@+id/displayBtn"
+                style="@style/MenuRow"
+                android:text="@string/display_off" />
+
+            <TextView
+                android:id="@+id/diagBtn"
+                style="@style/MenuRow"
+                android:text="@string/diagnostics" />
 
             <TextView
                 android:id="@+id/recentesBtn"

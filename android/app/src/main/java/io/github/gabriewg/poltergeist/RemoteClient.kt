@@ -22,6 +22,7 @@ import java.security.cert.X509Certificate
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocket
 
@@ -54,9 +55,9 @@ class RemoteClient(
     private val deviceKey: String? = null
 ) {
 
-    /** Recebe o video H.264 ja no formato do protocolo (sem copia extra). */
+    /** Recebe o video H.264/HEVC ja no formato do protocolo (sem copia extra). */
     interface VideoSink {
-        fun onVideoConfig(width: Int, height: Int, csd: ByteArray)
+        fun onVideoConfig(width: Int, height: Int, csd: ByteArray, codec: String)
         fun onVideoFrame(data: ByteArray, keyframe: Boolean)
     }
 
@@ -66,6 +67,12 @@ class RemoteClient(
         fun onFrame(bitmap: Bitmap, cursorNx: Float, cursorNy: Float)
         fun onCursor(cursorNx: Float, cursorNy: Float)
         fun onStats(fps: Int, latencyMs: Int)
+
+        /** Telemetria periodica do PC (MSG_STATS): fps real, encode, fila... */
+        fun onDiagnostics(info: JSONObject) {}
+
+        /** RTT de ida e volta de um evento discreto (clique/tecla/rolagem). */
+        fun onInputLatency(ms: Int) {}
         fun onError(message: String)
         fun onClosed()
 
@@ -121,26 +128,54 @@ class RemoteClient(
          * conseguiu capturar (sem dispositivo) ou parou no meio.
          */
         fun onAudioStatus(on: Boolean, message: String) {}
+
+        /**
+         * Fase 7: estado da aprovacao no PC (opt-in no servidor).
+         * `state` = "pending" (aguardando clique no PC, com `timeoutSec` em
+         * segundos) ou "approved". Servidor antigo nunca manda.
+         */
+        fun onApproval(state: String, timeoutSec: Int) {}
     }
 
     var listener: Listener? = null
 
     /**
      * O aparelho suporta H.264 (MediaCodec)? Definir antes de `start()`.
-     * Sem isso, o HELLO anuncia so `jpeg` e o servidor continua no JPEG.
+     * Sem isso, o HELLO nao anuncia `h264` e o servidor continua no JPEG.
      */
     @Volatile
     var offerH264 = false
+
+    /**
+     * O aparelho suporta HEVC/H.265 (MediaCodec)? Definir antes de `start()`.
+     * O servidor so' escolhe HEVC se o app anunciar e a maquina tiver encoder.
+     */
+    @Volatile
+    var offerHevc = false
 
     /** Sincronizar automaticamente a area de transferencia? Definir antes de `start()`. */
     @Volatile
     var clipAuto = true
 
-    // Sink H.264: o `pendingConfig` guarda SPS/PPS que chegaram antes do
+    /**
+     * Perfil "Latencia minima": manda o encoder sem fila extra (QSV
+     * async_depth=1). Vai no HELLO; trocar depois usa `setLowLatency`.
+     */
+    @Volatile
+    var lowLatency = false
+
+    private data class PendingVideoConfig(
+        val width: Int,
+        val height: Int,
+        val csd: ByteArray,
+        val codec: String
+    )
+
+    // Sink de video: o `pendingConfig` guarda o CSD que chegou antes do
     // TextureView existir; o app reaplica ao anexar o decoder.
     private val videoLock = Any()
     private var videoSink: VideoSink? = null
-    private var pendingConfig: Triple<Int, Int, ByteArray>? = null
+    private var pendingConfig: PendingVideoConfig? = null
     private var lastVideoCursor: Pair<Float, Float>? = null
 
     @Volatile
@@ -152,6 +187,14 @@ class RemoteClient(
     private var reader: Thread? = null
     private var writer: Thread? = null
     private var pinger: Thread? = null
+    private var mover: Thread? = null
+
+    // Movimento coalescido: o dedo gera muitos eventos por segundo e so' a
+    // posicao mais nova importa. A thread `lc-move` drena o pendente a cada
+    // ~8 ms; cliques/teclas/roleta fazem flush antes de sair para preservar a
+    // ordem (mover -> clicar).
+    private val inputLock = Any()
+    private val pendingMove = AtomicReference<String?>(null)
 
     // Audio do PC (Opus -> PCM no AudioTrack). Ligado por pedido do usuario.
     private val audioLock = Any()
@@ -198,6 +241,8 @@ class RemoteClient(
         }
         writer?.interrupt()
         pinger?.interrupt()
+        mover?.interrupt()
+        pendingMove.set(null)
     }
 
     private fun runLoop() {
@@ -226,22 +271,23 @@ class RemoteClient(
 
             // 2) HELLO: PIN, token de pareamento ou chave do aparelho.
             //    Nenhum segredo e enviado: so o HMAC do nonce.
-            //    v4 anuncia os codecs de video e o bitrate alvo; apps/servidores
-            //    antigos ignoram os campos extras.
+            //    v5 anuncia HEVC/H.264/JPEG e o bitrate alvo; apps/servidores
+            //    antigos ignoram os campos extras (e nunca recebem HEVC).
+            val videoCodecs = JSONArray()
+            if (offerHevc) videoCodecs.put("hevc")
+            if (offerH264) videoCodecs.put("h264")
+            videoCodecs.put("jpeg")
             val hello = JSONObject()
-                .put("v", 4)
+                .put("v", 5)
                 .put("name", Build.MODEL)
                 .put("width", width)
                 .put("quality", quality)
                 .put("fps", fps)
                 .put("bitrate", bitrate)
-                .put(
-                    "video",
-                    if (offerH264) JSONArray().put("h264").put("jpeg")
-                    else JSONArray().put("jpeg")
-                )
+                .put("video", videoCodecs)
                 .put("clip", true)
                 .put("clip_auto", clipAuto)
+                .put("latency", if (lowLatency) "min" else "normal")
 
             val token = pairToken
             val savedId = deviceId
@@ -283,6 +329,10 @@ class RemoteClient(
 
             // so mede latencia depois do handshake, senao o ping chega antes do HELLO
             pinger = Thread({ pingLoop() }, "lc-ping").apply {
+                isDaemon = true
+                start()
+            }
+            mover = Thread({ moveLoop() }, "lc-move").apply {
                 isDaemon = true
                 start()
             }
@@ -334,6 +384,14 @@ class RemoteClient(
                                     listener?.onUacInfo(detalhe)
                                 }
                             }
+                        }
+                        // Fase 7: "exigir aprovacao no PC" (opt-in). O app
+                        // antigo ignora estas mensagens e recebe o erro fatal
+                        // se a conexao for negada.
+                        if (info.optString("t", "") == "approval") {
+                            val state = info.optString("state", "")
+                            val timeout = info.optInt("timeout", 0)
+                            post { listener?.onApproval(state, timeout) }
                         }
                         val err = info.optString("error", "")
                         if (err.isNotEmpty()) {
@@ -425,6 +483,28 @@ class RemoteClient(
                         if (ts > 0) latency = (SystemClock.elapsedRealtime() - ts).toInt()
                     }
 
+                    TYPE_STATS -> {
+                        val info = try {
+                            JSONObject(String(payload, Charsets.UTF_8))
+                        } catch (_: Exception) {
+                            JSONObject()
+                        }
+                        if (info.length() > 0) post { listener?.onDiagnostics(info) }
+                    }
+
+                    TYPE_INPUT_ACK -> {
+                        val ts = try {
+                            JSONObject(String(payload, Charsets.UTF_8)).optLong("ts", 0)
+                        } catch (_: Exception) {
+                            0
+                        }
+                        if (ts > 0) {
+                            val ms = (SystemClock.elapsedRealtime() - ts)
+                                .toInt().coerceAtLeast(0)
+                            post { listener?.onInputLatency(ms) }
+                        }
+                    }
+
                     TYPE_FILES_AVAILABLE -> {
                         val info = try {
                             JSONObject(String(payload, Charsets.UTF_8))
@@ -484,7 +564,7 @@ class RemoteClient(
 
     /** Abre o socket TLS 1.3 com pinning da SPKI. */
     private fun openTls(): SSLSocket {
-        val ssl = tlsContext(expectedFingerprint).socketFactory.createSocket() as SSLSocket
+        val ssl = tlsContext(expectedFingerprint, host).socketFactory.createSocket() as SSLSocket
         ssl.tcpNoDelay = true
         ssl.receiveBufferSize = 1 shl 20
         ssl.connect(InetSocketAddress(host, port), 6000)
@@ -529,13 +609,33 @@ class RemoteClient(
     private fun writeLoop() {
         try {
             while (running) {
-                val data = queue.poll(500, TimeUnit.MILLISECONDS) ?: continue
+                val first = queue.poll(500, TimeUnit.MILLISECONDS) ?: continue
                 val o = out ?: break
-                o.write(data)
+                // Escreve tudo o que ja' esta' na fila e faz um unico flush:
+                // rajadas de entrada/cursor viram um write por lote.
+                o.write(first)
+                var proximo = queue.poll()
+                while (proximo != null) {
+                    o.write(proximo)
+                    proximo = queue.poll()
+                }
                 o.flush()
             }
         } catch (_: Exception) {
             // socket fechado: a thread de leitura avisa a Activity
+        }
+    }
+
+    /** Drena o movimento pendente a cada ~8 ms (125 Hz maximo). */
+    private fun moveLoop() {
+        while (running) {
+            try {
+                Thread.sleep(8)
+            } catch (_: InterruptedException) {
+                return
+            }
+            if (!running) return
+            flushMove()
         }
     }
 
@@ -586,10 +686,20 @@ class RemoteClient(
         val w = (((payload[0].toInt() and 0xFF) shl 8) or (payload[1].toInt() and 0xFF))
         val h = (((payload[2].toInt() and 0xFF) shl 8) or (payload[3].toInt() and 0xFF))
         if (w < 16 || h < 16) return
-        val csd = payload.copyOfRange(4, payload.size)
+        // H.264 mantem o formato historico: CSD comeca em 0x00 (start code).
+        // HEVC (so' para apps que anunciaram "hevc") traz o marcador 0x01.
+        var codec = "h264"
+        var offset = 4
+        if ((payload[4].toInt() and 0xFF) == 1) {
+            if (payload.size < 6) return
+            codec = "hevc"
+            offset = 5
+        }
+        if (payload.size <= offset) return
+        val csd = payload.copyOfRange(offset, payload.size)
         synchronized(videoLock) {
-            pendingConfig = Triple(w, h, csd)
-            videoSink?.onVideoConfig(w, h, csd)
+            pendingConfig = PendingVideoConfig(w, h, csd, codec)
+            videoSink?.onVideoConfig(w, h, csd, codec)
         }
     }
 
@@ -625,7 +735,7 @@ class RemoteClient(
         }
     }
 
-    // ------------------------------------------------------------ sink H.264
+    // ------------------------------------------------------------ sink de video
 
     /**
      * Anexa o decoder (quando o TextureView fica pronto). Se o servidor ja
@@ -635,7 +745,9 @@ class RemoteClient(
     fun attachVideoSink(sink: VideoSink) {
         synchronized(videoLock) {
             videoSink = sink
-            pendingConfig?.let { (w, h, csd) -> sink.onVideoConfig(w, h, csd) }
+            pendingConfig?.let { p ->
+                sink.onVideoConfig(p.width, p.height, p.csd, p.codec)
+            }
         }
         requestKeyframe()
     }
@@ -655,6 +767,11 @@ class RemoteClient(
     /** Pede ao servidor para voltar ao JPEG (decoder recusou o stream). */
     fun requestJpeg() {
         sendInput("{\"t\":\"r\",\"video\":\"jpeg\"}")
+    }
+
+    /** Pede ao servidor para trocar para H.264 (fallback do HEVC). */
+    fun requestH264() {
+        sendInput("{\"t\":\"r\",\"video\":\"h264\"}")
     }
 
     /**
@@ -728,7 +845,28 @@ class RemoteClient(
     // ------------------------------------------------------------ entrada
 
     private fun sendInput(json: String) {
+        synchronized(inputLock) {
+            // Ordem: o movimento pendente sai antes de um clique/tecla/roleta.
+            pendingMove.getAndSet(null)?.let { sendInputNow(it) }
+            sendInputNow(json)
+        }
+    }
+
+    private fun sendInputNow(json: String) {
         sendFrame(TYPE_INPUT, json.toByteArray(Charsets.UTF_8))
+    }
+
+    private fun flushMove() {
+        synchronized(inputLock) {
+            val json = pendingMove.getAndSet(null) ?: return
+            sendInputNow(json)
+        }
+    }
+
+    private fun queueMove(json: String) {
+        synchronized(inputLock) {
+            pendingMove.set(json)
+        }
     }
 
     private fun sendJson(type: Int, obj: JSONObject) {
@@ -748,19 +886,19 @@ class RemoteClient(
     }
 
     fun moveAbs(nx: Float, ny: Float) {
-        sendInput("{\"t\":\"m\",\"x\":$nx,\"y\":$ny}")
+        queueMove("{\"t\":\"m\",\"x\":$nx,\"y\":$ny}")
     }
 
     fun moveRel(dx: Float, dy: Float) {
-        sendInput("{\"t\":\"mr\",\"dx\":$dx,\"dy\":$dy}")
+        queueMove("{\"t\":\"mr\",\"dx\":$dx,\"dy\":$dy}")
     }
 
     fun button(btn: String, down: Boolean) {
-        sendInput("{\"t\":\"b\",\"btn\":\"$btn\",\"down\":$down}")
+        sendInput("{\"t\":\"b\",\"btn\":\"$btn\",\"down\":$down,\"ts\":${SystemClock.elapsedRealtime()}}")
     }
 
     fun click(btn: String, count: Int) {
-        sendInput("{\"t\":\"c\",\"btn\":\"$btn\",\"count\":$count}")
+        sendInput("{\"t\":\"c\",\"btn\":\"$btn\",\"count\":$count,\"ts\":${SystemClock.elapsedRealtime()}}")
     }
 
     fun scroll(dy: Float, dx: Float) {
@@ -769,7 +907,7 @@ class RemoteClient(
 
     fun key(key: String, mods: List<String>) {
         val modsJson = mods.joinToString(",") { "\"$it\"" }
-        sendInput("{\"t\":\"k\",\"key\":\"$key\",\"mods\":[$modsJson]}")
+        sendInput("{\"t\":\"k\",\"key\":\"$key\",\"mods\":[$modsJson],\"ts\":${SystemClock.elapsedRealtime()}}")
     }
 
     /**
@@ -787,7 +925,7 @@ class RemoteClient(
             .replace("\n", "\\n")
             .replace("\r", "\\r")
             .replace("\t", "\\t")
-        sendInput("{\"t\":\"kt\",\"text\":\"$escaped\"}")
+        sendInput("{\"t\":\"kt\",\"text\":\"$escaped\",\"ts\":${SystemClock.elapsedRealtime()}}")
     }
 
     fun configure(newWidth: Int, newQuality: Int, newFps: Int, newBitrate: Int) {
@@ -803,6 +941,18 @@ class RemoteClient(
 
     fun selectMonitor(index: Int) {
         sendInput("{\"t\":\"mon\",\"i\":$index}")
+    }
+
+    /** Pede ao PC para apagar/acender o monitor fisico (a sessao continua). */
+    fun setDisplay(off: Boolean) {
+        sendInput("{\"t\":\"display\",\"off\":$off}")
+    }
+
+    /** Liga/desliga o perfil "Latencia minima" do encoder na sessao. */
+    fun applyLowLatency(on: Boolean) {
+        lowLatency = on
+        val perfil = if (on) "min" else "normal"
+        sendInput("{\"t\":\"r\",\"latency\":\"$perfil\"}")
     }
 
     // ------------------------------------------------ area de transferencia
@@ -853,14 +1003,16 @@ class RemoteClient(
         const val TYPE_UAC = 0x1B
         const val TYPE_AUDIO = 0x1C
         const val TYPE_AUDIO_CFG = 0x1D
+        const val TYPE_STATS = 0x1E
+        const val TYPE_INPUT_ACK = 0x1F
         const val TYPE_FILES_AVAILABLE = 0x28
 
         private const val MAX_INCOMING = 16 * 1024 * 1024
         private const val MAX_CLIP_BYTES = 16 * 1024
 
-        internal fun tlsContext(expected: String?): SSLContext {
+        internal fun tlsContext(expected: String?, host: String? = null): SSLContext {
             val ctx = SSLContext.getInstance("TLS")
-            ctx.init(null, arrayOf(PinningTrustManager(expected)), SecureRandom())
+            ctx.init(null, arrayOf(PinningTrustManager(expected, host)), SecureRandom())
             return ctx
         }
 
@@ -872,7 +1024,7 @@ class RemoteClient(
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
                 throw IOException("TLS 1.3 exige Android 10 ou mais novo")
             }
-            val ssl = tlsContext(null).socketFactory.createSocket() as SSLSocket
+            val ssl = tlsContext(null, host).socketFactory.createSocket() as SSLSocket
             try {
                 ssl.connect(InetSocketAddress(host, port), timeoutMs)
                 ssl.soTimeout = timeoutMs

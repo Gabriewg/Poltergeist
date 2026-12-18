@@ -1,0 +1,100 @@
+# Andamento do desenvolvimento
+
+Registro de trabalho para retomar o contexto depois. Não contém PIN, chaves
+privadas, senhas nem credenciais; ao atualizar, mantenha essa regra.
+
+## Estado atual — 2026-12-17/18
+
+- Branch de trabalho: `fase-7-confianca`, com o PR **#64** aberto para `main`
+  (título: *Fases 6 e 7: latência, controles de confiança, cliente web e
+  Wake-on-LAN*).
+- Versão do projeto: **2.7.0** (`versionCode` 28 no Android; nada de tag ou
+  release publicado nesta rodada).
+- PR #64: commit final da branch `7f17544` (`web: HTTPS confiavel do
+  Tailscale (Let's Encrypt) via SNI`) com CI verde; merge em `main` feito sem
+  criar tag/release. O hash do merge commit fica no `git log main`.
+- PC de desenvolvimento:
+  - executável instalado em `C:\Program Files\Poltergeist\Poltergeist.exe`
+    (SHA-256 `d68185cbd50920c2a632b70db7b325307cd40f2a70f167feabba891a671b13a2`);
+  - `manifest.json` com o hash do app e do `PoltergeistService.exe` conferido;
+  - serviço `Poltergeist` (`PoltergeistService.exe --service`) **Running**;
+  - app desktop rodando e escutando na porta TCP `8765` (UDP `8766`);
+  - pasta de dados `%LOCALAPPDATA%\Poltergeist` com `cert.pem`/`key.pem`
+    (autoassinado ECDSA P-256) e `trusted.pem`/`trusted.key` (Let's Encrypt).
+
+## O que foi feito nesta rodada
+
+1. **Cliente web e paridade com o app Android** (`server/web/`, `webclient.py`):
+   - página na mesma porta TLS do app via ALPN `http/1.1`, WebSocket `/ws` e
+     HTTP mínimo sem dependências novas;
+   - identidade visual azul-noite/fantasma/Pixelify Sans, touchpad com gestos,
+     teclado/teclas especiais, macros, ajustes (presets, latência mínima,
+     monitor), área de transferência e som Opus via WebCodecs;
+   - WOL, envio de arquivos e UAC continuam fora do cliente web.
+2. **HTTPS confiável do Tailscale** (`server/tailscale_cert.py`,
+   `server/security.py`, `server/server.py`, `server/desktop/`):
+   - `tailscale cert` emite o par Let's Encrypt do nome MagicDNS; validação de
+     SAN/chave/validade, escrita atômica, renovação automática perto de 14 dias
+     e mensagens de erro amigáveis;
+   - apresentação do certificado somente por SNI do nome `.ts.net`; conexões por
+     IP e o app Android continuam no autoassinado com pinning SPKI;
+   - botão **Ativar HTTPS confiável** / **Gerenciar** no cartão SERVIDOR, modal
+     com status/dias/remoção e URL **NO NAVEGADOR** trocando para o nome
+     `.ts.net`;
+   - app Android aceita certificado de CA pública válido para o nome DNS
+     conectado (sem afrouxar o pin para IP ou remover o alerta de MITM).
+3. **Conta Tailscale**: o usuário habilitou **HTTPS Certificates** no painel
+   (`https://login.tailscale.com/admin/dns`), clicou em **Ativar HTTPS
+   confiável** e validou o acesso pelo iPhone. O par real é da cadeia Let's
+   Encrypt, emitido em 2026-12-18 (UTC), válido por ~90 dias, com SAN do nome
+   MagicDNS do PC.
+4. **Testes e verificações**:
+   - `server/test_tls_cert.py` novo, 72 verificações, incluindo handshake TLS
+     real por SNI (nome `.ts.net` recebe o confiável; IP/outro SNI recebe o
+     autoassinado);
+   - suíte do servidor: 19 arquivos de teste passando (todos os `test_*.py`,
+     exceto o `test_client.py` que exige servidor rodando);
+   - `ruff check .` limpo, `python -m compileall -q server` ok,
+     `node --check server/web/app.js` ok;
+   - Android: `gradlew :app:compileDebugKotlin` OK;
+   - validação real: Edge headless carregando `https://<nome>.ts.net:8765/` com
+     certificado válido, `fetch` do Node em `/health` → 200 `ok`, log do PC
+     mostrando cliente web conectado pela URL confiável;
+   - PC atualizado e app reiniciado com o executável novo; serviço intacto.
+5. **Documentação**: `README.md`, `README.en.md`, `docs/fase-7.md`,
+   `CHANGELOG.md`, `docs/andamento.md` (este arquivo) e CI
+   (`.github/workflows/ci.yml` com o passo `test_tls_cert.py`).
+
+## Pendências e próximos passos
+
+- **Não foi criada tag nem release** (GitHub Release/APK/EXEs de publicação),
+  conforme pedido. Quando for lançar, seguir `RELEASING.md`.
+- O APK de **release** assinado (e a atualização do app no celular, se
+  desejado) ainda não foi gerado nesta rodada; o keystore oficial fica fora do
+  repositório (`D:\dev\PROJETOS\Poltergeist-keystore\keystore.properties`,
+  usar via `POLTERGEIST_KEYSTORE_PROPERTIES`).
+- O `PoltergeistService.exe` instalado não mudou nesta rodada (só o
+  `Poltergeist.exe`); se o serviço for reconstruído depois, atualizar o
+  `manifest.json` e reinstalar conforme `docs/servico-windows.md`.
+- O certificado `trusted.pem` é renovado automaticamente pelo servidor quando
+  faltarem menos de 14 dias (com o Tailscale e o CLI disponíveis); para forçar,
+  usar **Gerenciar → Renovar certificado** na janela ou apagar/refazer o par.
+- O nome MagicDNS, IPs e dados de pareamento do PC ficam fora do repositório;
+  consultar com `tailscale status --json` e a pasta de dados local.
+
+## Comandos úteis
+
+```powershell
+# na pasta server/
+.venv\Scripts\python.exe test_tls_cert.py
+.venv\Scripts\python.exe test_web.py
+.venv\Scripts\python.exe -m ruff check .
+
+# Android
+cd ..\android
+.\gradlew.bat :app:compileDebugKotlin --console=plain
+
+# executável do PC (depois atualizar manifest.json e instalar em Program Files)
+cd ..\server
+cmd /c build-exe.bat
+```

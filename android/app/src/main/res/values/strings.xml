@@ -9,7 +9,14 @@
     <string name="connect">Conectar</string>
     <string name="pair_qr">Parear com QR Code</string>
     <string name="scan">Procurar na rede</string>
+    <string name="wake_pc">Ligar PC (Wake-on-LAN)</string>
+    <string name="wake_sending">Enviando Wake-on-LAN para %1$s…</string>
     <string name="forget_pc">Esquecer este PC</string>
+    <string name="bio_lock_off">Biometria ao conectar: desligada</string>
+    <string name="bio_lock_on">Biometria ao conectar: ligada</string>
+    <string name="bio_lock_unavailable">Biometria ao conectar: cadastre uma biometria no Android</string>
+    <string name="bio_title_connect">Confirmar conexão</string>
+    <string name="bio_title_pair">Confirmar pareamento</string>
     <string name="usb_help">USB: rode "adb reverse tcp:8765 tcp:8765" no PC e conecte em 127.0.0.1</string>
 
     <!-- Tela de conexão -->
@@ -60,6 +67,11 @@
     <string name="keys_shortcuts">Teclas de atalho</string>
     <string name="clipboard">Área de transferência</string>
     <string name="audio_off">Som do PC: desligado</string>
+    <string name="display_off">Apagar tela do PC</string>
+    <string name="display_on">Acender tela do PC</string>
+    <string name="diagnostics">Diagnóstico</string>
+    <string name="latency_min_off">Latência mínima: desligada</string>
+    <string name="latency_min_on">Latência mínima: ligada</string>
     <string name="audio_on">Som do PC: ligado</string>
     <string name="audio_starting">Som do PC: ligando…</string>
     <string name="audio_unavailable">Este PC não conseguiu capturar o som</string>

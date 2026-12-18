@@ -32,8 +32,8 @@ android {
         applicationId = "io.github.gabriewg.poltergeist"
         minSdk = 29
         targetSdk = 34
-        versionCode = 26
-        versionName = "2.5.5"
+        versionCode = 28
+        versionName = "2.7.0"
     }
 
     // A chave de release fica FORA do repositorio. No CI ela vem dos GitHub
@@ -84,4 +84,7 @@ dependencies {
     // dependencia transitiva: sem isso o leitor de QR abre e cai na hora com
     // NoClassDefFoundError (androidx.core.content.ContextCompat).
     implementation("androidx.core:core:1.12.0")
+    // Fase 7: BiometricPrompt/BiometricManager oficiais (compativel com
+    // Android 10+, inclusive biometria fraca como reconhecimento facial).
+    implementation("androidx.biometric:biometric:1.1.0")
 }
