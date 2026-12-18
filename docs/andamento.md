@@ -16,8 +16,8 @@ privadas, senhas nem credenciais; ao atualizar, mantenha essa regra.
   `main`); pode ser removida depois se o usuário quiser.
 - PC de desenvolvimento:
   - executável instalado em `C:\Program Files\Poltergeist\Poltergeist.exe`
-    (SHA-256 `68c683242308aa176a67af6fab0f1c4dddc79ad53285b67e513f913ef4da0702`,
-    build da remoção do ajuste automático de qualidade);
+    (SHA-256 `0dade27c8ffdda8e9ebd91098f2444e44f8402863f8ecff5bc82876223dfc4ce`,
+    build da correção de FPS/pacing/DXGI);
   - `manifest.json` com o hash do app e do `PoltergeistService.exe` conferido;
   - serviço `Poltergeist` (`PoltergeistService.exe --service`) **Running**;
   - app desktop rodando e escutando na porta TCP `8765` (UDP `8766`);
@@ -143,3 +143,44 @@ cmd /c build-exe.bat
   20 s, sem linhas de `nivel`/`qualidade ajustada` no log (só telemetria de
   fps/custo e o `rtt` para diagnóstico).
 - Commit e push em `main` (sem tag/release).
+
+## Rodada — correção de FPS (2026-12-17)
+
+- Diagnóstico a pedido do usuário (modo 60 fps abaixo de 40 e 30 fps sem
+  chegar a 29/30): o HEVC não era a causa principal; a regressão vinha do
+  busy-wait no último milissegundo de `Server._sleep_until` (cursor a 60 Hz e
+  loop de vídeo) e `Grabber._feeder_wait` (pacing da thread de captura). O
+  spin segurava o GIL e roubava CPU do encode/captura, e o encode HEVC (mais
+  caro que H.264) deixava o efeito mais visível.
+- `server/server.py`: os dois waits agora usam `asyncio.sleep`/`Event.wait`
+  normais, contando com `timeBeginPeriod(1)` já ativo no app desktop e no
+  servidor. O fallback DXGI também deixou de desligar a GPU para sempre após
+  erro de criação/`grab` ou mismatch de output: tenta novamente em 2 s (sem
+  output criado) ou 5 s (outputs sem correspondência), limpa `_dxgi_outputs`
+  e loga o mismatch uma única vez.
+- `server/test_pipeline.py`: novo caso 8 com 8 verificações cobrindo mismatch,
+  erro de criação e recuperação do DXGI; total do pipeline passou de 19 para
+  27 verificações.
+- Medições válidas (benchmarks `bench_*`, 1280x720, QSV, animação Tk real, i5-8265U,
+  timer de 1 ms): sem spin, feeder ~59,8/s a 60 fps; HEVC 30 fps ~29–30,
+  HEVC 60 fps ~41–56, H.264 60 fps ~52–56. Com spin, HEVC 60 fps ~20–30 e
+  30 fps ~18–20. O HEVC segue mais pesado que o H.264; codec/perfil padrão
+  não foram alterados.
+- Testes: 18 suítes standalone passaram (547 verificações sem celular + 157 do
+  serviço; atualizado nos READMEs), `ruff check .` limpo,
+  `python -m compileall -q .` ok e `:app:compileDebugKotlin` OK. Nenhuma
+  mudança no app Android; APK de release já instalado no `ZF525KRVQQ` continua
+  o mesmo (SHA-256 `c669f21bf3f82e087f04b8e4a9c4cf85d6d97af9cb505e05e8aef92d940514f7`,
+  2.7.0/versionCode 28).
+- Build e instalação: `Poltergeist.exe` reconstruído em `server\dist`
+  (SHA-256 `0dade27c8ffdda8e9ebd91098f2444e44f8402863f8ecff5bc82876223dfc4ce`),
+  instalado em `C:\Program Files\Poltergeist` e `manifest.json` atualizado;
+  serviço `Poltergeist` segue intacto e rodando.
+- Validação real com o app no celular e animação na tela capturada (DXGI,
+  1280x720): HEVC 30 fps ficou em 29–30 fps (`work_ms` ~8–16 ms) e HEVC 60 fps
+  em ~40–56 fps (`work_ms` ~7–15 ms); ao apagar/acender o monitor pelo app o
+  log mostrou a queda para GDI e a volta ao DXGI (`captura DXGI recuperada`),
+  sem desligar a GPU em definitivo. `/health` em HTTPS respondeu 200 `ok`.
+- Observação: dois processos de animação de teste rodando ao mesmo tempo
+  saturavam a CPU e derrubavam o 60 fps para ~36; com uma animação só, os
+  números acima se repetem. Commit e push em `main` (sem tag/release).

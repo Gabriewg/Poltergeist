@@ -17,6 +17,25 @@ O histórico detalhado de cada mudança fica no `git log`.
   antigos ignoram a ausência; novos não mostram mais o aviso) e o servidor
   segue aceitando `rtt` no ping só para telemetria.
 
+### Corrigido
+
+- **Queda de FPS no vídeo (modo 60 fps e 30 fps)**:
+  - `Server._sleep_until` (cursor a 60 Hz e esperas do loop de vídeo) e
+    `Grabber._feeder_wait` (pacing da thread de captura) deixaram de fazer
+    busy-wait no último milissegundo e usam `asyncio.sleep`/`Event.wait`.
+    O spin segurava o GIL e roubava CPU do encode/captura; com HEVC (encode
+    mais caro) o 60 fps caía para ~20–30 fps e o 30 fps para ~18–20 fps mesmo
+    com o timer de 1 ms (`timeBeginPeriod(1)`) já ativo.
+  - O fallback DXGI não desliga mais a GPU para sempre
+    (`_gpu_disabled = True`) após erro de criação/`grab` ou mismatch ao
+    apagar/acender o monitor: volta a tentar em 2 s (sem output criado) ou 5 s
+    (outputs sem correspondência), limpa o mapa de outputs e loga o mismatch
+    uma única vez por episódio.
+  - `server/test_pipeline.py` cobre o retry do DXGI (mismatch, erro de
+    criação e recuperação). Medições com animação real em 1280x720, QSV,
+    i5-8265U: HEVC 30 fps ~29–30 (antes ~18–20), HEVC 60 fps ~41–56 (antes
+    ~20–30) e H.264 60 fps ~52–56; HEVC continua mais pesado que H.264.
+
 ## [2.7.0] - 2026-12-17
 
 ### Adicionado

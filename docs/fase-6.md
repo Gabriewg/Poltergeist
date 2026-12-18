@@ -362,3 +362,23 @@ individuais na branch `fase-6-latencia`:
 - **Documentação**: `README.md`, `README.en.md`, `CHANGELOG.md` e `SECURITY.md`
   atualizados com os recursos, protocolo, qualidade adaptativa e contagem de
   testes da fase.
+
+## Correção pós-2.7.0 — pacing sem busy-wait e retry do DXGI
+
+- **Causa da queda de FPS**: `Server._sleep_until` (usado pelo cursor a 60 Hz
+  e pelo loop de vídeo) e `Grabber._feeder_wait` (pacing da captura) giravam
+  no último milissegundo. O busy-wait segurava o GIL e roubava CPU do
+  encode/captura; o HEVC, por ser mais pesado, ficava ainda mais afetado.
+- **Correção**: os dois agora usam `asyncio.sleep`/`Event.wait` normais,
+  contando com o timer de 1 ms (`timeBeginPeriod(1)`) já ativado no app e no
+  servidor. O fallback DXGI também não desliga mais a GPU para sempre após
+  erro/mismatch (tenta recriar em 2 s ou 5 s, conforme o caso).
+- **Medições** (1280x720, QSV, animação real, i5-8265U): com o spin, HEVC
+  60 fps ~20–30 e 30 fps ~18–20; sem o spin, HEVC 30 fps ~29–30, HEVC 60 fps
+  ~41–56 e H.264 60 fps ~52–56. O HEVC continua mais pesado que o H.264; a
+  escolha de codec/perfil não mudou nesta correção.
+- **Validação**: `test_pipeline.py` ganhou o caso de retry do DXGI; 18 suítes
+  standalone passaram (547 verificações sem celular + 157 do serviço), ruff,
+  compileall e `:app:compileDebugKotlin` OK. No PC instalado, HEVC 30 fps
+  ficou em 29–30 fps, HEVC 60 fps em ~40–56 fps e o log confirmou a queda
+  para GDI e a volta ao DXGI ao apagar/acender o monitor.

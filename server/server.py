@@ -439,6 +439,7 @@ class Grabber:
         # para sempre. Enquanto isso o GDI mantem o video vivo.
         self._gpu_retry_at = 0.0
         self._gpu_error_logged = False
+        self._dxgi_mismatch_logged = False
         self._gdi_error_logged = False
         self._dxgi_create_logged = False
         self._black_since = 0.0
@@ -568,6 +569,7 @@ class Grabber:
             self._cam_output = index
             self._dxgi_outputs[index] = out_idx
             self.backend = "dxgi"
+            self._dxgi_mismatch_logged = False
             extra = "" if rect is None else f" {rect[0]},{rect[1]} {rect[2]}x{rect[3]}"
             log(f"captura via GPU (Desktop Duplication, monitor {index} -> DXGI {out_idx}{extra})")
             return cam
@@ -579,8 +581,13 @@ class Grabber:
             self.backend = "gdi"
             return None
 
-        log("nenhum output DXGI corresponde ao monitor pedido; usando GDI")
-        self._gpu_disabled = True
+        if not self._dxgi_mismatch_logged:
+            log("nenhum output DXGI corresponde ao monitor pedido; usando GDI")
+            self._dxgi_mismatch_logged = True
+        # Nao desliga a GPU para sempre: ao apagar/acender o monitor o Windows
+        # pode enumerar o duplicador de outro jeito por alguns segundos.
+        self._dxgi_outputs.clear()
+        self._gpu_retry_at = time.monotonic() + 5.0
         self._cam = None
         self._cam_output = None
         self.backend = "gdi"
@@ -1001,18 +1008,11 @@ class Grabber:
                 self._cap_owner = None
 
     def _feeder_wait(self, stop: threading.Event, next_at: float) -> None:
-        while not stop.is_set():
-            delay = next_at - time.perf_counter()
-            if delay <= 0:
-                return
-            # Mesmo motivo do `_sleep_until`: o timer do Windows arredonda
-            # sleeps curtos; girar o ultimo milissegundo mantem 60 fps.
-            if delay > 0.002:
-                stop.wait(delay - 0.002)
-            else:
-                while time.perf_counter() < next_at and not stop.is_set():
-                    pass
-                return
+        # Espera normal: o app fixa o timer em 1 ms; busy-wait aqui roubava o
+        # GIL do encode e derrubava o fps real (30 -> ~20).
+        delay = next_at - time.perf_counter()
+        if delay > 0:
+            stop.wait(delay)
 
     def invalidate_video(self) -> None:
         """Forca a proxima captura H.264 a reabrir o encoder (troca de codec)."""
@@ -3054,13 +3054,10 @@ class Server:
         delay = deadline - time.perf_counter()
         if delay <= 0:
             return
-        # O timer padrao do Windows arredonda sleeps curtos para ~15 ms.
-        # Dormir so' ate' ~1,5 ms antes do alvo e girar o resto mantem o
-        # ritmo de 60 fps (o spin e' curto e so' afeta a thread do video).
-        if delay > 0.0015:
-            await asyncio.sleep(delay - 0.0015)
-        while time.perf_counter() < deadline:
-            pass
+        # O app fixa a resolucao do timer em 1 ms (`timeBeginPeriod`), entao
+        # dormir normal acorda a tempo. Girar o ultimo ms segurava o GIL a
+        # 60 Hz e travava encode/captura (fps real caia de 30 para ~15).
+        await asyncio.sleep(delay)
 
     # -------------------------------------------------------------- entrada
 

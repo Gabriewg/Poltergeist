@@ -147,6 +147,73 @@ async def exercita() -> None:
         so_pool._feeder = None
         so_pool.close()
 
+    print("8) falha de correspondencia DXGI nao desliga a GPU para sempre")
+    gpu = server.Grabber(use_gpu=True)
+    original_dxcam = server.dxcam
+
+    class FakeOutput:
+        def __init__(self, left: int) -> None:
+            self.desc = type(
+                "Desc",
+                (),
+                {
+                    "DesktopCoordinates": type(
+                        "Rect",
+                        (),
+                        {
+                            "left": left,
+                            "top": 0,
+                            "right": left + 100,
+                            "bottom": 100,
+                        },
+                    )()
+                },
+            )()
+
+    class FakeCam:
+        def __init__(self, left: int = 0) -> None:
+            self._output = FakeOutput(left)
+            self.released = False
+
+        def release(self) -> None:
+            self.released = True
+
+    class FakeDxcam:
+        fail = False
+        left = 50
+
+        @staticmethod
+        def create(output_idx: int = 0, output_color: str = "BGR"):
+            if FakeDxcam.fail:
+                raise RuntimeError("duplicador indisponivel")
+            return FakeCam(FakeDxcam.left)
+
+    gpu._monitors_cached = lambda: [  # type: ignore[method-assign]
+        {"left": 0, "top": 0, "width": 100, "height": 100},
+        {"left": 0, "top": 0, "width": 100, "height": 100},
+    ]
+    server.dxcam = FakeDxcam
+    try:
+        check("cria mas descarta output errado", gpu._camera(1) is None)
+        check("GPU continua habilitada", not gpu._gpu_disabled)
+        check("agenda nova tentativa", gpu._gpu_retry_at > time.monotonic())
+        check("backend cai para GDI", gpu.backend == "gdi")
+        FakeDxcam.fail = True
+        gpu._gpu_retry_at = 0.0
+        gpu._dxgi_mismatch_logged = False
+        check("erro ao criar tambem nao desliga", gpu._camera(1) is None)
+        check("continua habilitada sem duplicador", not gpu._gpu_disabled)
+        FakeDxcam.fail = False
+        FakeDxcam.left = 0
+        gpu._gpu_retry_at = 0.0
+        cam = gpu._camera(1)
+        check("recupera DXGI quando output coincide", cam is not None)
+        check("backend volta a DXGI", gpu.backend == "dxgi")
+    finally:
+        server.dxcam = original_dxcam
+        gpu._monitors_cached = server.Grabber._monitors_cached.__get__(gpu)  # type: ignore[method-assign]
+        gpu.close()
+
 
 def main() -> int:
     asyncio.run(exercita())

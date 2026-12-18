@@ -1234,9 +1234,9 @@ Lint (as mesmas regras que rodam no CI):
 ```
 
 O CI (`.github/workflows/ci.yml`) roda o lint, a checagem de sintaxe, os
-imports, o `test_version.py` e os demais conjuntos: os **539** sem celular
+imports, o `test_version.py` e os demais conjuntos: os **547** sem celular
 (28 do pareamento, 22 do canal de arquivos, 5 da área de transferência,
-14 do áudio, 19 do pipeline H.264, 79 do encoder H.264/HEVC e conversão,
+14 do áudio, 27 do pipeline H.264, 79 do encoder H.264/HEVC e conversão,
 21 das macros, 38 do MagicDNS, 72 do HTTPS confiável, 114 dos controles de
 confiança, 38 do cliente web, 27 do Wake-on-LAN, 12 de energia, 4 do cursor,
 22 do diagnóstico e 24 da reconexão) e os **157** testes do serviço (Fases 1-4),
