@@ -5,14 +5,14 @@ privadas, senhas nem credenciais; ao atualizar, mantenha essa regra.
 
 ## Estado atual — 2026-12-17/18
 
-- Branch de trabalho: `fase-7-confianca`, com o PR **#64** aberto para `main`
-  (título: *Fases 6 e 7: latência, controles de confiança, cliente web e
-  Wake-on-LAN*).
+- Branch de trabalho atual: `main`, sincronizada com `origin/main`.
 - Versão do projeto: **2.7.0** (`versionCode` 28 no Android; nada de tag ou
   release publicado nesta rodada).
-- PR #64: commit final da branch `7f17544` (`web: HTTPS confiavel do
-  Tailscale (Let's Encrypt) via SNI`) com CI verde; merge em `main` feito sem
-  criar tag/release. O hash do merge commit fica no `git log main`.
+- PR #64 **mesclado** em `main` (2026-12-18T01:10:28Z), merge commit
+  `dae6d5968bab23b6802b205f90ab66b88976aa10` (`dae6d59`), a partir do commit
+  final da branch `fase-7-confianca` `1148957` (CI verde). Sem tag/release.
+- Branch `fase-7-confianca` permanece no remoto em `1148957` (já contida em
+  `main`); pode ser removida depois se o usuário quiser.
 - PC de desenvolvimento:
   - executável instalado em `C:\Program Files\Poltergeist\Poltergeist.exe`
     (SHA-256 `d68185cbd50920c2a632b70db7b325307cd40f2a70f167feabba891a671b13a2`);
