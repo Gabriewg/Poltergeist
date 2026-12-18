@@ -64,15 +64,23 @@ privadas, senhas nem credenciais; ao atualizar, mantenha essa regra.
 5. **Documentação**: `README.md`, `README.en.md`, `docs/fase-7.md`,
    `CHANGELOG.md`, `docs/andamento.md` (este arquivo) e CI
    (`.github/workflows/ci.yml` com o passo `test_tls_cert.py`).
+6. **Fechamento**: PR #64 mesclado em `main` (`dae6d59`) sem tag/release; APK de
+   release assinado localmente e instalado no celular `ZF525KRVQQ` com
+   `adb install -r` (sem desinstalar); `docs/andamento.md` mantido em `main`
+   como registro para retomar o trabalho.
 
 ## Pendências e próximos passos
 
 - **Não foi criada tag nem release** (GitHub Release/APK/EXEs de publicação),
   conforme pedido. Quando for lançar, seguir `RELEASING.md`.
-- O APK de **release** assinado (e a atualização do app no celular, se
-  desejado) ainda não foi gerado nesta rodada; o keystore oficial fica fora do
-  repositório (`D:\dev\PROJETOS\Poltergeist-keystore\keystore.properties`,
-  usar via `POLTERGEIST_KEYSTORE_PROPERTIES`).
+- **APK Android**: `:app:assembleRelease` assinado com a chave oficial
+  (`POLTERGEIST_KEYSTORE_PROPERTIES` apontando para o `keystore.properties` fora
+  do repositório) gerado em
+  `android\app\build\outputs\apk\release\app-release.apk`
+  (SHA-256 `89b3a6d0a876e169301682fc87c714c16c62f1ec006ee2cc7850962aea4243ea`) e
+  instalado por cima (`adb -s ZF525KRVQQ install -r`) no celular; o pacote
+  continua `2.7.0` (`versionCode` 28), com `lastUpdateTime` 2026-12-17 22:11:54.
+  Nada foi publicado como release no GitHub.
 - O `PoltergeistService.exe` instalado não mudou nesta rodada (só o
   `Poltergeist.exe`); se o serviço for reconstruído depois, atualizar o
   `manifest.json` e reinstalar conforme `docs/servico-windows.md`.
