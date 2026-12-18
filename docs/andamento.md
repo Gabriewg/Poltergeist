@@ -3,28 +3,82 @@
 Registro de trabalho para retomar o contexto depois. Não contém PIN, chaves
 privadas, senhas nem credenciais; ao atualizar, mantenha essa regra.
 
-## Estado atual — 2026-12-17/18
+## Estado atual — 2026-12-18
 
-- Branch de trabalho atual: `main`, sincronizada com `origin/main`.
-- Versão do projeto: **2.7.0** (`versionCode` 28 no Android; nada de tag ou
-  release publicado nesta rodada). O último release no GitHub continua sendo o
-  **v2.5.5**; nenhum release novo foi criado.
-- PR #64 **mesclado** em `main` (2026-12-18T01:10:28Z), merge commit
-  `dae6d5968bab23b6802b205f90ab66b88976aa10` (`dae6d59`), a partir do commit
-  final da branch `fase-7-confianca` `1148957` (CI verde). Sem tag/release.
-- Branch `fase-7-confianca` permanece no remoto em `1148957` (já contida em
-  `main`); pode ser removida depois se o usuário quiser.
-- PC de desenvolvimento:
-  - executável instalado em `C:\Program Files\Poltergeist\Poltergeist.exe`
-    (SHA-256 `6aa71b88276779ede7559abacb82f198425b78c03c9dcfe8c80820b1491e26b2`,
-    build da política de codecs: H.264 padrão e HEVC opcional);
-  - `manifest.json` com o hash do app e do `PoltergeistService.exe` conferido;
-  - serviço `Poltergeist` (`PoltergeistService.exe --service`) **Running**;
-  - app desktop rodando e escutando na porta TCP `8765` (UDP `8766`);
-  - pasta de dados `%LOCALAPPDATA%\Poltergeist` com `cert.pem`/`key.pem`
-    (autoassinado ECDSA P-256) e `trusted.pem`/`trusted.key` (Let's Encrypt).
+- Branch `main` sincronizada com `origin/main` em `c4bfe32` (site e CHANGELOG
+  da 2.7.0). Versão do projeto: **2.7.0** (`versionCode` 28 no Android).
+- Tag anotada `v2.7.0` (objeto `e59b8d3`) publicada; release **v2.7.0** no ar
+  desde 2026-12-18T03:29:08Z em
+  `https://github.com/Gabriewg/Poltergeist/releases/tag/v2.7.0` (não é draft
+  nem pre-release), com `Poltergeist.exe`, `PoltergeistService.exe`,
+  `Poltergeist-2.7.0.apk` e os `.sha256`.
+- PC de desenvolvimento (`C:\Program Files\Poltergeist`):
+  - `Poltergeist.exe` SHA-256
+    `5de19cf92671db441e4f880c1094502ed84d74f8fa3159eba0aa5c1c663445fa`;
+  - `PoltergeistService.exe` SHA-256
+    `87922ffdc5df8dc1fc363a8f7fa153528e9063c19f933b03ac009e2e75daf765`;
+  - `manifest.json` com os dois hashes atuais; serviço `Poltergeist`
+    **Running**; app desktop rodando e escutando na porta TCP `8765` (HTTPS
+    com ALPN `http/1.1`, `/health` 200 `ok`).
+- Celular `ZF525KRVQQ`: pacote `io.github.gabriewg.poltergeist` 2.7.0
+  (`versionCode` 28), APK do release (SHA-256
+  `73e42a94cce8ae004c4bc02b323425d206e772c187e7fb81fd034574df70fd08`)
+  instalado por cima com `adb install -r` (`lastUpdateTime` 2026-12-18
+  00:31:15); nenhum app foi desinstalado.
+- GitHub Pages publicado em `https://gabriewg.github.io/Poltergeist/` com a
+  página nova (iPhone/iPad pelo Safari, Tailscale, novidades 2.7.0 e FAQ
+  corrigida); botões e versão exibida apontam para a release `v2.7.0`.
+- A pasta de dados `%LOCALAPPDATA%\Poltergeist` mantém `cert.pem`/`key.pem`
+  (autoassinado ECDSA P-256) e `trusted.pem`/`trusted.key` (Let's Encrypt).
 
-## O que foi feito nesta rodada
+## Rodada — release 2.7.0 e site (2026-12-18)
+
+- **Site (`docs/index.html`, `docs/assets/css/estilo.css`,
+  `docs/assets/js/pagina.js`)**: página reescrita com a jornada Android x
+  iPhone/iPad pelo navegador, passo a passo do Safari, seção do Tailscale
+  (certificado confiável sem aviso, IP `100.x.y.z` alternativo, app Android
+  fora de casa), cards das novidades 2.7.0 (H.264 padrão + Economia de dados,
+  qualidade manual, FPS, controles de confiança, Modo viagem, Wake-on-LAN,
+  reconexão/diagnóstico), download e FAQ atualizada; CSS novo no padrão
+  azul-noite/fantasma/Pixelify Sans; JS com cache `poltergeist:release:v2`.
+  Conferido em Edge headless em 1440px e 390px (sem overflow; HTML sem erros,
+  âncoras e assets 200) e publicado pelo Pages.
+- **CHANGELOG**: seção `## [2.7.0] - 2026-12-18` reorganizada para refletir o
+  estado final (H.264 padrão, HEVC como Economia de dados opcional, qualidade
+  manual, correções de FPS/DXGI, Fase 7 e Fase 6), sem as entradas
+  intermediárias contraditórias de qualidade adaptativa/HEVC automático.
+- **Commit e CI**: `c4bfe32` em `main`; CI `50216612611` verde (servidor +
+  APK de debug) e Pages `50216611502` verde.
+- **Tag e release**: tag anotada `v2.7.0` (`e59b8d3`, apontando para
+  `c4bfe32`) criada e enviada; workflow `Poltergeist: exe + APK`
+  `50216862573`. A 1ª tentativa falhou só no job `apk` por HTTP 429 do Maven
+  Central ao baixar dependências; `gh run rerun 50216862573 --failed` passou
+  na 2ª tentativa (exe, apk e release). Hashes publicados:
+  - `Poltergeist.exe` `5de19cf92671db441e4f880c1094502ed84d74f8fa3159eba0aa5c1c663445fa`;
+  - `PoltergeistService.exe` `87922ffdc5df8dc1fc363a8f7fa153528e9063c19f933b03ac009e2e75daf765`;
+  - `Poltergeist-2.7.0.apk` `73e42a94cce8ae004c4bc02b323425d206e772c187e7fb81fd034574df70fd08`.
+- **Instalação e validação local**:
+  - assets baixados com `gh release download v2.7.0` e conferidos contra os
+    `.sha256`; `Poltergeist.exe` e `PoltergeistService.exe` instalados em
+    `C:\Program Files\Poltergeist` por script elevado, `manifest.json`
+    atualizado, serviço reiniciado e app desktop aberto de novo;
+  - APK do release instalado por cima em `ZF525KRVQQ` (`adb install -r`),
+    pacote `2.7.0`/`versionCode 28`;
+  - `/health` local em HTTPS com ALPN `http/1.1` respondeu 200 `ok`; cliente
+    web em `https://<nome>.ts.net:8765/` com validação de certificado
+    respondeu 200 com o HTML do cliente (PIN/touchpad);
+  - app Android conectou ao PC (`app conectado: moto g86 5G | 1280px q65
+    60fps | video h264`, `video H.264 ativo (h264_qsv)`) e desconectou pelo
+    botão **Sair**;
+  - `test_version.py` coerente nos cinco lugares; `test_encoder.py`,
+    `test_web.py`, `test_tls_cert.py`, `test_trust.py` e `test_wol.py`
+    passaram; `ruff check .` limpo e `python -m compileall -q .` ok.
+- **Pages online**: HTML novo servido com `?v=2.7.0`; no Edge headless a
+  página carregou a release `v2.7.0`, os botões apontando para
+  `Poltergeist.exe`, `Poltergeist-2.7.0.apk` e seus `.sha256`, e o texto
+  `Versão mais recente: v2.7.0`; API `/releases/latest` retorna `v2.7.0`.
+
+## Rodada — Fase 7, cliente web, confiança e Tailscale (pré-release)
 
 1. **Cliente web e paridade com o app Android** (`server/web/`, `webclient.py`):
    - página na mesma porta TLS do app via ALPN `http/1.1`, WebSocket `/ws` e
@@ -74,25 +128,17 @@ privadas, senhas nem credenciais; ao atualizar, mantenha essa regra.
 
 ## Pendências e próximos passos
 
-- **Não foi criada tag nem release** (GitHub Release/APK/EXEs de publicação),
-  conforme pedido. Quando for lançar, seguir `RELEASING.md`.
-- **APK Android**: `:app:assembleRelease` assinado com a chave oficial
-  (`POLTERGEIST_KEYSTORE_PROPERTIES` apontando para o `keystore.properties` fora
-  do repositório) gerado em
-  `android\app\build\outputs\apk\release\app-release.apk`
-  (SHA-256 `2007209c610c58f990f61a6aba2fc3077f2a6a445893979fac5cc1d23f5a33fe`, build da
-  política de codecs) e instalado por cima (`adb -s ZF525KRVQQ install -r`)
-  no celular; o pacote continua `2.7.0` (`versionCode` 28), com
-  `lastUpdateTime` 2026-12-17 23:53:34. Nada foi publicado como release no
-  GitHub.
-- O `PoltergeistService.exe` instalado não mudou nesta rodada (só o
-  `Poltergeist.exe`); se o serviço for reconstruído depois, atualizar o
-  `manifest.json` e reinstalar conforme `docs/servico-windows.md`.
+- Nada pendente desta release. A tag `v2.7.0` já foi publicada e não deve ser
+  reutilizada; correções depois do lançamento saem como patch (`2.7.1`)
+  seguindo `RELEASING.md` (incluindo a nova tag e o workflow de release).
 - O certificado `trusted.pem` é renovado automaticamente pelo servidor quando
   faltarem menos de 14 dias (com o Tailscale e o CLI disponíveis); para forçar,
   usar **Gerenciar → Renovar certificado** na janela ou apagar/refazer o par.
 - O nome MagicDNS, IPs e dados de pareamento do PC ficam fora do repositório;
   consultar com `tailscale status --json` e a pasta de dados local.
+- Em builds futuros, se o Maven Central voltar a responder HTTP 429 no job
+  `apk`, repetir os jobs falhos com `gh run rerun <id> --failed` (foi o que
+  resolveu na 2ª tentativa da `v2.7.0`).
 
 ## Comandos úteis
 
