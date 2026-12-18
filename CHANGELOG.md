@@ -37,11 +37,22 @@ O histórico detalhado de cada mudança fica no `git log`.
     automático preenche o campo com o texto do PC; o envio local continua
     manual); som do PC por Opus + WebCodecs `AudioDecoder`. Sem WOL, arquivos
     ou UAC no cliente web.
+  - **HTTPS confiável no navegador (Tailscale/Let's Encrypt)**: com o Tailscale
+    ligado, **Ativar HTTPS confiável** no cartão SERVIDOR pede ao
+    `tailscale cert` um certificado Let's Encrypt para o nome MagicDNS
+    (`<pc>.<tailnet>.ts.net`), valida SAN/chave/validade e grava em
+    `trusted.pem`/`trusted.key` (opcional; renovado perto de vencer). O
+    servidor troca o certificado por SNI só quando o navegador abre o nome
+    `.ts.net`, então o aviso de conexão não segura some; o app Android e
+    conexões por IP continuam no certificado autoassinado com pinning SPKI
+    (o app também aceita um certificado de CA pública válido para o nome DNS
+    conectado). Janela com status/ativação/remoção e aviso de como habilitar
+    **HTTPS Certificates** no painel do Tailscale.
   - **Wake-on-LAN**: o servidor anuncia `wol_macs` no `SCREEN` e na descoberta
     UDP; o app guarda os MACs por perfil e oferece o botão **Ligar PC
     (Wake-on-LAN)**, enviando o pacote mágico em broadcast (portas 9 e 7).
-- Testes novos `test_trust.py` (114 verificações), `test_web.py` (38) e
-  `test_wol.py` (27); CI atualizado.
+- Testes novos `test_trust.py` (114 verificações), `test_web.py` (38),
+  `test_wol.py` (27) e `test_tls_cert.py` (72); CI atualizado.
 
 ### Alterado
 

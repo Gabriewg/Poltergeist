@@ -11,8 +11,10 @@ import queue
 import threading
 from pathlib import Path
 
+import magicdns
 import security
 import server as srv
+import tailscale_cert
 import trust
 
 log = logging.getLogger("poltergeist")
@@ -57,6 +59,10 @@ class ServerHost:
         self.pin_record: security.PinRecord | None = None
         self.fingerprint = ""
         self.host = ""
+        # HTTPS confiavel (Let's Encrypt via `tailscale cert`) para o nome
+        # MagicDNS: o navegador abre sem aviso; o app segue no autoassinado.
+        self.dns_name = ""
+        self.trusted_https = False
         self.ready = False
         self._lock = threading.Lock()
 
@@ -137,7 +143,28 @@ class ServerHost:
         key = self.data_dir / "key.pem"
         try:
             security.ensure_certificate(cert, key)
-            self.ssl_ctx = security.build_ssl_context(cert, key)
+            try:
+                nome = magicdns.detect()
+            except Exception:  # noqa: BLE001
+                nome = ""
+            nome = tailscale_cert.normalize_name(nome)
+            if not tailscale_cert.valid_name(nome):
+                nome = ""
+            # O nome fica guardado mesmo sem certificado para a janela oferecer
+            # o botao "Ativar HTTPS confiavel"; o certificado so' entra no TLS
+            # quando ha um par Let's Encrypt valido na pasta de dados.
+            self.dns_name = nome
+            self.trusted_https = bool(
+                nome and tailscale_cert.prepare(self.data_dir, name=nome)
+            )
+            tcert, tkey = tailscale_cert.cert_paths(self.data_dir)
+            self.ssl_ctx = security.build_ssl_context(
+                cert,
+                key,
+                trusted_cert=tcert if self.trusted_https else None,
+                trusted_key=tkey if self.trusted_https else None,
+                trusted_names=(self.dns_name,) if self.trusted_https else (),
+            )
             self.fingerprint = security.spki_fingerprint(cert)
         except Exception as exc:  # noqa: BLE001
             raise HostError(f"Nao foi possivel preparar o TLS: {exc}") from exc
@@ -179,6 +206,7 @@ class ServerHost:
             approval_cb=self._on_approval,
             trust_store=self.trust,
             network_cb=self._on_network,
+            trusted_https=self.trusted_https,
         )
         self.host = servidor.pairing_host()
         self.server = servidor
@@ -204,7 +232,72 @@ class ServerHost:
 
     def _on_ready(self) -> None:
         self.ready = True
-        self.events.put(("ready", self.host, self.port))
+        self.events.put(("ready", self.host, self.port, self.web_url()))
+
+    # ------------------------------------------------------------ HTTPS confiavel
+
+    def web_url(self) -> str:
+        """Endereco do cliente web: o nome confiavel quando ativo, senao o IP."""
+        if self.trusted_https and self.dns_name:
+            return f"https://{self.dns_name}:{self.port}/"
+        return f"https://{self.guess_host()}:{self.port}/"
+
+    def https_status(self) -> dict:
+        """Estado do HTTPS confiavel para a janela (nao chama o CLI do Tailscale)."""
+        tcert, tkey = tailscale_cert.cert_paths(self.data_dir)
+        nome = self.dns_name
+        ativo = bool(
+            nome
+            and self.trusted_https
+            and tailscale_cert.is_usable(tcert, tkey, nome)
+        )
+        return {
+            "name": nome,
+            "active": ativo,
+            "days": tailscale_cert.days_left(tcert) if ativo else 0,
+            "url": f"https://{nome}:{self.port}/" if ativo else "",
+        }
+
+    def enable_trusted_https(self) -> tuple[bool, str]:
+        """Pede o certificado Let's Encrypt do nome MagicDNS via `tailscale cert`.
+
+        Roda fora da thread da interface (o CLI pode levar alguns segundos). Ao
+        dar certo, guarda o par e reinicia o servidor para o novo contexto TLS
+        valer na hora. Devolve `(ok, mensagem)`.
+        """
+        magicdns.reset_cache()
+        nome = magicdns.detect()
+        if not nome:
+            return False, (
+                "Nao encontrei o Tailscale/MagicDNS neste PC. Instale o "
+                "Tailscale, entre na sua conta e tente de novo."
+            )
+        tcert, tkey = tailscale_cert.cert_paths(self.data_dir)
+        ok, erro = tailscale_cert.fetch(nome, tcert, tkey)
+        if not ok:
+            return False, erro
+        self.dns_name = nome
+        self.trusted_https = True
+        if self.running:
+            self.stop()
+            self.start()
+        return True, (
+            f"HTTPS confiavel ativo em https://{nome}:{self.port}/ "
+            "(certificado Let's Encrypt via Tailscale)."
+        )
+
+    def disable_trusted_https(self) -> tuple[bool, str]:
+        """Remove o certificado confiavel e volta ao autoassinado."""
+        tcert, tkey = tailscale_cert.cert_paths(self.data_dir)
+        tailscale_cert.remove(tcert, tkey)
+        self.trusted_https = False
+        if self.running:
+            self.stop()
+            self.start()
+        return True, (
+            "Certificado confiavel removido. O navegador volta a mostrar o "
+            "aviso de certificado local."
+        )
 
     def _on_activity(self, count: int, names: str) -> None:
         self.events.put(("activity", count, names))

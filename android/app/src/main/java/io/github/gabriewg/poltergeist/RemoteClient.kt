@@ -564,7 +564,7 @@ class RemoteClient(
 
     /** Abre o socket TLS 1.3 com pinning da SPKI. */
     private fun openTls(): SSLSocket {
-        val ssl = tlsContext(expectedFingerprint).socketFactory.createSocket() as SSLSocket
+        val ssl = tlsContext(expectedFingerprint, host).socketFactory.createSocket() as SSLSocket
         ssl.tcpNoDelay = true
         ssl.receiveBufferSize = 1 shl 20
         ssl.connect(InetSocketAddress(host, port), 6000)
@@ -1010,9 +1010,9 @@ class RemoteClient(
         private const val MAX_INCOMING = 16 * 1024 * 1024
         private const val MAX_CLIP_BYTES = 16 * 1024
 
-        internal fun tlsContext(expected: String?): SSLContext {
+        internal fun tlsContext(expected: String?, host: String? = null): SSLContext {
             val ctx = SSLContext.getInstance("TLS")
-            ctx.init(null, arrayOf(PinningTrustManager(expected)), SecureRandom())
+            ctx.init(null, arrayOf(PinningTrustManager(expected, host)), SecureRandom())
             return ctx
         }
 
@@ -1024,7 +1024,7 @@ class RemoteClient(
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
                 throw IOException("TLS 1.3 exige Android 10 ou mais novo")
             }
-            val ssl = tlsContext(null).socketFactory.createSocket() as SSLSocket
+            val ssl = tlsContext(null, host).socketFactory.createSocket() as SSLSocket
             try {
                 ssl.connect(InetSocketAddress(host, port), timeoutMs)
                 ssl.soTimeout = timeoutMs

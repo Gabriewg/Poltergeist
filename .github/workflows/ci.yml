@@ -100,6 +100,10 @@ jobs:
         working-directory: server
         run: python test_web.py
 
+      - name: Testes do HTTPS confiavel do Tailscale (Let's Encrypt/SNI)
+        working-directory: server
+        run: python test_tls_cert.py
+
       - name: Testes do Wake-on-LAN (MACs, pacote magico, SCREEN/descoberta)
         working-directory: server
         run: python test_wol.py

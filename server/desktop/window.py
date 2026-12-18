@@ -17,7 +17,7 @@ from typing import Callable
 
 from . import platform_win
 from . import theme as T
-from .dialogs import ApprovalModal, ConfirmModal, PinModal, UsbModal
+from .dialogs import ApprovalModal, ConfirmModal, HttpsModal, PinModal, UsbModal
 from .host import HostError, ServerHost
 from .tray import GuiTray
 from .widgets import (
@@ -534,6 +534,16 @@ class MainWindow:
             body, "NO NAVEGADOR", self._web_url(),
             mono=True, action=self._copy_web,
         )
+        self.https_box = tk.Frame(body, bg=T.CARD)
+        self.https_box.pack(fill="x", pady=(0, self._m(12, 9)))
+        self.https_label = _label(self.https_box, "", T.F_SMALL, T.TEXT_MUTED)
+        self.https_label.pack(side="left")
+        self.https_link = LinkButton(
+            self.https_box, "Ativar HTTPS confiavel", self._open_https,
+            bg=T.CARD,
+        )
+        self.https_link.pack(side="right")
+        self._refresh_https_row()
         self.pin_label = self._info_row(
             body, "PIN",
             "Definido" if self.host.has_pin else "Nao definido",
@@ -1809,7 +1819,38 @@ class MainWindow:
         ).show()
 
     def _web_url(self) -> str:
-        return f"https://{self.host.guess_host()}:{self.host.port}/"
+        return self.host.web_url()
+
+    def _open_https(self) -> None:
+        HttpsModal(
+            self.root,
+            status=self.host.https_status(),
+            on_enable=self.host.enable_trusted_https,
+            on_disable=self.host.disable_trusted_https,
+            post=self.post,
+            notify=self.show_toast,
+        ).show()
+
+    def _refresh_https_row(self) -> None:
+        if not hasattr(self, "https_label"):
+            return
+        status = self.host.https_status()
+        if not self.host.ready:
+            self.https_label.configure(text="HTTPS confiavel: ligue o servidor")
+            self.https_link.configure(text="Ativar HTTPS confiavel")
+            return
+        if status.get("active"):
+            dias = int(status.get("days") or 0)
+            self.https_label.configure(
+                text=f"HTTPS confiavel ativo ({dias} dias)"
+            )
+            self.https_link.configure(text="Gerenciar")
+        elif status.get("name"):
+            self.https_label.configure(text="HTTPS confiavel disponivel")
+            self.https_link.configure(text="Ativar HTTPS confiavel")
+        else:
+            self.https_label.configure(text="HTTPS confiavel exige Tailscale")
+            self.https_link.configure(text="Ativar HTTPS confiavel")
 
     def _copy_address(self) -> None:
         self._copy(f"{self.host.guess_host()}:{self.host.port}", "Endereco")
@@ -2073,7 +2114,13 @@ class MainWindow:
         elif tipo == "ready":
             self._set_state("on")
             self.addr_label.configure(text=f"{evento[1]}:{evento[2]}")
-            self.web_label.configure(text=f"https://{evento[1]}:{evento[2]}/")
+            url = (
+                evento[3]
+                if len(evento) > 3
+                else f"https://{evento[1]}:{evento[2]}/"
+            )
+            self.web_label.configure(text=url)
+            self._refresh_https_row()
             self.generate_qr()
             self._refresh_devices(force=True)
             self._refresh_sessions()
@@ -2094,10 +2141,12 @@ class MainWindow:
             self._on_network_alert(evento[1])
         elif tipo == "error":
             self._set_state("off")
+            self._refresh_https_row()
             self.show_toast(str(evento[1]), "error")
             self._append_log(f"erro: {evento[1]}")
         elif tipo == "stopped":
             self._set_state("off")
+            self._refresh_https_row()
 
     # ================================================================ sair
 

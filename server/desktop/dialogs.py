@@ -344,3 +344,178 @@ class UsbModal(Modal):
         self.out.delete("1.0", "end")
         self.out.insert("1.0", texto)
         self.out.configure(state="disabled")
+
+
+class HttpsModal(Modal):
+    """HTTPS confiavel do cliente web (certificado Let's Encrypt via Tailscale).
+
+    O certificado cobre o nome MagicDNS do PC (`.ts.net`); o servidor o
+    apresenta so' para o navegador (SNI), entao o app Android e os aparelhos
+    pareados continuam no certificado autoassinado com pinning SPKI.
+    """
+
+    def __init__(self, parent, *, status: dict, on_enable, on_disable, post, notify) -> None:
+        super().__init__(
+            parent,
+            "HTTPS confiavel",
+            "O navegador avisa que a conexao nao e' segura porque o certificado "
+            "do PC e' autoassinado. Com o Tailscale, o PC pede um certificado "
+            "Let's Encrypt para o proprio nome .ts.net e o navegador abre o "
+            "cliente web sem aviso.",
+            width=T.px(500),
+        )
+        self._on_enable = on_enable
+        self._on_disable = on_disable
+        self._post = post
+        self._notify = notify
+        self._busy = False
+        self._active = bool(status.get("active"))
+
+        self.info = _label(
+            self.content,
+            self._status_text(status),
+            T.F_SMALL,
+            T.TEXT_MUTED,
+            wraplength=T.px(440),
+            justify="left",
+        )
+        self.info.pack(anchor="w", fill="x")
+
+        self.out = tk.Text(
+            self.content, height=5, bg=T.BG_DEEP, fg=T.TEXT_MUTED,
+            font=T.F_MONO_SMALL, relief="flat", bd=0, highlightthickness=0,
+            wrap="word", padx=T.px(10), pady=T.px(8),
+        )
+        self.out.pack(fill="x", pady=(T.px(12), 0))
+        self.out.configure(state="disabled")
+        self._write(
+            "O certificado e' emitido pelo proprio Tailscale (Let's Encrypt) e "
+            "renovado quando faltar pouco. O app Android continua usando o "
+            "certificado local com pinning: nada muda para os aparelhos "
+            "pareados."
+        )
+
+        LinkButton(
+            self.content,
+            "Abrir painel do Tailscale (HTTPS Certificates)",
+            lambda: platform_win.open_url("https://login.tailscale.com/admin/dns"),
+            bg=T.CARD,
+        ).pack(anchor="w", pady=(T.px(8), 0))
+
+        acoes = tk.Frame(self.content, bg=T.CARD)
+        acoes.pack(fill="x", pady=(T.px(16), 0))
+        self.enable_btn = Button(
+            acoes,
+            "Renovar certificado" if self._active else "Ativar HTTPS confiavel",
+            self._enable,
+            variant="primary", height=T.px(38), bg=T.CARD,
+            font=T.F_SMALL_BOLD,
+        )
+        self.enable_btn.pack(side="right")
+        self.remove_btn = Button(
+            acoes, "Remover", self._disable,
+            variant="secondary", height=T.px(38), bg=T.CARD,
+            font=T.F_SMALL_BOLD,
+        )
+        if self._active:
+            self.remove_btn.pack(side="right", padx=(0, T.px(8)))
+        Button(
+            acoes, "Fechar", self.cancel, variant="ghost",
+            height=T.px(38), bg=T.CARD,
+        ).pack(side="left")
+
+    @staticmethod
+    def _status_text(status: dict) -> str:
+        nome = str(status.get("name", "") or "")
+        if status.get("active"):
+            url = str(status.get("url", "") or "")
+            dias = int(status.get("days") or 0)
+            return (
+                f"Ativo em {url} (expira em {dias} dia(s)). Abra esse endereco "
+                "no navegador: o aviso de certificado nao aparece."
+            )
+        if nome:
+            return (
+                f"O PC esta no Tailscale como {nome}. Ative para emitir o "
+                "certificado e abrir o cliente web sem aviso no navegador."
+            )
+        return (
+            "Nao encontrei o Tailscale/MagicDNS neste PC. Instale o Tailscale, "
+            "ligue-o e entre na sua conta; depois ative aqui para emitir o "
+            "certificado do nome .ts.net."
+        )
+
+    def _write(self, texto: str) -> None:
+        self.out.configure(state="normal")
+        self.out.delete("1.0", "end")
+        self.out.insert("1.0", texto)
+        self.out.configure(state="disabled")
+
+    def _enable(self) -> None:
+        if self._busy:
+            return
+        self._busy = True
+        self.enable_btn.set_enabled(False)
+        self.remove_btn.set_enabled(False)
+        if self._active:
+            self._write("Renovando o certificado com o Tailscale...")
+        else:
+            self._write(
+                "Pedindo o certificado ao Tailscale (pode levar alguns segundos)..."
+            )
+
+        def worker() -> None:
+            try:
+                ok, msg = self._on_enable()
+            except Exception as exc:  # noqa: BLE001
+                ok, msg = False, f"falha inesperada: {exc}"
+            self._post(lambda: self._done(ok, msg, "enable"))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _disable(self) -> None:
+        if self._busy:
+            return
+        self._busy = True
+        self.enable_btn.set_enabled(False)
+        self.remove_btn.set_enabled(False)
+        self._write("Removendo o certificado confiavel...")
+
+        def worker() -> None:
+            try:
+                ok, msg = self._on_disable()
+            except Exception as exc:  # noqa: BLE001
+                ok, msg = False, f"falha inesperada: {exc}"
+            self._post(lambda: self._done(ok, msg, "disable"))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _done(self, ok: bool, msg: str, action: str) -> None:
+        if not self.winfo_exists():
+            return
+        self._busy = False
+        self.enable_btn.set_enabled(True)
+        self.remove_btn.set_enabled(True)
+        self._write(msg)
+        if ok and action == "enable":
+            self._active = True
+            self.enable_btn.configure(text="Renovar certificado")
+            if not self.remove_btn.winfo_manager():
+                self.remove_btn.pack(side="right", padx=(0, T.px(8)))
+            self.info.configure(
+                text="Ativo. O servidor foi reiniciado para usar o certificado "
+                "novo; abra o endereco .ts.net no navegador (linha NO NAVEGADOR)."
+            )
+            self._notify("HTTPS confiavel ativo: o navegador nao avisa mais.", "ok")
+        elif ok and action == "disable":
+            self._active = False
+            self.enable_btn.configure(text="Ativar HTTPS confiavel")
+            if self.remove_btn.winfo_manager():
+                self.remove_btn.pack_forget()
+            self.info.configure(
+                text="Removido. O cliente web volta ao certificado autoassinado "
+                "(o navegador mostra o aviso de conexao nao segura)."
+            )
+            self._notify("Certificado confiavel removido.", "ok")
+        else:
+            self._notify("Nao foi possivel concluir o HTTPS confiavel.", "error")

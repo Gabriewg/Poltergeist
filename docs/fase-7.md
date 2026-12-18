@@ -358,5 +358,66 @@ fase.
     `wol_macs` e, com a lista vazia, a chave fica ausente.
 - **Validação**: `test_wol.py` (27) passa; `ruff check .` limpo;
   `:app:compileDebugKotlin` passa.
-- **Fase 7 concluída**: itens 7.1 a 7.6 implementados, testados e documentados;
-  versão `2.7.0`, README/README.en, CHANGELOG e roadmap atualizados.
+### 7.7 HTTPS confiável no navegador (Tailscale/Let's Encrypt) — concluído
+
+- **Certificado confiável opcional** (`server/tailscale_cert.py`, novo):
+  - `fetch` chama `tailscale cert --cert-file ... --key-file ... <nome>.ts.net`
+    (o CLI é localizado pelos mesmos caminhos do `magicdns`), grava em
+    temporários, confere SAN do nome, correspondência da chave e validade com
+    `cryptography` e só então substitui `trusted.pem`/`trusted.key` na pasta de
+    dados (chave com permissão restrita; arquivos ignorados pelo Git).
+  - Confere a cada boot: renova sozinho quando faltam menos de 14 dias (ou
+    venceu), mas só se o par já existe (quem nunca ativou não chama o CLI);
+    falha de renovação mantém um certificado ainda válido e arquivo
+    corrompido/vencido cai no autoassinado sem derrubar o servidor.
+  - Traduz os erros do Tailscale: conta sem **HTTPS Certificates** aponta
+    `https://login.tailscale.com/admin/dns`; timeout e CLI ausente viram
+    mensagens claras. Nenhuma chave ou senha vai para o repositório.
+- **Troca de certificado por SNI** (`server/security.py`):
+  - `build_ssl_context` aceita um segundo contexto TLS 1.3 + ALPN
+    `http/1.1` com o par confiável e um callback de SNI: somente quando o
+    navegador abre o nome `.ts.net` ele passa a receber o certificado Let's
+    Encrypt; conexões sem SNI ou por IP (app Android e clientes antigos)
+    continuam recebendo o certificado autoassinado e o pinning SPKI.
+- **Servidor e janela desktop** (`server/server.py`, `desktop/host.py`,
+  `desktop/window.py`, `desktop/dialogs.py`):
+  - Boot e `server.py` preparam o par confiável de forma best-effort e passam
+    `trusted_https` ao `Server`; o log mostra a URL `.ts.net` sem aviso e a URL
+    LAN como alternativa.
+  - Cartão SERVIDOR ganhou a linha de status **HTTPS confiável** e o link
+    **Ativar HTTPS confiável**/**Gerenciar**, que abre o `HttpsModal` (status,
+    dias restantes, botão ativar/renovar/remover, aviso para habilitar HTTPS
+    Certificates no painel Tailscale e saída de erro). O servidor é reiniciado
+    ao ativar/remover para o novo contexto valer na hora; a linha **NO
+    NAVEGADOR** passa a mostrar o endereço `.ts.net` quando ativo.
+  - Página do cliente web atualizada para explicar que o aviso local some com
+    o HTTPS confiável/Tailscale.
+- **App Android** (`PinningTrustManager.kt`, `RemoteClient.kt`, `FileClient.kt`):
+  - O pin SPKI continua obrigatório para IP e para o autoassinado; quando o
+    host conectado é um nome DNS e o servidor apresenta um certificado de CA
+    pública válido para aquele nome (cadeia do sistema + SAN), a conexão é
+    aceita — é o mesmo caminho do navegador, sem afrouxar o pin para IPs nem
+    remover o aviso de MITM quando a chave muda.
+- **Testes** (`server/test_tls_cert.py`, novo, 72 verificações):
+  - nome MagicDNS válido/normalizado, tradução de erros do Tailscale,
+    validação do par (SAN, chave trocada, vencido, corrompido, dias restantes,
+    remoção), `fetch` com runner falso (sucesso, renovação, timeout, erro da
+    conta, outro nome, par inconsistente, temporários limpos), renovação no
+    boot (`prepare`), estado/ações do host sem servidor ligado e handshake TLS
+    real provando a troca por SNI: nome `.ts.net` → certificado confiável (TLS
+    1.3 + ALPN `http/1.1`), outro SNI e conexão sem SNI/IP → autoassinado.
+  - Validação: `test_tls_cert.py` passa (72), `ruff check .` limpo,
+    `test_web.py` e `test_magicdns.py` continuam passando e
+    `:app:compileDebugKotlin` passa.
+- **Pendência da conta Tailscale**: a emissão real do Let's Encrypt exige que o
+  usuário habilite **HTTPS Certificates** no painel
+  (`https://login.tailscale.com/admin/dns`); o código e os erros já orientam
+  esse passo. Depois de habilitar, basta clicar em **Ativar HTTPS confiável** na
+  janela e abrir `https://<nome>.ts.net:8765/` no celular/computador.
+
+---
+
+### Fase 7 concluída
+
+Itens 7.1 a 7.7 implementados, testados e documentados; versão `2.7.0`,
+README/README.en, CHANGELOG e roadmap atualizados.

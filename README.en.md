@@ -128,7 +128,7 @@ rendering/gesture layer. No remote-desktop framework (VNC, RDP, WebRTC) is used.
 | **Protocol design** | Length-prefixed binary framing with a type byte, JSON control messages, binary video payloads, strict 64 KB inbound limit, 5 s handshake timeout, forward-compatible optional fields |
 | **Android / Kotlin** | Custom `View` for video rendering and gestures (pinch zoom, pan, absolute/touchpad modes), `SSLSocket` with a custom `X509TrustManager` that pins the SPKI, hand-written PBKDF2 for API 24 compatibility, QR scanning with ZXing |
 | **Reliability** | Automatic GPU→GDI fallback and DXGI re-creation, capture paused on secure screens, watchdog that restarts a stuck capture in a new generation, connection survival through UAC/lock/login, hysteresis-based state detection, graceful degradation on capture failure |
-| **Testing** | 357 automated checks without a phone: pairing, files, clipboard, audio, H.264 pipeline, encoder (H.264/HEVC, latency profile, color conversion), adaptive quality, cursor, stats, reconnect, power, macros, MagicDNS and the 157 Windows service checks — plus an integration suite (TLS, replay, oversized frames, handshake timeout, persistent IP blocking, no-TLS policy) and a headless client that exercises the full pipeline without a phone |
+| **Testing** | 429 automated checks without a phone: pairing, files, clipboard, audio, H.264 pipeline, encoder (H.264/HEVC, latency profile, color conversion), adaptive quality, cursor, stats, reconnect, power, macros, MagicDNS, trusted HTTPS and the 157 Windows service checks — plus an integration suite (TLS, replay, oversized frames, handshake timeout, persistent IP blocking, no-TLS policy) and a headless client that exercises the full pipeline without a phone |
 
 ## Features
 
@@ -155,7 +155,8 @@ rendering/gesture layer. No remote-desktop framework (VNC, RDP, WebRTC) is used.
   macros, settings (presets, minimum latency, sensitivity, monitor), clipboard
   and PC audio — HTTP/HTTPS and WebSocket on the app's same TLS port (ALPN
   `http/1.1`), JPEG video and the same trust controls, blocking, travel mode
-  and session limits.
+  and session limits. With **Tailscale**, enable **trusted HTTPS** in the PC
+  window to open the `.ts.net` name without the browser certificate warning.
 - **Wake-on-LAN**: the server announces physical NIC MACs in `SCREEN` and UDP
   discovery; the app stores them per profile and the **Wake PC (Wake-on-LAN)**
   button sends the magic packet in broadcast (ports 9 and 7) to wake a powered
@@ -291,6 +292,7 @@ rendering/gesture layer. No remote-desktop framework (VNC, RDP, WebRTC) is used.
 │   ├── clipboard.py            # Windows clipboard (ctypes, text only)
 │   ├── audio.py                # PC sound (WASAPI loopback + Opus via PyAV)
 │   ├── magicdns.py             # PC name on Tailscale (MagicDNS)
+│   ├── tailscale_cert.py       # trusted HTTPS certificate via `tailscale cert` (optional)
 │   ├── security.py             # PIN (PBKDF2), HMAC challenge, tokens, devices, TLS
 │   ├── securelink.py           # secure-screen service client (local pipe)
 │   ├── stallwatch.py           # stall watchdog (thread stacks + new capture generation)
@@ -321,6 +323,7 @@ rendering/gesture layer. No remote-desktop framework (VNC, RDP, WebRTC) is used.
 │   ├── test_quality.py         # adaptive quality tests (RTT, throughput and ladder)
 │   ├── test_macro.py           # macro tests (custom shortcuts)
 │   ├── test_magicdns.py        # Tailscale MagicDNS name tests
+│   ├── test_tls_cert.py        # trusted HTTPS (Tailscale/Let's Encrypt and SNI) tests
 │   ├── test_pair.py            # QR pairing and device-credential tests
 │   ├── test_service.py         # Windows service tests (phases 1 to 4)
 │   ├── test_version.py         # version matches server, exes, app and changelog
@@ -437,6 +440,8 @@ from Python they stay in `server/`:
 | `pin.txt` | salt + derived PIN key (PBKDF2-HMAC-SHA256, 210k iterations). **Does not contain the PIN.** |
 | `cert.pem` | self-signed ECDSA P-256 certificate, 5-year validity |
 | `key.pem` | private key (permissions restricted to your account) |
+| `trusted.pem` | Let's Encrypt certificate for the MagicDNS name from `tailscale cert` (optional; used only for `.ts.net` SNI) |
+| `trusted.key` | private key for the trusted certificate (restricted permissions) |
 | `auth_state.json` | PIN attempts/blocks (persist across restarts) |
 | `devices.json` | paired-device credentials (ID + 32-byte key) |
 | `trust.json` | trust controls: approval, temporary trust, blocks, limits, travel mode and known networks (git-ignored) |
@@ -510,6 +515,23 @@ new-network alerts are the same as in the app. TLS is required (`--no-tls` has
 no web client) because browser WebCrypto only works in a secure context. The
 desktop window has **Open in browser** and the **IN THE BROWSER** row to copy
 the address.
+
+To open it **without the browser certificate warning**, use **Tailscale**:
+
+1. Turn Tailscale on for the PC and the phone (same account) and enable
+   **HTTPS Certificates** in the Tailscale admin panel
+   (`https://login.tailscale.com/admin/dns`). Without it, `tailscale cert`
+   replies that the account does not support TLS certificates.
+2. In the PC window, **SERVER** card, click **Ativar HTTPS confiável**. The
+   server asks Tailscale for a Let's Encrypt certificate for the MagicDNS name
+   (`<pc>.<tailnet>.ts.net`), checks name/key/validity and stores it in
+   `trusted.pem`/`trusted.key` (renewed automatically near expiry).
+3. Open `https://<pc>.<tailnet>.ts.net:8765/` in the browser: the server
+   presents that certificate only when the browser requests that name via SNI.
+   IP connections and the Android app stay on the self-signed certificate with
+   SPKI pinning, so already-paired devices need no change. The same modal can
+   renew or remove the certificate and shows days left; without it everything
+   works as before (accepting the local warning).
 
 The bottom bar holds **Touch/Touchpad**, **Sound**, **Keyboard**, **Keys**,
 **Macros** and **Settings**. Touchpad mode follows the app (tap = click, hold =
@@ -887,7 +909,10 @@ UAC prompt), keeping the cursor smooth.
 
 - **Encrypted transport.** Self-signed ECDSA P-256 certificate generated on first
   run, valid for 5 years, with `minimum_version = TLSv1_3` and a 5 s handshake
-  timeout.
+  timeout. Optionally, `tailscale cert` supplies a Let's Encrypt certificate for
+  the MagicDNS name (`trusted.pem`/`trusted.key`, validated at boot and renewed
+  near expiry); it is only served when the client requests that `.ts.net` name
+  via SNI, so IP/app connections keep the self-signed SPKI pinning.
 - **PIN never travels.** Per-connection nonce + HMAC; `pin.txt` stores only the
   KDF output (salt + derived key).
 - **Single-use QR.** 32-byte token, 180 s TTL, memory-only, consumed on first use;
@@ -937,6 +962,7 @@ cd server
 .venv\Scripts\python.exe test_magicdns.py                  # Tailscale name parsing
 .venv\Scripts\python.exe test_trust.py                     # trust controls (114 checks)
 .venv\Scripts\python.exe test_web.py                       # browser client over TLS/WebSocket (38 checks)
+.venv\Scripts\python.exe test_tls_cert.py                  # trusted HTTPS: Tailscale/Let's Encrypt + SNI (72 checks)
 .venv\Scripts\python.exe test_wol.py                       # Wake-on-LAN MACs/SCREEN/discovery (27 checks)
 .venv\Scripts\python.exe test_service.py                   # service phases 1-4 (no admin needed)
 .venv\Scripts\python.exe test_version.py                   # version matches server, exe, app, changelog

@@ -107,6 +107,7 @@ import wininput
 import clipboard
 import magicdns
 import power
+import tailscale_cert
 import quality
 import trust
 import webclient
@@ -1718,11 +1719,15 @@ class Server:
         approval_cb=None,
         trust_store: trust.TrustStore | None = None,
         network_cb=None,
+        trusted_https: bool = False,
     ) -> None:
         self.args = args
         self.pin_record = pin_record
         self.limiter = limiter
         self.tls_enabled = tls_enabled
+        # True quando o contexto TLS tambem tem o certificado confiavel
+        # (Let's Encrypt via Tailscale) para o SNI do nome MagicDNS.
+        self.trusted_https = bool(trusted_https)
         self.grabber = Grabber(use_gpu=not args.no_gpu)
         self.grabber.monitor_index = args.monitor
         # Encoders de video: detectados uma vez, usados por todas as sessoes.
@@ -4334,10 +4339,20 @@ class Server:
             % (self.args.port, self.args.port)
         )
         if ssl_ctx is not None:
-            log(
-                "cliente web: https://%s:%d/ (aceite o certificado local "
-                "no navegador)" % (self.pairing_host(), self.args.port)
-            )
+            if self.trusted_https and self.dns_name:
+                log(
+                    "cliente web: https://%s:%d/ (HTTPS confiavel via Tailscale, "
+                    "sem aviso no navegador)" % (self.dns_name, self.args.port)
+                )
+                log(
+                    "cliente web (LAN): https://%s:%d/ (certificado local)"
+                    % (self.pairing_host(), self.args.port)
+                )
+            else:
+                log(
+                    "cliente web: https://%s:%d/ (aceite o certificado local "
+                    "no navegador)" % (self.pairing_host(), self.args.port)
+                )
 
         self.start_tray()
         self.start_console()
@@ -4644,10 +4659,22 @@ def main() -> None:
 
     ssl_ctx = None
     fingerprint = ""
+    trusted_name = ""
     if tls_enabled:
         try:
             novo = security.ensure_certificate(cert_path, key_path)
-            ssl_ctx = security.build_ssl_context(cert_path, key_path)
+            # Certificado Let's Encrypt do nome MagicDNS (opcional): quando
+            # existe, o navegador abre o cliente web sem aviso. O app continua
+            # recebendo o autoassinado (pinning SPKI).
+            trusted_name = tailscale_cert.prepare(cert_path.parent)
+            tcert, tkey = tailscale_cert.cert_paths(cert_path.parent)
+            ssl_ctx = security.build_ssl_context(
+                cert_path,
+                key_path,
+                trusted_cert=tcert if trusted_name else None,
+                trusted_key=tkey if trusted_name else None,
+                trusted_names=(trusted_name,) if trusted_name else (),
+            )
             fingerprint = security.spki_fingerprint(cert_path)
         except Exception as exc:  # noqa: BLE001
             print(f"erro ao preparar o TLS: {exc}")
@@ -4671,6 +4698,11 @@ def main() -> None:
         log("TLS 1.3 ativo (certificado ECDSA P-256).")
         if novo:
             log(f"certificado novo em {cert_path}")
+        if trusted_name:
+            log(
+                "HTTPS confiavel ativo para %s (certificado Tailscale/Let's "
+                "Encrypt)" % trusted_name
+            )
         log("impressao digital da chave publica (confira no app):")
         log("  " + security.format_fingerprint(fingerprint))
     else:
@@ -4690,6 +4722,7 @@ def main() -> None:
             tokens=tokens,
             devices=devices,
             fingerprint=fingerprint,
+            trusted_https=bool(trusted_name),
         )
         if server.encoder is not None:
             log(f"video H.264 disponivel ({server.encoder}); padrao do app: 30 fps")

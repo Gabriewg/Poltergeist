@@ -93,6 +93,7 @@ são criados em `%LOCALAPPDATA%\Poltergeist` na primeira execução:
 |---|---|
 | `pin.txt` | chave derivada do PIN (PBKDF2; o PIN em si nunca é gravado) |
 | `cert.pem` / `key.pem` | certificado ECDSA P-256 e chave privada do TLS |
+| `trusted.pem` / `trusted.key` | certificado Let's Encrypt do nome MagicDNS via Tailscale e chave (opcional, HTTPS confiável no navegador) |
 | `devices.json` | credencial exclusiva de cada aparelho pareado |
 | `auth_state.json` | bloqueios do limite de tentativas |
 | `server.log` | log rotativo |
@@ -142,7 +143,9 @@ antiga. Só o link novo, `poltergeist://`, é gerado daqui em diante.
   ajustes (presets, latência mínima, sensibilidade, monitor), área de
   transferência e som do PC — HTTP/HTTPS e WebSocket na mesma porta TLS do app
   (ALPN `http/1.1`), vídeo JPEG e os mesmos controles de confiança, bloqueio,
-  modo viagem e limites de sessão.
+  modo viagem e limites de sessão. Com o **Tailscale**, ative o **HTTPS
+  confiável** na janela do PC para abrir pelo nome `.ts.net` sem o aviso de
+  certificado do navegador.
 - **Wake-on-LAN**: o servidor anuncia os MACs das placas físicas no `SCREEN` e
   na descoberta UDP; o app guarda por perfil e o botão **Ligar PC
   (Wake-on-LAN)** envia o pacote mágico em broadcast (portas 9 e 7) para ligar
@@ -250,6 +253,7 @@ antiga. Só o link novo, `poltergeist://`, é gerado daqui em diante.
 │   ├── clipboard.py            # área de transferência do Windows (ctypes, só texto)
 │   ├── audio.py                # som do PC (WASAPI loopback + Opus via PyAV)
 │   ├── magicdns.py             # nome do PC no Tailscale (MagicDNS)
+│   ├── tailscale_cert.py       # certificado HTTPS confiável via `tailscale cert` (opcional)
 │   ├── security.py             # PIN (PBKDF2), desafio HMAC, tokens, aparelhos e TLS
 │   ├── securelink.py           # cliente do serviço de tela segura (pipe local)
 │   ├── stallwatch.py           # vigia de travamento (pilhas + geração nova de captura)
@@ -276,6 +280,7 @@ antiga. Só o link novo, `poltergeist://`, é gerado daqui em diante.
 │   ├── test_quality.py         # testes da qualidade adaptativa (RTT, vazão e escada)
 │   ├── test_macro.py           # testes das macros (atalhos personalizados)
 │   ├── test_magicdns.py        # testes do nome MagicDNS do Tailscale
+│   ├── test_tls_cert.py        # testes do HTTPS confiável (Tailscale/Let's Encrypt e SNI)
 │   ├── test_pair.py            # testes do pareamento por QR e da credencial
 │   ├── test_power.py           # testes de manter acordado e apagar/acender o monitor
 │   ├── test_cursor.py          # testes do cursor independente do vídeo
@@ -413,6 +418,8 @@ pelo Python, em `server/` (tudo ignorado pelo Git):
 | `pin.txt` | salt + chave derivada do PIN (PBKDF2-HMAC-SHA256, 210 mil iterações). **Não contém o PIN.** |
 | `cert.pem` | certificado autoassinado ECDSA P-256, validade de 5 anos |
 | `key.pem` | chave privada (permissões restritas à sua conta) |
+| `trusted.pem` | certificado Let's Encrypt do nome MagicDNS obtido via `tailscale cert` (opcional; usado só no SNI `.ts.net`) |
+| `trusted.key` | chave privada do certificado confiável (permissões restritas) |
 | `auth_state.json` | tentativas/bloqueios de PIN (persistem entre reinícios) |
 | `devices.json` | credenciais dos aparelhos pareados (ID + chave de 32 bytes) |
 | `trust.json` | controles de confiança: aprovação, confiança temporária, bloqueios, limites, modo viagem e redes conhecidas (ignorado pelo git) |
@@ -674,6 +681,23 @@ alerta de rede são os mesmos do app. Requer TLS (`--no-tls` não tem cliente
 web), pois o WebCrypto do navegador só funciona em contexto seguro (HTTPS). A
 janela desktop tem o link **Abrir no navegador** e a linha **NO NAVEGADOR**
 para copiar o endereço.
+
+Para abrir **sem o aviso de certificado** do navegador, use o **Tailscale**:
+
+1. Ligue o Tailscale no PC e no celular (mesma conta) e ative **HTTPS
+   Certificates** no painel do Tailscale
+   (`https://login.tailscale.com/admin/dns`). Sem isso o comando
+   `tailscale cert` responde que a conta não suporta certificados.
+2. Na janela do PC, cartão **SERVIDOR**, clique em **Ativar HTTPS confiável**.
+   O servidor pede ao Tailscale um certificado Let's Encrypt para o nome
+   MagicDNS (`<pc>.<tailnet>.ts.net`), confere o nome/chave/validade e grava em
+   `trusted.pem`/`trusted.key` (renovado sozinho quando faltar pouco).
+3. Abra `https://<pc>.<tailnet>.ts.net:8765/` no navegador: o servidor apresenta
+   esse certificado somente quando o navegador pede esse nome via SNI. Conexões
+   por IP e o app Android continuam no certificado autoassinado com pinning
+   SPKI, sem mudar nada para aparelhos já pareados. O mesmo modal permite
+   renovar ou remover o certificado e mostra os dias restantes; sem ele, tudo
+   funciona como antes (aceitando o aviso local).
 
 A barra inferior reúne **Toque/Touchpad**, **Som**, **Teclado**, **Teclas**,
 **Macros** e **Ajustes**. O modo Touchpad segue o app (toque = clique, segurar
@@ -1166,6 +1190,16 @@ macros, ajustes, clipboard e áudio Opus pelo WebSocket; 38 verificações):
 .venv\Scripts\python.exe test_web.py
 ```
 
+Testes do HTTPS confiável do Tailscale (nome MagicDNS, tradução dos erros do
+`tailscale cert`, validação SAN/chave/validade, `fetch` e renovação simulados,
+estado/ações do host e handshake TLS real com troca de certificado por SNI:
+navegador no nome `.ts.net` recebe o confiável, app/IP recebe o autoassinado;
+72 verificações):
+
+```powershell
+.venv\Scripts\python.exe test_tls_cert.py
+```
+
 Testes do Wake-on-LAN (normalização de MAC, pacote mágico, filtro de
 adaptadores físicos/virtuais e anúncio de `wol_macs` no `SCREEN` e na
 descoberta UDP; 27 verificações):
@@ -1229,13 +1263,14 @@ Lint (as mesmas regras que rodam no CI):
 ```
 
 O CI (`.github/workflows/ci.yml`) roda o lint, a checagem de sintaxe, os
-imports, o `test_version.py` e os demais conjuntos: os **536** sem celular
+imports, o `test_version.py` e os demais conjuntos: os **608** sem celular
 (28 do pareamento, 22 do canal de arquivos, 5 da área de transferência,
 14 do áudio, 19 do pipeline H.264, 79 do encoder H.264/HEVC e conversão,
-69 da qualidade adaptativa, 21 das macros, 38 do MagicDNS, 114 dos controles
-de confiança, 38 do cliente web, 27 do Wake-on-LAN, 12 de energia,
-4 do cursor, 22 do diagnóstico e 24 da reconexão) e os **157** testes do
-serviço (Fases 1-4), em cada PR e push na `main`.
+69 da qualidade adaptativa, 21 das macros, 38 do MagicDNS, 72 do HTTPS
+confiável, 114 dos controles de confiança, 38 do cliente web, 27 do
+Wake-on-LAN, 12 de energia, 4 do cursor, 22 do diagnóstico e 24 da
+reconexão) e os **157** testes do serviço (Fases 1-4), em cada PR e push
+na `main`.
 
 Validação em aparelho real (Moto G86 5G, Android 16) por USB com `adb reverse`:
 envio e recebimento de pastas com subpastas nos dois sentidos, SHA-256 dos
@@ -1376,6 +1411,8 @@ serve para publicar. A chave usada na 2.0.0 foi aposentada.
 | "autenticacao falhou" | O PIN do app é diferente do PC. Rode `definir-pin.bat` e use o mesmo PIN |
 | "muitas tentativas de PIN" | Bloqueio após falhas. Espere o tempo indicado; com o servidor parado, apague `server/auth_state.json` para zerar |
 | "A chave do PC mudou" | O `cert.pem`/`key.pem` foi regenerado. Confira a digital no PC e só re-pareie se foi você |
+| Navegador continua avisando que a conexão não é segura | O aviso é do certificado local. Com Tailscale, ative **HTTPS Certificates** em `https://login.tailscale.com/admin/dns`, clique em **Ativar HTTPS confiável** na janela e abra `https://<pc>.<tailnet>.ts.net:8765/` |
+| `tailscale cert` diz "does not support getting TLS certs" | A conta/tailnet ainda não tem certificados HTTPS: ative **HTTPS Certificates** no painel do Tailscale (`https://login.tailscale.com/admin/dns`) e clique em **Ativar HTTPS confiável** de novo |
 | "QR inválido ou incompleto" | Link truncado, QR vencido ou de outra versão. Gere outro com `q` no console e leia de novo |
 | "pareamento invalido ou expirado" | O token já foi usado ou passou do `--pair-ttl`. Gere um novo QR; se persistir, veja o relógio do PC |
 | "aparelho nao reconhecido" | O aparelho foi revogado (`--forget-devices` ou bandeja) ou o `devices.json` foi apagado. Pareie de novo |
@@ -1511,6 +1548,11 @@ de um processo não elevado, UIPI). O desligamento por ociosidade
 - `cert.pem`/`key.pem` são gerados na primeira execução (ECDSA P-256, 5 anos) e
   `key.pem` recebe ACL restrita no Windows. A impressão digital exibida é a
   SHA-256 da **SPKI**.
+- Os certificados Let's Encrypt (`trusted.pem`/`trusted.key`) são opcionais e
+  validados a cada boot (SAN do nome `.ts.net`, chave correspondente e
+  validade); só entram no handshake quando o cliente pede aquele nome via SNI
+  (`set_servername_callback` troca o `SSLContext`), então o pinning SPKI do app
+  e o certificado autoassinado por IP continuam iguais.
 - `ssl.SSLContext` com `minimum_version = TLSv1_3`, `ssl=` no
   `asyncio.start_server` e `ssl_handshake_timeout` de 5 s.
 - `RateLimiter` persistente: 5 falhas/5 min por IP → 5 min de bloqueio;
