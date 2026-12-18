@@ -3,7 +3,11 @@
 Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.0.0/).
 O histórico detalhado de cada mudança fica no `git log`.
 
-## [Não lançado]
+## [2.7.0] - 2026-12-18
+
+Primeira versão publicada depois da 2.5.5. Reúne o lote da Fase 6 (2.6.0
+interna), o da Fase 7 e as mudanças recentes de codecs, qualidade manual e
+desempenho.
 
 ### Alterado
 
@@ -37,8 +41,7 @@ O histórico detalhado de cada mudança fica no `git log`.
     celular (+ **157** do serviço); `test_magicdns.py` ajustado ao
     `_screen_payload` novo.
   - Documentação (`README.md`, `README.en.md`, `docs/andamento.md`,
-    `docs/fase-6.md`) atualizada com a nova política e as contagens. Sem
-    tag/release novo.
+    `docs/fase-6.md`) atualizada com a nova política e as contagens.
 
 ### Removido
 
@@ -71,9 +74,9 @@ O histórico detalhado de cada mudança fica no `git log`.
     i5-8265U: HEVC 30 fps ~29–30 (antes ~18–20), HEVC 60 fps ~41–56 (antes
     ~20–30) e H.264 60 fps ~52–56; HEVC continua mais pesado que H.264.
 
-## [2.7.0] - 2026-12-17
+### Fase 7 — Controles de confiança, cliente web e Tailscale
 
-### Adicionado
+#### Adicionado
 
 - **Fase 7 — Controles de confiança** (itens 7.1 a 7.6):
   - **Aprovação no PC, confiança temporária e bloqueio** (`server/trust.py`,
@@ -92,9 +95,10 @@ O histórico detalhado de cada mudança fica no `git log`.
   - **Cliente web no navegador**: HTTP/HTTPS e WebSocket na mesma porta TLS do
     app via ALPN `http/1.1` (`https://IP-DO-PC:8765/`), com WebCrypto para o
     PIN, vídeo JPEG, mouse/teclado/rolagem e os mesmos controles de confiança,
-    bloqueio, modo viagem e limites do app Android; assets em `server/web/` e
-    linha **NO NAVEGADOR** / **Abrir no navegador** na janela desktop, com a
-    mesma identidade visual do site e do app (azul-noite, fantasma em pixel art,
+    bloqueio, modo viagem e limites do app Android; funciona no Safari do
+    iPhone/iPad e em navegadores atuais. Assets em `server/web/` e linha
+    **NO NAVEGADOR** / **Abrir no navegador** na janela desktop, com a mesma
+    identidade visual do site e do app (azul-noite, fantasma em pixel art,
     estrelas e Pixelify Sans local).
   - **Paridade do cliente web com o app**: modo Toque/Touchpad com gestos
     (toque clique, segurar arrasta, dois dedos rolam, toque duplo e dois dedos =
@@ -124,7 +128,7 @@ O histórico detalhado de cada mudança fica no `git log`.
 - Testes novos `test_trust.py` (114 verificações), `test_web.py` (38),
   `test_wol.py` (27) e `test_tls_cert.py` (72); CI atualizado.
 
-### Alterado
+#### Alterado
 
 - `security.build_ssl_context` anuncia ALPN `http/1.1`; clientes sem ALPN
   (app e clientes antigos) continuam no protocolo binário de sempre.
@@ -133,9 +137,9 @@ O histórico detalhado de cada mudança fica no `git log`.
 - Documentação: README/README.en com cliente web, Wake-on-LAN e Fase 7;
   `docs/fase-7.md` registra os seis itens.
 
-## [2.6.0] - 2026-12-17
+### Fase 6 — Latência, vídeo HEVC opcional e reconexão
 
-### Adicionado
+#### Adicionado
 
 - **Perfil "Latência mínima"** (menu **?** do app, persistido e enviado no
   `HELLO`): com o perfil ligado o QSV (H.264 e HEVC) usa `async_depth=1`, sem
@@ -143,20 +147,13 @@ O histórico detalhado de cada mudança fica no `git log`.
   reabre o encoder e pede um IDR/IRAP; apps antigos não enviam o campo e
   continuam no perfil padrão.
 - **Vídeo HEVC opcional**: o app anuncia `hevc` no `HELLO` quando o MediaCodec
-  do aparelho suporta `video/hevc`; o servidor prefere HEVC quando o app oferece
-  e há encoder HEVC (`hevc_qsv`, `hevc_nvenc`, `hevc_amf` ou `libx265`), com
-  queda automática para H.264 e depois JPEG se o decoder do aparelho ou o
-  encoder falhar. O bitstream reaproveita `0x17 VIDEO_H264`; o `0x18
-  VIDEO_CONFIG` leva o marcador `0x01` antes de VPS/SPS/PPS. Apps antigos nunca
-  recebem HEVC e servidores antigos continuam vendo só H.264/JPEG.
-- **Escada de resolução e vazão medida**: o `QualityGovernor` decide bitrate,
-  resolução e fps numa única janela de 2 s. Em sinal ruim reduz primeiro o
-  bitrate (×0,7 até 0,5), depois desce a resolução (`1280 → 960 → 640`) e só
-  por último o fps (em presets acima de 30). A recuperação devolve o fps, depois
-  o bitrate e por fim a resolução. A vazão realmente enviada limita o corte
-  quando há backlog local; custo alto de captura/encode pula direto para a
-  resolução menor. App antigo sem `rtt` continua reagindo ao backlog, mas não
-  sobe sozinho.
+  do aparelho suporta `video/hevc`; o HEVC só é usado quando o usuário liga
+  **Economia de dados** e o PC tem encoder HEVC por hardware (`hevc_qsv`,
+  `hevc_nvenc` ou `hevc_amf`), com queda automática para H.264 e depois JPEG se
+  o decoder do aparelho ou o encoder falhar. O bitstream reaproveita
+  `0x17 VIDEO_H264`; o `0x18 VIDEO_CONFIG` leva o marcador `0x01` antes de
+  VPS/SPS/PPS. Apps antigos nunca recebem HEVC e servidores antigos continuam
+  vendo só H.264/JPEG.
 - **Reconexão instantânea**: a thread de captura H.264 e o encoder sobrevivem
   por 10 s depois de uma queda; se o app voltar nesse período o stream continua
   de onde estava. O último IDR/IRAP (com CSD e resolução, por codec) fica em
@@ -179,11 +176,8 @@ O histórico detalhado de cada mudança fica no `git log`.
   (menu **?**) envia `{"t":"display","off":true|false}` e apaga/acende o
   monitor físico via `WM_SYSCOMMAND`/`SC_MONITORPOWER`.
 
-### Alterado
+#### Alterado
 
-- **Qualidade adaptativa**: nova escada de resolução, AIMD no bitrate, vazão
-  medida sob congestão local e recuperação em seis janelas boas (RTT < 90 ms);
-  histerese entre 90 e 220 ms e piso de 1,5 Mbps mantidos.
 - **Codificação H.264/HEVC**: VBV/CBR aproximado (`max_bit_rate` e
   `rc_buffer_size` de 0,5 s) em todos os encoders; `libx264` e `libx265` usam
   `intra-refresh=1` (sem IDR gigante periódico, mantendo keyframe explícito) e
@@ -191,10 +185,10 @@ O histórico detalhado de cada mudança fica no `git log`.
 - **Conversão de cor mais rápida**: buffer intermediário de resize reaproveitado
   por stream (recriado só quando muda resolução/canais) e montagem direta do
   NV12 com `cv2.merge` na view do plano UV; ~27-34% mais rápida em 1080p→720p.
-- **Testes**: novas suítes para encoder/HEVC/conversão, qualidade, cursor,
-  diagnóstico, reconexão e energia; contagem atualizada para **357** verificações
-  sem celular (mais 10 de versão) e **157** do serviço. `:app:compileDebugKotlin`
-  e `ruff` passam.
+- **Testes**: 18 suítes standalone com **565** verificações sem celular (mais
+  as **157** do serviço) cobrindo encoder/HEVC/conversão, cursor, diagnóstico,
+  reconexão, energia, confiança, cliente web, Wake-on-LAN e HTTPS confiável.
+  `ruff check .`, `python -m compileall -q .` e `:app:compileDebugKotlin` passam.
 
 ## [2.5.5] - 2026-12-16
 

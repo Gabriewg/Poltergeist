@@ -3,16 +3,16 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Poltergeist — controle seu PC pelo celular</title>
-  <meta name="description" content="Transforme o celular Android em teclado, mouse e tela do seu PC. Grátis, open source e direto na sua rede — sem nuvem e sem conta.">
+  <title>Poltergeist — controle seu PC pelo celular ou pelo navegador</title>
+  <meta name="description" content="Transforme o celular em tela, teclado e mouse do seu PC. App Android, iPhone e iPad pelo navegador e acesso fora de casa com Tailscale. Grátis, open source e sem nuvem.">
   <meta name="theme-color" content="#0b0c15">
   <link rel="canonical" href="https://gabriewg.github.io/Poltergeist/">
 
   <meta property="og:type" content="website">
   <meta property="og:locale" content="pt_BR">
   <meta property="og:site_name" content="Poltergeist">
-  <meta property="og:title" content="Poltergeist — controle seu PC pelo celular">
-  <meta property="og:description" content="Transforme o celular Android em teclado, mouse e tela do seu PC. Grátis, open source e direto na sua rede.">
+  <meta property="og:title" content="Poltergeist — controle seu PC pelo celular ou pelo navegador">
+  <meta property="og:description" content="App Android, iPhone e iPad pelo navegador e acesso fora de casa com Tailscale. Grátis, open source e sem nuvem.">
   <meta property="og:url" content="https://gabriewg.github.io/Poltergeist/">
   <meta property="og:image" content="https://gabriewg.github.io/Poltergeist/assets/img/og.jpg">
   <meta property="og:image:width" content="1200">
@@ -27,9 +27,9 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Pixelify+Sans:wght@400;600;700&display=swap" rel="stylesheet">
 
-  <link rel="stylesheet" href="assets/css/estilo.css?v=2.6.0">
+  <link rel="stylesheet" href="assets/css/estilo.css?v=2.7.0">
   <script>document.documentElement.classList.add('tem-js');</script>
-  <script defer src="assets/js/pagina.js"></script>
+  <script defer src="assets/js/pagina.js?v=2.7.0"></script>
 </head>
 <body>
 
@@ -48,8 +48,9 @@
 
     <nav class="menu" id="menu" aria-label="Principal">
       <a href="#como-funciona">Como funciona</a>
-      <a href="#capturas">Capturas</a>
-      <a href="#recursos">Recursos</a>
+      <a href="#navegador">iPhone e iPad</a>
+      <a href="#fora-de-casa">Fora de casa</a>
+      <a href="#novidades">Novidades</a>
       <a href="#download">Download</a>
       <a href="#duvidas">Dúvidas</a>
       <a class="menu__github" href="https://github.com/Gabriewg/Poltergeist" target="_blank" rel="noopener">
@@ -67,11 +68,11 @@
       <img class="hero__fantasma" src="assets/img/fantasma.png" width="148" height="148" alt="">
 
       <p class="eyebrow">Controle remoto local · grátis e open source</p>
-      <h1>Pronto para assombrar o PC?</h1>
+      <h1>Assombre seu PC.</h1>
       <p class="hero__texto">
-        Seu PC na palma da mão: o Poltergeist transforma o celular Android na tela,
-        no teclado e no mouse do computador — direto na sua rede, sem nuvem,
-        sem conta e sem mensalidade.
+        Use a tela, o teclado e o mouse do computador pelo celular. No Android,
+        pelo app; no iPhone, no iPad ou em qualquer outro navegador, direto pelo
+        Safari ou Chrome — sem nuvem, sem conta e sem mensalidade.
       </p>
 
       <div class="acoes">
@@ -79,13 +80,18 @@
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>
           Baixar agora
         </a>
-        <a class="btn btn--fantasma" href="#como-funciona">
-          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m10 8 5 4-5 4z"/></svg>
-          Ver como funciona
+        <a class="btn btn--fantasma" href="#navegador">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M11 18.5h2"/></svg>
+          Usar no iPhone pelo navegador
         </a>
       </div>
 
-      <p class="hero__meta">Windows 10/11 · Android 10+ · Sem conta · Sem nuvem</p>
+      <a class="hero__novidade" href="#novidades">
+        <span class="tag">Novo na 2.7.0</span>
+        iPhone e iPad pelo navegador, Tailscale sem aviso de certificado e muito mais
+      </a>
+
+      <p class="hero__meta">Windows 10/11 · Android 10+ · iPhone e iPad pelo navegador · Sem conta · Sem nuvem</p>
     </div>
   </section>
 
@@ -95,31 +101,44 @@
       <header class="secao__cabeca revelar">
         <p class="eyebrow">Em 3 passos</p>
         <h2>Do download ao controle em um minuto</h2>
-        <p class="secao__texto">Você só precisa do PC e do celular na mesma rede Wi-Fi. O resto o app resolve.</p>
+        <p class="secao__texto">Você só precisa do PC e do celular. No Android, use o app; no iPhone, no iPad ou em outro navegador, não precisa instalar nada.</p>
       </header>
 
       <ol class="passos">
         <li class="passo revelar">
           <span class="passo__num" aria-hidden="true">1</span>
           <h3>Baixe e abra o Poltergeist.exe</h3>
-          <p>É um arquivo único, sem instalador. O servidor liga sozinho e mostra um QR Code na tela do PC.</p>
+          <p>É um arquivo único, sem instalador. O servidor liga sozinho e mostra o QR Code, o PIN e o endereço para abrir no navegador.</p>
         </li>
         <li class="passo revelar">
           <span class="passo__num" aria-hidden="true">2</span>
-          <h3>Instale o app no celular</h3>
-          <p>Baixe o APK e abra o arquivo. O Android vai pedir para permitir a instalação — é normal fora da Play Store.</p>
+          <h3>Escolha como conectar</h3>
+          <p>No Android, instale o APK e leia o QR Code (ou digite o PIN). No iPhone, iPad ou navegador, abra o endereço HTTPS mostrado no PC — <a href="#navegador">veja o passo a passo</a>.</p>
         </li>
         <li class="passo revelar">
           <span class="passo__num" aria-hidden="true">3</span>
-          <h3>Leia o QR Code</h3>
-          <p>No app, toque em <strong>Parear com QR Code</strong> e aponte a câmera para o QR do PC. Pronto: a tela aparece no celular.</p>
+          <h3>Pronto: a tela aparece</h3>
+          <p>Toque em <strong>Parear com QR Code</strong> no app ou digite o PIN no navegador. A tela do PC aparece na hora e você controla tudo pelos gestos.</p>
         </li>
       </ol>
 
       <p class="aviso revelar">
         <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8v5"/><path d="M12 16h.01"/></svg>
-        Prefere digitar? Também dá para conectar com o PIN que aparece no PC, sem usar a câmera.
+        <span>Prefere digitar? Também dá para conectar com o PIN que aparece no PC, sem usar a câmera. Ele nunca sai do seu aparelho pela rede.</span>
       </p>
+
+      <div class="caminhos revelar">
+        <a class="caminho" href="#download">
+          <span class="caminho__selo">App Android</span>
+          <strong>Melhor vídeo e recursos extras</strong>
+          <span>H.264 por padrão (ou HEVC como Economia de dados), arquivos, Wake-on-LAN, cartões de UAC e biometria.</span>
+        </a>
+        <a class="caminho" href="#navegador">
+          <span class="caminho__selo">Navegador · iPhone, iPad e mais</span>
+          <strong>Sem instalar nada</strong>
+          <span>Abra no Safari ou em outro navegador e controle a tela, o teclado, as macros, o som e a área de transferência.</span>
+        </a>
+      </div>
     </div>
   </section>
 
@@ -129,7 +148,7 @@
       <header class="secao__cabeca revelar">
         <p class="eyebrow">Por dentro</p>
         <h2>Simples dos dois lados</h2>
-        <p class="secao__texto">Uma janela no PC e um app no celular. Nada de configuração complicada.</p>
+        <p class="secao__texto">Uma janela no PC e o controle no celular ou no navegador. Nada de configuração complicada.</p>
       </header>
 
       <div class="capturas">
@@ -141,31 +160,342 @@
               <span class="moldura__ponto"></span>
               <em>Poltergeist.exe</em>
             </div>
-            <img src="assets/img/janela-pc.jpg?v=2.6.0" width="1180" height="658" loading="lazy"
+            <img src="assets/img/janela-pc.jpg?v=2.7.0" width="1180" height="658" loading="lazy"
                  alt="Janela do Poltergeist no Windows: servidor ativo, QR Code de pareamento, PIN definido e um celular Android pareado.">
           </div>
           <figcaption>
             <strong>No PC</strong>
-            O servidor mostra o QR de pareamento, o PIN e quem está conectado.
+            O servidor mostra o QR de pareamento, o PIN, o endereço no navegador e quem está conectado.
           </figcaption>
         </figure>
 
         <figure class="captura captura--invertida revelar">
           <div class="moldura moldura--celular">
-            <img src="assets/img/tela-app.jpg?v=2.6.0" width="1600" height="720" loading="lazy"
+            <img src="assets/img/tela-app.jpg?v=2.7.0" width="1600" height="720" loading="lazy"
                  alt="App no celular exibindo a tela de um PC com os botões Touchpad, Teclado, Teclas e a qualidade do vídeo.">
           </div>
           <figcaption>
             <strong>No celular</strong>
-            A tela do PC com touchpad, teclado e atalhos na parte de baixo.
+            A tela do PC com touchpad, teclado e atalhos na parte de baixo — no app ou no navegador.
           </figcaption>
         </figure>
       </div>
     </div>
   </section>
 
+  <!-- ====================================================== NAVEGADOR -->
+  <section class="secao secao--destaque" id="navegador">
+    <div class="wrap">
+      <header class="secao__cabeca revelar">
+        <p class="eyebrow">Novo · iPhone, iPad e qualquer navegador</p>
+        <h2>Controle o PC sem instalar nenhum app</h2>
+        <p class="secao__texto">
+          O Poltergeist agora abre no navegador. No iPhone e no iPad funciona pelo
+          Safari; no Android e no computador, em um navegador atualizado. A tela
+          aparece em tempo real e os controles são os mesmos do app.
+        </p>
+        <div class="plataformas" aria-label="Funciona em">
+          <span class="plataforma">iPhone · Safari</span>
+          <span class="plataforma">iPad · Safari</span>
+          <span class="plataforma">Android · Chrome</span>
+          <span class="plataforma">Windows, macOS e Linux</span>
+        </div>
+      </header>
+
+      <div class="navegador-grid">
+        <div class="jornada revelar">
+          <h3 class="subtitulo">Passo a passo no iPhone ou iPad</h3>
+          <ol class="etapas">
+            <li>
+              <span class="passo__num" aria-hidden="true">1</span>
+              <div>
+                <h3>Abra o Poltergeist no PC e fique no mesmo Wi-Fi</h3>
+                <p>Ligue o computador e abra o <strong>Poltergeist.exe</strong>. Deixe o iPhone ou iPad na <strong>mesma rede Wi-Fi</strong> do PC. Na janela do PC, a linha <strong>NO NAVEGADOR</strong> mostra o endereço completo, no formato <code>https://192.168.0.10:8765/</code>.</p>
+              </div>
+            </li>
+            <li>
+              <span class="passo__num" aria-hidden="true">2</span>
+              <div>
+                <h3>Abra o Safari e digite o endereço</h3>
+                <p>Digite o endereço exatamente como aparece no PC — com <code>https://</code> no começo e <code>:8765</code> no final. Também funciona no Chrome ou em outro navegador do aparelho.</p>
+              </div>
+            </li>
+            <li>
+              <span class="passo__num" aria-hidden="true">3</span>
+              <div>
+                <h3>Se o Safari avisar sobre o certificado, aceite</h3>
+                <p>O aviso de que a conexão não é privada aparece porque o certificado é criado pelo próprio PC. Toque em <strong>Mostrar detalhes</strong> e depois em <strong>Visitar este site</strong> (o texto pode variar um pouco conforme a versão do iOS). A conexão continua criptografada. Esse aviso pode ser eliminado com o Tailscale — <a href="#fora-de-casa">veja como abaixo</a>.</p>
+              </div>
+            </li>
+            <li>
+              <span class="passo__num" aria-hidden="true">4</span>
+              <div>
+                <h3>Digite o PIN e toque em Conectar</h3>
+                <p>Use o PIN que aparece na janela do PC. Se quiser, escolha a qualidade e os FPS antes de conectar e dê um nome ao aparelho. Se o PC estiver com <strong>Exigir aprovação no PC</strong> ligado, aprove a conexão no computador.</p>
+              </div>
+            </li>
+            <li>
+              <span class="passo__num" aria-hidden="true">5</span>
+              <div>
+                <h3>Pronto: use a barra inferior para controlar</h3>
+                <p>Alterne entre <strong>Toque</strong> e <strong>Touchpad</strong>, abra o teclado do aparelho, use as teclas especiais, crie macros e ajuste a qualidade, a latência e o monitor em <strong>Ajustes</strong>. Toque em <strong>Sair</strong> quando terminar.</p>
+              </div>
+            </li>
+          </ol>
+
+          <p class="aviso aviso--compacto">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a7 7 0 0 0-7 7v10l2.5-2 2.25 2 2.25-2 2.25 2 2.25-2 2.5 2V10a7 7 0 0 0-7-7z"/><path d="M9.5 10h.01M14.5 10h.01"/></svg>
+            <span><strong>Dica:</strong> no Safari, toque em <strong>Compartilhar → Adicionar à Tela de Início</strong> para abrir o Poltergeist com um toque, como se fosse um app.</span>
+          </p>
+          <p class="aviso aviso--compacto">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8v5"/><path d="M12 16h.01"/></svg>
+            <span>O endereço do navegador só existe com o servidor em HTTPS, que já é o padrão. Não abra o arquivo do site direto no computador nem tente acessar por <code>http://</code>.</span>
+          </p>
+        </div>
+
+        <aside class="painel-web revelar">
+          <span class="card__icone" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3c2.5 3 2.5 15 0 18"/><path d="M12 3c-2.5 3-2.5 15 0 18"/></svg>
+          </span>
+          <h3>O que dá para fazer pelo navegador</h3>
+          <ul class="lista-check">
+            <li>Ver a <strong>tela do PC</strong> em tempo real e trocar de monitor.</li>
+            <li>Usar <strong>Toque</strong> ou <strong>Touchpad</strong> com gestos: toque para clicar, segure para arrastar e dois dedos para rolar. Sensibilidade de 0,5× a 3,0×.</li>
+            <li>Digitar com o <strong>teclado do aparelho</strong> e usar o painel <strong>Teclas</strong> com Ctrl, Alt, Shift, Win, Esc, Tab, setas, F1–F12 e mais.</li>
+            <li>Criar e rodar <strong>macros</strong> de até 24 passos, salvas no navegador.</li>
+            <li>Ajustar <strong>qualidade e FPS</strong>, ligar a <strong>Latência mínima</strong>, apagar ou acender o monitor do PC.</li>
+            <li>Usar a <strong>área de transferência</strong>: receber o texto copiado no PC e enviar texto do navegador.</li>
+            <li>Ouvir o <strong>som do PC</strong> quando o navegador suporta WebCodecs (o botão avisa se não).</li>
+            <li>Contar com as <strong>mesmas regras de segurança</strong> do app: PIN, aprovação no PC, bloqueio, modo viagem e limites de sessão.</li>
+          </ul>
+          <p class="painel-web__nota">
+            No navegador o vídeo é transmitido em JPEG, então não usa H.264/HEVC.
+            Ficam só no app Android: envio de arquivos, cartões de UAC e
+            <strong>Ligar PC (Wake-on-LAN)</strong>.
+          </p>
+        </aside>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================================================== FORA DE CASA -->
+  <section class="secao secao--alt" id="fora-de-casa">
+    <div class="wrap">
+      <header class="secao__cabeca revelar">
+        <p class="eyebrow">Fora de casa</p>
+        <h2>Use o PC de qualquer lugar, com Tailscale</h2>
+        <p class="secao__texto">
+          O Tailscale é uma VPN gratuita para uso pessoal que coloca o PC e o
+          celular na mesma rede privada — mesmo em outro Wi-Fi ou no 4G/5G. Com
+          o Poltergeist, dá para abrir no navegador do iPhone ou usar o app
+          Android de qualquer lugar, sem abrir portas no roteador e sem nuvem.
+        </p>
+      </header>
+
+      <div class="aviso aviso--tailscale revelar">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
+        <span><strong>Resumo:</strong> instale o Tailscale no PC e no celular com a mesma conta, ative os certificados HTTPS no painel do Tailscale, clique em <strong>Ativar HTTPS confiável</strong> no Poltergeist e abra o endereço <code>.ts.net</code> no Safari. Só isso.</span>
+      </div>
+
+      <ol class="passos passos--seis">
+        <li class="passo revelar">
+          <span class="passo__num" aria-hidden="true">1</span>
+          <h3>Instale o Tailscale nos dois aparelhos</h3>
+          <p>No PC (Windows 10/11), baixe em <a href="https://tailscale.com/download" target="_blank" rel="noopener">tailscale.com/download</a> ou rode <code>winget install Tailscale.Tailscale</code>. No iPhone/iPad, baixe o Tailscale na App Store; no Android, na Play Store. Entre nos dois com a <strong>mesma conta</strong> e deixe o Tailscale ligado.</p>
+        </li>
+        <li class="passo revelar">
+          <span class="passo__num" aria-hidden="true">2</span>
+          <h3>Ative o MagicDNS e os certificados HTTPS</h3>
+          <p>No navegador do PC, abra <code>https://login.tailscale.com/admin/dns</code> e ative <strong>MagicDNS</strong> e <strong>HTTPS Certificates</strong>. É isso que permite ao Tailscale emitir um certificado válido para o nome do seu PC.</p>
+        </li>
+        <li class="passo revelar">
+          <span class="passo__num" aria-hidden="true">3</span>
+          <h3>Ative o HTTPS confiável no Poltergeist</h3>
+          <p>Na janela do PC, no cartão <strong>SERVIDOR</strong>, clique em <strong>Ativar HTTPS confiável</strong>. O Poltergeist pede o certificado ao Tailscale, guarda tudo no seu PC e renova sozinho perto de vencer. O servidor pode reiniciar por um instante.</p>
+        </li>
+        <li class="passo revelar">
+          <span class="passo__num" aria-hidden="true">4</span>
+          <h3>Abra o endereço .ts.net no Safari</h3>
+          <p>Com o Tailscale ligado no iPhone/iPad, abra o endereço que aparece na linha <strong>NO NAVEGADOR</strong>, no formato <code>https://nome-do-pc.sua-tailnet.ts.net:8765/</code>. O link <strong>Abrir no navegador</strong> na janela do PC leva direto para ele. Como o certificado é reconhecido, o aviso de conexão não segura não aparece.</p>
+        </li>
+        <li class="passo revelar">
+          <span class="passo__num" aria-hidden="true">5</span>
+          <h3>Digite o PIN e aprove no PC, se pedido</h3>
+          <p>Digite o PIN que aparece na janela do PC e toque em <strong>Conectar</strong>. Se você ativou <strong>Exigir aprovação no PC</strong>, aprove a conexão no computador. No app Android, se a biometria estiver ligada, use a digital ou o rosto.</p>
+        </li>
+        <li class="passo revelar">
+          <span class="passo__num" aria-hidden="true">6</span>
+          <h3>Teste fora de casa</h3>
+          <p>Desligue o Wi-Fi e use o 4G/5G, ou conecte-se a outro Wi-Fi. Com o Tailscale ligado nos dois lados, abra o mesmo endereço <code>.ts.net</code> e conecte. O PC precisa estar ligado, desperto e com o Poltergeist aberto.</p>
+        </li>
+      </ol>
+
+      <div class="cartoes-duplos">
+        <article class="card card--dica revelar">
+          <span class="card__icone" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="10" rx="2"/><path d="M7 11V8a5 5 0 0 1 10 0v3"/></svg>
+          </span>
+          <h3>Sem ativar o certificado confiável?</h3>
+          <p>Também funciona abrindo o IP do Tailscale no navegador, no formato <code>https://100.x.y.z:8765/</code>, e aceitando o aviso de certificado local. O IP aparece na janela do PC ou no comando <code>tailscale ip -4</code>. O endereço <code>.ts.net</code> é mais fácil de lembrar e dispensa o aviso.</p>
+          <p>Não achou o endereço <code>.ts.net</code>? Veja o nome DNS do PC em <a href="https://login.tailscale.com/admin/machines" target="_blank" rel="noopener">login.tailscale.com/admin/machines</a> e acrescente <code>:8765/</code>.</p>
+        </article>
+
+        <article class="card card--dica revelar">
+          <span class="card__icone" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="2.5" width="12" height="19" rx="2.5"/><path d="M10 18.5h4"/><path d="M9 8h6"/><path d="M9 12h6"/></svg>
+          </span>
+          <h3>Pelo app Android fora de casa</h3>
+          <p>No app, guarde o IP ou o nome do Tailscale no perfil <strong>Fora</strong>. A opção <strong>Conectar pelo nome do Tailscale</strong> usa o nome MagicDNS anunciado pelo PC quando o IP <code>100.x.y.z</code> muda. O celular precisa estar com o Tailscale ligado; o PC pode estar em qualquer rede.</p>
+          <p>O app avisa <strong>“Nova rede”</strong> quando você troca de Wi-Fi, cai para dados móveis ou liga/desliga o Tailscale, e lembra de usar o perfil Fora se necessário.</p>
+        </article>
+      </div>
+
+      <div class="dicas-linha">
+        <article class="dica-curta revelar">
+          <h3>Modo viagem</h3>
+          <p>Vai passar um tempo fora? No cartão <strong>CONFIANÇA</strong> da janela do PC, ligue <strong>Modo viagem (só Tailscale/USB)</strong>. O servidor passa a aceitar só conexões pelo Tailscale ou pelo cabo USB, e a busca automática na rede local fica muda.</p>
+        </article>
+        <article class="dica-curta revelar">
+          <h3>Nova rede avisada</h3>
+          <p>Quando um aparelho já pareado conecta de um endereço diferente, o PC mostra um aviso na janela e na bandeja. O celular também avisa quando a rede muda — sem bloquear a conexão sozinho.</p>
+        </article>
+        <article class="dica-curta revelar">
+          <h3>Segurança em primeiro lugar</h3>
+          <p><strong>Não abra a porta 8765 no roteador.</strong> O Tailscale criptografa o caminho e o Poltergeist usa TLS 1.3; o PIN é conferido por desafio-resposta e nunca é enviado pela rede. Em repouso, ajuste as Opções de Energia do Windows se quiser o PC sempre disponível.</p>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <!-- ======================================================== NOVIDADES -->
+  <section class="secao" id="novidades">
+    <div class="wrap">
+      <header class="secao__cabeca revelar">
+        <p class="eyebrow">Versão 2.7.0</p>
+        <h2>Tudo o que chegou desde a 2.5.5</h2>
+        <p class="secao__texto">
+          Este lançamento reúne as Fases 6 e 7 e os ajustes mais recentes de
+          vídeo, qualidade e desempenho. Atualize o PC e o celular por cima: o
+          pareamento antigo continua valendo.
+        </p>
+      </header>
+
+      <div class="novidades">
+        <article class="novidade-card revelar">
+          <div class="novidade-card__topo">
+            <span class="card__icone" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M11 18.5h2"/><path d="M2.5 9.5c1.4-1.4 3-2 5-2"/><path d="M21.5 9.5c-1.4-1.4-3-2-5-2"/></svg>
+            </span>
+            <span class="selo">Novo</span>
+          </div>
+          <h3>iPhone, iPad e qualquer navegador</h3>
+          <p>Controle o PC pelo Safari sem instalar app — e use o navegador do Android ou de outro computador também. Tem tela em tempo real, toque/touchpad com gestos, teclado, teclas especiais, macros, ajustes de qualidade/latência/monitor, área de transferência e som do PC.</p>
+        </article>
+
+        <article class="novidade-card revelar">
+          <div class="novidade-card__topo">
+            <span class="card__icone" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
+            </span>
+            <span class="selo">Novo</span>
+          </div>
+          <h3>Tailscale sem aviso de certificado</h3>
+          <p>Com o Tailscale ligado, o botão <strong>Ativar HTTPS confiável</strong> no PC pede ao Tailscale um certificado Let's Encrypt para o nome <code>.ts.net</code>. Abrindo esse endereço, o navegador confia no certificado e não mostra mais o aviso de conexão não segura. O certificado é renovado sozinho.</p>
+        </article>
+
+        <article class="novidade-card revelar">
+          <div class="novidade-card__topo">
+            <span class="card__icone" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="m16 11 2 2 4-4"/></svg>
+            </span>
+            <span class="selo">Novo</span>
+          </div>
+          <h3>Controles de confiança no PC</h3>
+          <p>Peça sua aprovação quando um aparelho novo tentar conectar: libere por um tempo, só desta vez, negue ou bloqueie o aparelho e o endereço. Defina limites de sessões simultâneas e de duração. No app Android, a biometria pode ser exigida para conectar ou parear, e a tela mostra a contagem regressiva enquanto o PC espera.</p>
+        </article>
+
+        <article class="novidade-card revelar">
+          <div class="novidade-card__topo">
+            <span class="card__icone" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="7" width="16" height="13" rx="2"/><path d="M9 7V5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2"/><path d="M4 12h16"/><path d="M12 12v2"/></svg>
+            </span>
+            <span class="selo">Novo</span>
+          </div>
+          <h3>Modo viagem e aviso de nova rede</h3>
+          <p>No cartão <strong>CONFIANÇA</strong>, o <strong>Modo viagem</strong> restringe o servidor a conexões pelo Tailscale ou USB. O PC avisa quando um aparelho já pareado conecta de um endereço novo, e o celular avisa quando você troca de Wi-Fi, dados móveis ou liga/desliga o Tailscale.</p>
+        </article>
+
+        <article class="novidade-card revelar">
+          <div class="novidade-card__topo">
+            <span class="card__icone" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.77.04"/></svg>
+            </span>
+            <span class="selo">Novo</span>
+          </div>
+          <h3>Ligar o PC desligado (Wake-on-LAN)</h3>
+          <p>O app Android guarda os endereços de rede do PC e ganhou o botão <strong>Ligar PC (Wake-on-LAN)</strong> na tela inicial. Com o celular na mesma rede local, um toque envia o pacote mágico para acordar o computador. Requer Wake-on-LAN habilitado na BIOS e no driver da placa.</p>
+        </article>
+
+        <article class="novidade-card revelar">
+          <div class="novidade-card__topo">
+            <span class="card__icone" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="6" rx="7" ry="3"/><path d="M5 6v6c0 1.7 3.1 3 7 3s7-1.3 7-3V6"/><path d="M5 12v6c0 1.7 3.1 3 7 3s7-1.3 7-3v-6"/></svg>
+            </span>
+            <span class="selo">Melhorado</span>
+          </div>
+          <h3>H.264 padrão + Economia de dados (HEVC)</h3>
+          <p>O vídeo agora usa <strong>H.264</strong> por padrão, com encoder de hardware quando disponível — mais compatível com qualquer celular. O <strong>HEVC</strong> virou a opção explícita <strong>Economia de dados</strong> no menu Mais do app Android, habilitada só se o PC tiver encoder HEVC por hardware e o aparelho decodificar HEVC. Se algo falhar, cai sozinho para H.264 e depois JPEG.</p>
+        </article>
+
+        <article class="novidade-card revelar">
+          <div class="novidade-card__topo">
+            <span class="card__icone" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 14 16.5 9"/><path d="M3 17a9 9 0 1 1 18 0"/><path d="M8 17h.01M16 17h.01"/></svg>
+            </span>
+            <span class="selo selo--melhoria">Corrigido</span>
+          </div>
+          <h3>Vídeo mais fluido, sem queda de FPS</h3>
+          <p>O ritmo da captura deixou de prender a CPU e roubar desempenho do encoder. O resultado aparece nos modos de 30 e 60 fps, que agora acompanham o pedido em máquinas compatíveis. A captura por GPU também volta a tentar sozinha depois de erros ao apagar ou acender o monitor, em vez de ficar desligada para sempre.</p>
+        </article>
+
+        <article class="novidade-card revelar">
+          <div class="novidade-card__topo">
+            <span class="card__icone" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3"/><path d="M2 14h4M10 8h4M18 16h4"/></svg>
+            </span>
+            <span class="selo selo--melhoria">Alterado</span>
+          </div>
+          <h3>A qualidade é 100% escolhida por você</h3>
+          <p>Nada de resolução, FPS ou bitrate mudando sozinhos no meio do uso. O preset que você escolhe no app ou no navegador é aplicado exatamente como pedido, e o RTT do diagnóstico não altera mais o vídeo.</p>
+        </article>
+
+        <article class="novidade-card revelar">
+          <div class="novidade-card__topo">
+            <span class="card__icone" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+            </span>
+            <span class="selo selo--melhoria">Melhorado</span>
+          </div>
+          <h3>Reconexão instantânea e mais controle</h3>
+          <p>Se a rede oscilar, a captura e o encoder continuam vivos por 10 s e o app reconecta de onde parou. Chegaram também o perfil <strong>Latência mínima</strong>, o cursor a 60 Hz mesmo com a tela parada, o <strong>Diagnóstico</strong> (fps, kbps, RTT, fila e codec), o controle para apagar/acender o monitor do PC e a entrada mais reagente.</p>
+        </article>
+      </div>
+
+      <p class="novidades__nota revelar">
+        Tudo foi feito para não quebrar quem está em versões antigas: os campos novos
+        do protocolo são opcionais e cada lado simplesmente ignora o que não conhece.
+        O app Android e o servidor antigos continuam conversando em H.264/JPEG.
+      </p>
+
+      <p class="links-dl revelar">
+        <a href="https://github.com/Gabriewg/Poltergeist/releases" target="_blank" rel="noopener">Notas completas e arquivos da versão <span aria-hidden="true">↗</span></a>
+        <a href="https://github.com/Gabriewg/Poltergeist/blob/main/CHANGELOG.md" target="_blank" rel="noopener">Histórico de mudanças <span aria-hidden="true">↗</span></a>
+      </p>
+    </div>
+  </section>
+
   <!-- ========================================================= RECURSOS -->
-  <section class="secao" id="recursos">
+  <section class="secao secao--alt" id="recursos">
     <div class="wrap">
       <header class="secao__cabeca revelar">
         <p class="eyebrow">Recursos</p>
@@ -179,7 +509,23 @@
             <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8"/><path d="M12 17v4"/></svg>
           </span>
           <h3>Tela, mouse e teclado</h3>
-          <p>Veja a tela do PC e controle tudo pelo toque, pelo touchpad ou pelo teclado na tela.</p>
+          <p>Veja a tela do PC e controle tudo pelo toque, pelo touchpad ou pelo teclado na tela, com rolagem, clique direito, zoom e múltiplos monitores.</p>
+        </article>
+
+        <article class="card revelar">
+          <span class="card__icone" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M11 18.5h2"/><circle cx="3.5" cy="9" r="1.2"/><circle cx="20.5" cy="9" r="1.2"/><path d="M5 15h1M18 15h1"/></svg>
+          </span>
+          <h3>iPhone, iPad e navegador</h3>
+          <p>O cliente web funciona no Safari do iPhone e do iPad, no Chrome do Android e no navegador do computador, sem instalar nada e com as mesmas regras de segurança.</p>
+        </article>
+
+        <article class="card revelar">
+          <span class="card__icone" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="m10 9 5 3-5 3z"/></svg>
+          </span>
+          <h3>Vídeo H.264 padrão e HEVC opcional</h3>
+          <p>H.264 com encoder de hardware quando disponível garante compatibilidade. O HEVC, como <strong>Economia de dados</strong>, gasta menos dados em aparelhos e PCs compatíveis, com queda automática para H.264 e JPEG.</p>
         </article>
 
         <article class="card revelar">
@@ -187,7 +533,7 @@
             <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9 12h6"/><path d="M12 9v6"/></svg>
           </span>
           <h3>UAC e janelas elevadas</h3>
-          <p>Com o serviço opcional ligado no PC, veja o pedido de UAC com programa, editor e caminho e escolha Negar ou Aprovar pelo celular.</p>
+          <p>Com o serviço opcional ligado no PC, veja o pedido de UAC com programa, editor e caminho e escolha Negar ou Aprovar pelo celular. Também controla janelas elevadas.</p>
         </article>
 
         <article class="card revelar">
@@ -195,7 +541,7 @@
             <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6 9H3v6h3l5 4V5z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M18.5 5.5a9 9 0 0 1 0 13"/></svg>
           </span>
           <h3>Som do PC</h3>
-          <p>Ouça o que está tocando no computador no celular, com áudio Opus. Vem desligado e só liga quando você pede.</p>
+          <p>Ouça o que está tocando no computador no celular ou no navegador, com áudio Opus. Vem desligado e só liga quando você pede.</p>
         </article>
 
         <article class="card revelar">
@@ -203,7 +549,7 @@
             <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="m9 13 3-3 3 3"/><path d="M12 10v6"/></svg>
           </span>
           <h3>Arquivos e área de transferência</h3>
-          <p>Envie arquivos e pastas nos dois sentidos, sem nuvem, e copie e cole texto entre PC e celular.</p>
+          <p>Envie arquivos e pastas nos dois sentidos no app Android, sem nuvem, com retomada e SHA-256. Copie e cole texto entre PC, app e navegador.</p>
         </article>
 
         <article class="card revelar">
@@ -211,31 +557,23 @@
             <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M8 14h8"/></svg>
           </span>
           <h3>Macros e teclas especiais</h3>
-          <p>Um toque executa uma sequência de teclas, texto e pausas no PC. Teclas como Esc, Win e F1–F12 também estão lá.</p>
-        </article>
-
-        <article class="card revelar">
-          <span class="card__icone" aria-hidden="true">
-            <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5a10 10 0 0 1 14 0"/><path d="M8.5 16a5.5 5.5 0 0 1 7 0"/><circle cx="12" cy="19.5" r="1"/></svg>
-          </span>
-          <h3>Na sua rede, sem nuvem</h3>
-          <p>A conexão é direta entre o PC e o celular. Nada passa por servidores de terceiros.</p>
-        </article>
-
-        <article class="card revelar">
-          <span class="card__icone" aria-hidden="true">
-            <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
-          </span>
-          <h3>Reconecta sozinho</h3>
-          <p>Se o Wi-Fi cair com a sessão aberta, o app tenta voltar sozinho — sem parear de novo.</p>
+          <p>Um toque executa uma sequência de teclas, texto e pausas no PC. Teclas como Esc, Win, setas e F1–F12 também estão disponíveis no app e no navegador.</p>
         </article>
 
         <article class="card revelar">
           <span class="card__icone" aria-hidden="true">
             <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
           </span>
-          <h3>Seguro por padrão</h3>
-          <p>Conexão TLS 1.3, PIN e pareamento por QR. Só quem você autorizar consegue entrar.</p>
+          <h3>Controles de confiança e biometria</h3>
+          <p>Aprovação no PC, confiança temporária, bloqueio por aparelho ou IP, limites de sessão e digital/rosto no app Android para conectar com segurança.</p>
+        </article>
+
+        <article class="card revelar">
+          <span class="card__icone" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.77.04"/></svg>
+          </span>
+          <h3>Modo viagem, avisos e Wake-on-LAN</h3>
+          <p>Restrinja o acesso ao Tailscale/USB fora de casa, receba avisos de nova rede no PC e no celular e ligue o PC desligado pelo app Android na rede local.</p>
         </article>
 
         <article class="card revelar">
@@ -243,7 +581,7 @@
             <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3c2.5 3 2.5 15 0 18"/><path d="M12 3c-2.5 3-2.5 15 0 18"/></svg>
           </span>
           <h3>Casa ou fora</h3>
-          <p>Dois perfis prontos: rede local em casa e Tailscale quando você estiver longe.</p>
+          <p>Dois perfis prontos: rede local em casa e Tailscale quando você estiver longe, com descoberta automática na rede local e conexão pelo nome do Tailscale.</p>
         </article>
 
         <article class="card revelar">
@@ -258,8 +596,8 @@
           <span class="card__icone" aria-hidden="true">
             <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m16 18 6-6-6-6"/><path d="m8 6-6 6 6 6"/></svg>
           </span>
-          <h3>Grátis e aberto</h3>
-          <p>Código aberto (AGPL-3.0), sem conta, assinatura ou anúncio. Auditável por qualquer pessoa.</p>
+          <h3>Grátis e aberto, sem nuvem</h3>
+          <p>Código aberto (AGPL-3.0), sem conta, assinatura ou anúncio. A conexão é direta entre o PC e o celular e o PIN nunca trafega pela rede.</p>
         </article>
       </div>
     </div>
@@ -272,7 +610,8 @@
         <p class="eyebrow">Download</p>
         <h2>Baixe a versão mais recente</h2>
         <p class="secao__texto">
-          Os dois arquivos saem do mesmo lançamento. Atualizações instalam por cima, sem perder o pareamento.
+          Os arquivos saem do mesmo lançamento. Atualizações instalam por cima,
+          sem perder o pareamento. No iPhone e no iPad não há download: use o navegador.
         </p>
       </header>
 
@@ -283,7 +622,7 @@
             <span class="tag">PC</span>
           </div>
           <h3>Poltergeist.exe</h3>
-          <p>Windows 10 ou 11. É portátil: não precisa instalar, só abrir.</p>
+          <p>Windows 10 ou 11. É portátil: não precisa instalar, só abrir. Também é ele que serve o cliente web para iPhone, iPad e outros navegadores.</p>
           <a class="btn btn--primario btn--bloco"
              data-exe
              href="https://github.com/Gabriewg/Poltergeist/releases/latest/download/Poltergeist.exe">
@@ -302,7 +641,7 @@
             <span class="tag">celular</span>
           </div>
           <h3>Poltergeist.apk</h3>
-          <p>Android 10 ou mais novo. Instale direto pelo arquivo baixado.</p>
+          <p>Android 10 ou mais novo. Recomendado para vídeo H.264/HEVC, arquivos, Wake-on-LAN, cartões de UAC e biometria. Instale direto pelo arquivo baixado.</p>
           <a class="btn btn--primario btn--bloco"
              data-apk
              href="https://github.com/Gabriewg/Poltergeist/releases">
@@ -316,6 +655,15 @@
         </article>
       </div>
 
+      <div class="sem-instalar revelar">
+        <div>
+          <p class="eyebrow">Sem download</p>
+          <h3>iPhone, iPad ou qualquer navegador</h3>
+          <p>Não precisa instalar nada: abra o endereço do PC no Safari ou no navegador do celular/computador. Em casa use a rede Wi-Fi; fora de casa, ligue o Tailscale e abra o endereço <code>.ts.net</code>.</p>
+        </div>
+        <a class="btn btn--fantasma" href="#navegador">Ver o passo a passo</a>
+      </div>
+
       <p class="versao" data-versao>Versão mais recente no GitHub</p>
       <p class="nota-versao">
         Já tem uma versão instalada? O APK novo instala por cima, sem perder o pareamento.
@@ -325,8 +673,7 @@
 
       <p class="aviso revelar">
         <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="10" rx="2"/><path d="M7 11V8a5 5 0 0 1 10 0v3"/></svg>
-        O Android avisa sobre “apps de fontes desconhecidas” porque o APK não vem da Play Store.
-        O aplicativo é compilado pelo próprio projeto a partir do código público, com assinatura de release.
+        <span>O Android avisa sobre "apps de fontes desconhecidas" porque o APK não vem da Play Store. O aplicativo é compilado pelo próprio projeto a partir do código público, com assinatura de release.</span>
       </p>
 
       <p class="links-dl revelar">
@@ -352,27 +699,57 @@
       <div class="faq revelar">
         <details>
           <summary>Preciso criar uma conta?</summary>
-          <p>Não. O Poltergeist não tem cadastro, login nem servidor na nuvem. O PC e o celular conversam direto.</p>
+          <p>Não. O Poltergeist não tem cadastro, login nem servidor na nuvem. O PC e o celular conversam direto — em casa pela rede local e fora de casa pelo Tailscale, se você quiser.</p>
+        </details>
+
+        <details open>
+          <summary>Funciona no iPhone ou no iPad?</summary>
+          <p>Sim! Desde a versão 2.7.0, o iPhone e o iPad controlam o PC pelo Safari, sem instalar nenhum app. No PC, abra o Poltergeist e veja o endereço mostrado na linha <strong>NO NAVEGADOR</strong>; no iPhone/iPad, conecte-se ao mesmo Wi-Fi, abra o Safari, digite o endereço com <code>https://</code> e aceite o aviso de certificado local (ou use o Tailscale para não ver o aviso). Digite o PIN e toque em <strong>Conectar</strong>. O passo a passo completo está <a href="#navegador">aqui</a>.</p>
+        </details>
+
+        <details>
+          <summary>Preciso instalar o app no Android?</summary>
+          <p>Não para usar pelo navegador: o Android também abre o cliente web. O app é recomendado para quem quer vídeo H.264/HEVC mais fluido, envio de arquivos, <strong>Ligar PC (Wake-on-LAN)</strong>, cartões de UAC e biometria. No navegador o vídeo é JPEG.</p>
         </details>
 
         <details>
           <summary>Funciona pela internet, fora de casa?</summary>
-          <p>Sim, usando o <a href="https://tailscale.com/" target="_blank" rel="noopener">Tailscale</a> no PC e no celular: em casa use o perfil <strong>Casa</strong> (rede local) e fora use o perfil <strong>Fora</strong>. Não abra a porta do roteador: o projeto foi feito para não precisar disso.</p>
+          <p>Sim, usando o <a href="https://tailscale.com/" target="_blank" rel="noopener">Tailscale</a> no PC e no celular, com a mesma conta. Com o Tailscale ligado, abra o endereço do PC no navegador (de preferência o nome <code>.ts.net</code>, com HTTPS confiável) ou use o perfil <strong>Fora</strong> no app Android. O passo a passo está <a href="#fora-de-casa">aqui</a>. <strong>Não abra a porta 8765 no roteador:</strong> o projeto foi feito para LAN e Tailscale.</p>
+        </details>
+
+        <details>
+          <summary>Como abrir no Safari sem o aviso de "conexão não é privada"?</summary>
+          <p>Com o Tailscale ligado no PC, ative <strong>HTTPS Certificates</strong> e <strong>MagicDNS</strong> em <code>https://login.tailscale.com/admin/dns</code>, clique em <strong>Ativar HTTPS confiável</strong> no cartão SERVIDOR do Poltergeist e abra <code>https://nome-do-pc.sua-tailnet.ts.net:8765/</code>. O servidor passa a usar um certificado Let's Encrypt reconhecido pelo navegador, renovado sozinho. Conexões por IP e o app Android continuam seguras como antes.</p>
+        </details>
+
+        <details>
+          <summary>O que é a opção "Economia de dados"?</summary>
+          <p>É o vídeo em <strong>HEVC</strong>, disponível no app Android no menu Mais (⋮). O H.264 continua sendo o padrão, mais compatível. A opção só fica disponível quando o PC tem encoder HEVC por hardware (Intel QSV, NVIDIA NVENC ou AMD AMF) e o celular consegue decodificar HEVC; caso contrário, aparece como indisponível com uma explicação. Se o encoder ou o decoder falhar, o servidor cai sozinho para H.264 e depois JPEG, sem derrubar a sessão. O cliente web não usa HEVC.</p>
+        </details>
+
+        <details>
+          <summary>A qualidade do vídeo muda sozinha?</summary>
+          <p>Não. A resolução, a qualidade, os FPS e o bitrate são exatamente os do preset escolhido por você no app ou no navegador. O Poltergeist não reduz nem aumenta a qualidade automaticamente.</p>
+        </details>
+
+        <details>
+          <summary>Como funcionam a aprovação no PC e a biometria?</summary>
+          <p>No cartão <strong>CONFIANÇA</strong> da janela do PC você pode ativar <strong>Exigir aprovação no PC</strong>: quando um aparelho sem confiança tenta conectar, o PC mostra um pedido para liberar por um tempo, só desta vez, negar ou bloquear. Também dá para limitar quantas sessões podem ficar abertas e por quanto tempo, e bloquear um aparelho ou endereço a qualquer momento. No app Android, a opção <strong>Biometria ao conectar</strong> pede digital ou rosto antes de conectar ou parear; a tela mostra uma contagem regressiva enquanto o PC espera sua aprovação. Sem interface no PC, o servidor libera a conexão e registra no log em vez de travar tudo.</p>
+        </details>
+
+        <details>
+          <summary>O que é o Modo viagem?</summary>
+          <p>É uma opção do cartão <strong>CONFIANÇA</strong> no PC. Com ele ligado, o servidor só aceita conexões pelo Tailscale ou pelo cabo USB, e a descoberta automática na rede local para de responder. O QR Code de pareamento também passa a usar o IP do Tailscale. É útil quando você viaja e não quer o servidor acessível pela rede de um hotel ou café.</p>
+        </details>
+
+        <details>
+          <summary>Como ligo o PC desligado?</summary>
+          <p>No app Android, depois de conectar ao PC pelo menos uma vez, use o botão <strong>Ligar PC (Wake-on-LAN)</strong> na tela inicial, na mesma rede Wi-Fi ou cabo do PC. Ele envia o pacote mágico para as placas de rede do computador. Para funcionar, ative Wake on LAN/Power on by PCI-E (PME) na BIOS/UEFI, <strong>Wake on Magic Packet</strong> no driver da placa e, se necessário, desligue a Inicialização Rápida do Windows. O recurso não atravessa o Tailscale/4G.</p>
         </details>
 
         <details>
           <summary>É seguro?</summary>
-          <p>A conexão usa TLS 1.3 com verificação da chave do PC, e o acesso exige PIN ou pareamento por QR. Sem o QR ou o PIN, ninguém entra. Como o app controla o PC inteiro, trate o pareamento como uma senha.</p>
-        </details>
-
-        <details>
-          <summary>Funciona no iPhone?</summary>
-          <p>Por enquanto, não: o app é só para Android 10 ou mais novo. O servidor roda no Windows 10/11.</p>
-        </details>
-
-        <details>
-          <summary>Como confiro se o download é o oficial?</summary>
-          <p>Cada release publica um arquivo <code>.sha256</code>. No Windows, rode <code>Get-FileHash .\Poltergeist.exe -Algorithm SHA256</code> e compare com o hash publicado. Os links “Conferir SHA-256” acima apontam para o arquivo oficial.</p>
+          <p>Sim. A conexão usa TLS 1.3 com verificação da chave do PC, e o acesso exige PIN (conferido por desafio-resposta, sem trafegar pela rede) ou pareamento por QR. Os controles de confiança permitem aprovar aparelhos, bloquear por aparelho/IP e limitar sessões, além do Modo viagem. Como o app controla o PC inteiro, trate o PIN e o celular pareado como uma senha.</p>
         </details>
 
         <details>
@@ -382,17 +759,22 @@
 
         <details>
           <summary>Quais são as limitações conhecidas?</summary>
-          <p>A tela de bloqueio e a de login nunca são transmitidas nem controladas, e <strong>Ctrl+Alt+Del</strong> não pode ser enviado por software. Telas totalmente pretas por DRM, monitor desligado ou driver de vídeo podem mostrar o aviso de tela protegida, mas a sessão continua viva e o vídeo volta quando a tela retorna. Com o PC desbloqueado, quem estiver por perto fisicamente também tem acesso — mantenha-o em local seguro.</p>
+          <p>A tela de bloqueio e a de login nunca são transmitidas nem controladas, e <strong>Ctrl+Alt+Del</strong> não pode ser enviado por software. Telas totalmente pretas por DRM, monitor desligado ou driver de vídeo podem mostrar o aviso de tela protegida, mas a sessão continua viva e o vídeo volta quando a tela retorna. O cliente web não envia arquivos, não tem cartões de UAC nem Wake-on-LAN, e usa vídeo JPEG. Com o PC desbloqueado, quem estiver por perto fisicamente também tem acesso — mantenha-o em local seguro.</p>
         </details>
 
         <details>
           <summary>Preciso atualizar o app e o PC juntos?</summary>
-          <p>Não é obrigatório: cada chave nova do protocolo é opcional e um lado antigo simplesmente não mostra o recurso. Ainda assim, os dois saem da mesma versão, então atualizar os dois evita avisos como “atualize o servidor” ao ligar o som do PC.</p>
+          <p>Não é obrigatório: cada recurso novo do protocolo é opcional e um lado antigo simplesmente não mostra o que não conhece. Ainda assim, os dois saem da mesma versão; atualizar o PC e o celular libera todos os recursos novos (como iPhone pelo navegador, Tailscale sem aviso, aprovação no PC e Economia de dados).</p>
         </details>
 
         <details>
           <summary>Posso usar por USB, sem Wi-Fi?</summary>
           <p>Sim, no modo avançado: com o celular no cabo e a depuração USB ativada, use <code>adb reverse tcp:8765 tcp:8765</code> e conecte em <code>127.0.0.1</code>. É útil quando a rede bloqueia a conexão entre os aparelhos.</p>
+        </details>
+
+        <details>
+          <summary>Como confiro se o download é o oficial?</summary>
+          <p>Cada release publica um arquivo <code>.sha256</code>. No Windows, rode <code>Get-FileHash .\Poltergeist.exe -Algorithm SHA256</code> e compare com o hash publicado. Os links "Conferir SHA-256" acima apontam para o arquivo oficial.</p>
         </details>
 
         <details>

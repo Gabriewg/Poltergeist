@@ -67,7 +67,7 @@
 
   var REPO = "Gabriewg/Poltergeist";
   var API = "https://api.github.com/repos/" + REPO + "/releases/latest";
-  var CACHE_KEY = "poltergeist:release:v1";
+  var CACHE_KEY = "poltergeist:release:v2";
   var CACHE_MS = 2 * 60 * 60 * 1000;
 
   var linkApk = $("[data-apk]");
