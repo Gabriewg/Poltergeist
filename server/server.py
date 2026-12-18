@@ -48,11 +48,13 @@ o backlog e o controle de fluxo do video nunca sao afetados. App antigo e
 servidor antigo continuam exatamente como antes.
 
 Quando o app anuncia "h264" no HELLO e ha encoder disponivel, o video sai em
-H.264 (0x17/0x18) em vez de JPEG (0x01). Se o app tambem anunciar "hevc" e o
-servidor tiver encoder HEVC (e nao estiver em --video h264/jpeg), o HEVC e'
-preferido, com queda automatica para H.264 e depois JPEG. App antigo, servidor
-sem PyAV ou encoder indisponivel continuam no JPEG, sem mudanca de
-comportamento.
+H.264 (0x17/0x18) em vez de JPEG (0x01) -- o padrao, com encoder por hardware
+quando houver. HEVC e' opcional ("economia de dados"): so' e' escolhido quando
+o app pede no HELLO (`data_saver`) ou em `{"t":"r","video":"hevc"}`, o aparelho
+anuncia "hevc" e a maquina tem encoder HEVC por hardware. Falha do HEVC cai
+automaticamente para H.264 e depois JPEG; `--video hevc` forca a preferencia
+no servidor. App antigo, servidor sem PyAV ou encoder indisponivel continuam
+em JPEG, sem mudanca de comportamento.
 
 O PIN nunca trafega: o servidor manda um nonce novo a cada conexao e o app
 responde com HMAC-SHA256(chave_derivada_do_PIN, nonce). O pin.txt guarda apenas
@@ -1527,6 +1529,8 @@ class Session:
     monitor: int = 1
     video: str = "jpeg"          # "h264", "hevc" ou "jpeg"
     video_offers: tuple[str, ...] = ()  # codecs anunciados pelo app no HELLO
+    hevc_decode: bool = False    # aparelho decodifica HEVC (capacidade opcional)
+    data_saver: bool = False     # app pediu HEVC ("economia de dados") no HELLO
     low_latency: bool = False    # perfil "Latencia minima" (encoder sem fila)
     bitrate: int = 4_000_000
     rtt_ms: float = 0.0          # ultima latencia medida pelo app (diagnostico)
@@ -1613,6 +1617,23 @@ def _offers_codec(hello: dict, codec: str) -> bool:
 def _offers_h264(hello: dict) -> bool:
     """O app anunciou suporte a H.264? (mantido para compatibilidade)."""
     return _offers_codec(hello, "h264")
+
+
+def _wants_data_saver(hello: dict) -> bool:
+    """O app pediu HEVC como "economia de dados"? Campo opcional e estrito."""
+    return hello.get("data_saver") is True
+
+
+def _hevc_decodes(hello: dict) -> bool:
+    """O aparelho decodifica HEVC? Campo opcional e estrito.
+
+    Apps anteriores anunciam HEVC so' pela lista `video` (coberto por
+    `_offers_codec`). O campo separado permite ao app novo manter `video`
+    sem `hevc` quando a preferencia esta' desligada (H.264 tambem em servidor
+    antigo) e ainda assim informar que consegue decodificar HEVC, para o
+    servidor liberar "Economia de dados".
+    """
+    return hello.get("hevc_decode") is True
 
 
 def _selected_encoder(server: object, codec: str) -> str | None:
@@ -2325,23 +2346,52 @@ class Server:
         out_h = max(16, cls._even(int(round(src_h * out_w / src_w))))
         return out_w, out_h
 
-    def _choose_video(self, pref: str, offers: tuple[str, ...]) -> str:
-        """Codec inicial: HEVC quando app/servidor aceitam, senao H.264/JPEG."""
+    def _choose_video(
+        self,
+        pref: str,
+        offers: tuple[str, ...],
+        *,
+        data_saver: bool = False,
+        hevc_decode: bool = False,
+    ) -> str:
+        """Codec inicial: H.264 e' o padrao; HEVC so' a pedido do app/CLI.
+
+        HEVC ("economia de dados") exige encoder por hardware na maquina
+        (detectado em `encoder_hevc`), o aparelho conseguir decodificar HEVC
+        (anunciado na lista `video` ou em `hevc_decode`) e o pedido explicito
+        (`data_saver` no HELLO ou `--video hevc`). App antigo nunca manda
+        `data_saver` e continua recebendo H.264/JPEG.
+        """
         pref = str(pref or "auto").strip().lower()
         if pref == "jpeg":
             return "jpeg"
         tem_h264 = _selected_encoder(self, "h264") is not None
         tem_hevc = _selected_encoder(self, "hevc") is not None
+        pode_h264 = tem_h264 and "h264" in offers
+        pode_hevc = tem_hevc and ("hevc" in offers or hevc_decode)
         if pref == "h264":
-            return "h264" if tem_h264 and "h264" in offers else "jpeg"
-        # auto (e hevc, que tambem aceita cair para H.264): o HEVC so' e'
-        # escolhido se o app anunciou "hevc" e existe encoder na maquina.
-        if pref in ("auto", "hevc"):
-            if tem_hevc and "hevc" in offers:
+            return "h264" if pode_h264 else "jpeg"
+        if pref == "hevc":
+            # Preferencia explicita do servidor: HEVC se der, senao H.264.
+            if pode_hevc:
                 return "hevc"
-            if tem_h264 and "h264" in offers:
-                return "h264"
-        return "jpeg"
+            return "h264" if pode_h264 else "jpeg"
+        # auto: H.264 e' o padrao. HEVC somente quando o app pede
+        # "economia de dados" e as duas pontas tem suporte.
+        if data_saver and pode_hevc:
+            return "hevc"
+        return "h264" if pode_h264 else "jpeg"
+
+    def _data_saver_ok(self, session: Session) -> bool:
+        """Dá para oferecer HEVC ("economia de dados") nesta sessao?
+
+        Exige encoder HEVC por hardware no PC (o servidor so' detecta
+        QSV/NVENC/AMF) e o aparelho conseguir decodificar HEVC.
+        """
+        return (
+            _selected_encoder(self, "hevc") is not None
+            and ("hevc" in session.video_offers or session.hevc_decode)
+        )
 
     def _screen_payload(
         self, session: Session, monitors: list[dict]
@@ -2372,6 +2422,11 @@ class Server:
             "tls": self.tls_enabled,
             "codec": session.video,
             "encoder": _selected_encoder(self, session.video) or "",
+            # App novo so' habilita "Economia de dados" (HEVC) se o PC tiver
+            # encoder HEVC por hardware e o aparelho decodificar HEVC. App
+            # antigo ignora as chaves; servidor antigo nao as manda.
+            "data_saver_ok": self._data_saver_ok(session),
+            "data_saver": session.data_saver,
             "fps": session.fps,
             "bitrate": session.bitrate,
             "vw": view_w,
@@ -2571,6 +2626,8 @@ class Server:
                     else:
                         log(f"video {rotulo} falhou ({exc}); continuando em JPEG")
                     session.video = proximo
+                    if proximo != "hevc":
+                        session.data_saver = False
                     try:
                         await self.grabber.stop_feeder_now()
                     except Exception:  # noqa: BLE001 - segue no fallback de qualquer jeito
@@ -3326,13 +3383,27 @@ class Server:
                     escolha = "jpeg"
                 if escolha == "hevc" and (
                     _selected_encoder(self, "hevc") is None
-                    or "hevc" not in session.video_offers
+                    or (
+                        "hevc" not in session.video_offers
+                        and not session.hevc_decode
+                    )
                 ):
-                    # HEVC nunca vai para app que nao anunciou suporte no HELLO.
-                    escolha = "jpeg"
-                if escolha and escolha != session.video:
-                    session.video = escolha
-                    novo_video = escolha
+                    # HEVC so' com encoder por hardware e app que decodifica;
+                    # sem isso, mantem o padrao H.264 em vez de cair para JPEG.
+                    escolha = (
+                        "h264"
+                        if _selected_encoder(self, "h264") is not None
+                        and "h264" in session.video_offers
+                        else "jpeg"
+                    )
+                if escolha:
+                    if escolha == "hevc":
+                        session.data_saver = True
+                    else:
+                        session.data_saver = False
+                    if escolha != session.video:
+                        session.video = escolha
+                        novo_video = escolha
             if "low_latency" in msg:
                 session.low_latency = bool(msg["low_latency"])
             elif "latency" in msg:
@@ -3965,13 +4036,24 @@ class Server:
                 in ("min", "minimum", "low")
                 or hello.get("low_latency") is True
             )
-            # H.264/HEVC so' quando o app anuncia suporte E existe encoder.
-            # Qualquer outro caso (app antigo, PyAV ausente, --video jpeg) fica
-            # em JPEG. Apps antigos nunca anunciam "hevc", entao nunca recebem.
+            # H.264 e' o padrao; HEVC ("economia de dados") so' quando o app
+            # pede, consegue decodificar HEVC e existe encoder HEVC por
+            # hardware. Qualquer outro caso (app antigo, PyAV ausente,
+            # --video jpeg) fica em JPEG. Apps antigos nunca mandam
+            # data_saver e nunca recebem HEVC.
             session.video_offers = _video_offers(hello)
+            session.hevc_decode = _hevc_decodes(hello)
+            session.data_saver = _wants_data_saver(hello)
             session.video = self._choose_video(
-                getattr(self.args, "video", "auto"), session.video_offers
+                getattr(self.args, "video", "auto"),
+                session.video_offers,
+                data_saver=session.data_saver,
+                hevc_decode=session.hevc_decode,
             )
+            if session.data_saver and session.video != "hevc":
+                # Pedido nao pode ser atendido (sem encoder por hardware,
+                # decoder ou --video incompativel): o app desliga a opcao.
+                session.data_saver = False
 
             session_key = self._session_started(session)
             self._pending_sessions = max(0, self._pending_sessions - 1)
@@ -4369,8 +4451,10 @@ def parse_args() -> argparse.Namespace:
         choices=("auto", "h264", "hevc", "jpeg"),
         default="auto",
         help=(
-            "video: auto (HEVC se o app suportar, senao H.264), hevc preferido, "
-            "h264 forcado, jpeg forcado"
+            "video: auto (H.264 por padrao, com encoder de hardware quando "
+            "disponivel; HEVC so' como 'economia de dados' a pedido do app), "
+            "hevc preferido (exige encoder HEVC por hardware), h264 forcado, "
+            "jpeg forcado"
         ),
     )
     parser.add_argument(
@@ -4378,7 +4462,7 @@ def parse_args() -> argparse.Namespace:
         default="auto",
         help=(
             "encoder de video: auto, h264_qsv, h264_nvenc, h264_amf, libx264, "
-            "hevc_qsv, hevc_nvenc, hevc_amf ou libx265"
+            "hevc_qsv, hevc_nvenc ou hevc_amf (HEVC so' por hardware)"
         ),
     )
     parser.add_argument("--no-gpu", action="store_true", help="forcar captura GDI (mss)")
@@ -4599,8 +4683,8 @@ def main() -> None:
             log(f"video H.264 disponivel ({server.encoder}); padrao do app: 30 fps")
         if server.encoder_hevc is not None:
             log(
-                f"video HEVC disponivel ({server.encoder_hevc}); "
-                "usado quando o app anuncia suporte"
+                f"video HEVC por hardware disponivel ({server.encoder_hevc}); "
+                "opcao 'economia de dados' no app"
             )
         if server.encoder is None and server.encoder_hevc is None:
             log("video: JPEG (encoder H.264/HEVC indisponivel ou desativado)")

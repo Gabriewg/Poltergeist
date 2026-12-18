@@ -72,6 +72,10 @@
     <string name="diagnostics">Diagnóstico</string>
     <string name="latency_min_off">Latência mínima: desligada</string>
     <string name="latency_min_on">Latência mínima: ligada</string>
+    <string name="data_saver_off">Economia de dados: desligada</string>
+    <string name="data_saver_on">Economia de dados: ligada</string>
+    <string name="data_saver_unavailable">Economia de dados: indisponível</string>
+    <string name="data_saver_unavailable_hint">HEVC (economia de dados) indisponível: o PC precisa de encoder HEVC por hardware e o aparelho precisa decodificar HEVC. O vídeo segue em H.264.</string>
     <string name="audio_on">Som do PC: ligado</string>
     <string name="audio_starting">Som do PC: ligando…</string>
     <string name="audio_unavailable">Este PC não conseguiu capturar o som</string>

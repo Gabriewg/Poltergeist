@@ -116,8 +116,14 @@ def main() -> int:
     _, opt_hmin = h264._options("hevc_qsv", 2, low_latency=True)
     check("hevc_qsv latencia minima async_depth=1", opt_hmin["async_depth"] == "1")
     check(
-        "candidatos HEVC incluem libx265",
-        "libx265" in h264.encoder_candidates("hevc")
+        "H.264 tenta hardware antes de libx264",
+        h264.encoder_candidates("h264")[:3] == ("h264_qsv", "h264_nvenc", "h264_amf")
+        and h264.encoder_candidates("h264")[-1] == "libx264",
+    )
+    check(
+        "candidatos HEVC sao so' hardware (sem libx265)",
+        h264.encoder_candidates("hevc") == ("hevc_qsv", "hevc_nvenc", "hevc_amf")
+        and "libx265" not in h264.encoder_candidates("hevc")
         and "libx265" not in h264.encoder_candidates("h264"),
     )
 
@@ -217,6 +223,18 @@ def main() -> int:
         and not server._offers_codec({"video": ["h264", "jpeg"]}, "hevc"),
     )
     check("app sem campo video e' antigo", server._video_offers({}) == ())
+    check(
+        "data_saver e' booleano estrito",
+        server._wants_data_saver({"data_saver": True})
+        and not server._wants_data_saver({"data_saver": "true"})
+        and not server._wants_data_saver({}),
+    )
+    check(
+        "hevc_decode e' booleano estrito",
+        server._hevc_decodes({"hevc_decode": True})
+        and not server._hevc_decodes({"hevc_decode": "true"})
+        and not server._hevc_decodes({}),
+    )
 
     class FakeEncoders:
         def __init__(self, enc_h264=None, enc_hevc=None) -> None:
@@ -230,16 +248,70 @@ def main() -> int:
     nenhum = FakeEncoders(None, None)
     novo = ("hevc", "h264", "jpeg")
     antigo = ("h264", "jpeg")
-    check("auto prefere HEVC para app novo", choose(ambos, "auto", novo) == "hevc")
+    check(
+        "auto usa H.264 mesmo com app oferecendo HEVC",
+        choose(ambos, "auto", novo) == "h264",
+    )
     check("auto usa H.264 para app antigo", choose(ambos, "auto", antigo) == "h264")
-    check("auto sem encoder HEVC cai para H.264", choose(so_h264, "auto", novo) == "h264")
-    check("auto sem encoder H.264 usa HEVC", choose(so_hevc, "auto", novo) == "hevc")
+    check(
+        "auto com data_saver usa HEVC",
+        choose(ambos, "auto", novo, data_saver=True) == "hevc",
+    )
+    check(
+        "data_saver sem oferta nem capacidade HEVC fica H.264",
+        choose(ambos, "auto", antigo, data_saver=True) == "h264",
+    )
+    check(
+        "data_saver com hevc_decode usa HEVC mesmo sem oferta",
+        choose(
+            ambos, "auto", antigo, data_saver=True, hevc_decode=True
+        )
+        == "hevc",
+    )
+    check(
+        "hevc_decode sem data_saver continua H.264",
+        choose(ambos, "auto", antigo, hevc_decode=True) == "h264",
+    )
+    check(
+        "data_saver sem encoder HEVC fica H.264",
+        choose(so_h264, "auto", novo, data_saver=True) == "h264",
+    )
+    check(
+        "auto sem encoder H.264 e sem data_saver fica JPEG",
+        choose(so_hevc, "auto", novo) == "jpeg",
+    )
+    check(
+        "data_saver sem H.264 usa HEVC se houver",
+        choose(so_hevc, "auto", novo, data_saver=True) == "hevc",
+    )
     check("auto sem encoder nenhum fica JPEG", choose(nenhum, "auto", novo) == "jpeg")
     check("app antigo sem encoder fica JPEG", choose(ambos, "auto", ()) == "jpeg")
     check("--video h264 forca H.264", choose(ambos, "h264", novo) == "h264")
     check("--video jpeg forca JPEG", choose(ambos, "jpeg", novo) == "jpeg")
     check("--video hevc usa HEVC para app novo", choose(ambos, "hevc", novo) == "hevc")
     check("--video hevc cai para H.264 se precisa", choose(so_h264, "hevc", antigo) == "h264")
+
+    sessao_ds = server.Session(video="h264", video_offers=novo)
+    sessao_cap = server.Session(
+        video="h264", video_offers=antigo, hevc_decode=True
+    )
+    sessao_antiga = server.Session(video="h264", video_offers=antigo)
+    check(
+        "SCREEN libera data_saver com HEVC hardware e decoder",
+        server.Server._data_saver_ok(ambos, sessao_ds),
+    )
+    check(
+        "SCREEN libera data_saver com hevc_decode (H.264 padrao)",
+        server.Server._data_saver_ok(ambos, sessao_cap),
+    )
+    check(
+        "SCREEN nao libera data_saver sem decoder HEVC",
+        not server.Server._data_saver_ok(ambos, sessao_antiga),
+    )
+    check(
+        "SCREEN nao libera data_saver sem HEVC hardware",
+        not server.Server._data_saver_ok(so_h264, sessao_ds),
+    )
 
     async def test_hevc_request() -> None:
         class FakeGrabber:
@@ -270,7 +342,10 @@ def main() -> int:
             await server.Server.handle_input(
                 fake, None, sessao, {"t": "r", "video": "hevc"}
             )  # type: ignore[arg-type]
-            check("app antigo nunca recebe HEVC no request", sessao.video != "hevc")
+            check(
+                "app antigo nunca recebe HEVC no request",
+                sessao.video == "h264" and not sessao.data_saver,
+            )
 
             fake.invalidated = 0
             sessao = server.Session(video="h264", video_offers=novo)
@@ -278,8 +353,40 @@ def main() -> int:
                 fake, None, sessao, {"t": "r", "video": "hevc"}
             )  # type: ignore[arg-type]
             check("app novo troca para HEVC", sessao.video == "hevc")
+            check("pedido HEVC liga data_saver", sessao.data_saver is True)
             check("troca de codec pede keyframe", sessao.key_request is True)
             check("troca de codec invalida encoder", fake.invalidated == 1)
+
+            fake.invalidated = 0
+            sessao = server.Session(
+                video="h264", video_offers=antigo, hevc_decode=True
+            )
+            await server.Server.handle_input(
+                fake, None, sessao, {"t": "r", "video": "hevc"}
+            )  # type: ignore[arg-type]
+            check(
+                "hevc_decode aceita pedido no meio da sessao",
+                sessao.video == "hevc" and sessao.data_saver,
+            )
+            check("troca via hevc_decode invalida encoder", fake.invalidated == 1)
+
+            await server.Server.handle_input(
+                fake, None, sessao, {"t": "r", "video": "h264"}
+            )  # type: ignore[arg-type]
+            check(
+                "voltar para H.264 desliga data_saver",
+                sessao.video == "h264" and not sessao.data_saver,
+            )
+
+            fake.encoder_hevc = None
+            sessao = server.Session(video="h264", video_offers=novo)
+            await server.Server.handle_input(
+                fake, None, sessao, {"t": "r", "video": "hevc"}
+            )  # type: ignore[arg-type]
+            check(
+                "HEVC indisponivel mantem H.264 (nao cai para JPEG)",
+                sessao.video == "h264" and not sessao.data_saver,
+            )
         finally:
             fake.grabber.close()
 
@@ -327,13 +434,14 @@ def main() -> int:
 
         fake = FakeServer()
         conn = FakeConn()
-        sessao = server.Session(video="hevc", video_offers=novo)
+        sessao = server.Session(video="hevc", video_offers=novo, data_saver=True)
         try:
             await server.Server.stream(fake, conn, sessao)  # type: ignore[arg-type]
         except StopTest:
             pass
         check("HEVC e' tentado primeiro", fake.vistos == ["hevc", "h264"])
         check("falha do HEVC cai para H.264", sessao.video == "h264")
+        check("falha do HEVC desliga data_saver", sessao.data_saver is False)
         check(
             "SCREEN avisa o codec novo",
             bool(conn.screens)

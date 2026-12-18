@@ -128,16 +128,18 @@ rendering/gesture layer. No remote-desktop framework (VNC, RDP, WebRTC) is used.
 | **Protocol design** | Length-prefixed binary framing with a type byte, JSON control messages, binary video payloads, strict 64 KB inbound limit, 5 s handshake timeout, forward-compatible optional fields |
 | **Android / Kotlin** | Custom `View` for video rendering and gestures (pinch zoom, pan, absolute/touchpad modes), `SSLSocket` with a custom `X509TrustManager` that pins the SPKI, hand-written PBKDF2 for API 24 compatibility, QR scanning with ZXing |
 | **Reliability** | Automatic GPU→GDI fallback and DXGI re-creation, capture paused on secure screens, watchdog that restarts a stuck capture in a new generation, connection survival through UAC/lock/login, hysteresis-based state detection, graceful degradation on capture failure |
-| **Testing** | 547 automated checks without a phone: pairing, files, clipboard, audio, H.264 pipeline, encoder (H.264/HEVC, latency profile, color conversion), cursor, stats, reconnect, power, macros, MagicDNS, trusted HTTPS and the 157 Windows service checks — plus an integration suite (TLS, replay, oversized frames, handshake timeout, persistent IP blocking, no-TLS policy) and a headless client that exercises the full pipeline without a phone |
+| **Testing** | 565 automated checks without a phone: pairing, files, clipboard, audio, H.264 pipeline, encoder (H.264/HEVC, latency profile, color conversion), cursor, stats, reconnect, power, macros, MagicDNS, trusted HTTPS and the 157 Windows service checks — plus an integration suite (TLS, replay, oversized frames, handshake timeout, persistent IP blocking, no-TLS policy) and a headless client that exercises the full pipeline without a phone |
 
 ## Features
 
 - **Desktop app (`Poltergeist.exe`)**: server switch, pairing QR, PIN, paired
   devices and live sessions in one dark window.
 - JPEG screen streaming with quality, resolution and FPS adjustable in real time.
-- **H.264/HEVC** video (MediaCodec on the phone; QSV/NVENC/AMF/libx264/libx265
-  on the PC) when available, with automatic fallback from HEVC to H.264 and
-  then JPEG (see
+- **H.264** video by default (MediaCodec on the phone; QSV/NVENC/AMF/libx264
+  on the PC, preferring a hardware encoder) and **HEVC** only as the explicit
+  **Data saver** option (menu **⋯**), enabled only when the PC has a hardware
+  HEVC encoder and the phone can decode HEVC, with automatic fallback to H.264
+  and then JPEG (see
   [H.264/HEVC video](#h264hevc-video-optional-with-fallback)).
 - **DXGI Desktop Duplication** capture (GPU, ~8 ms/frame) with automatic fallback
   to **GDI** (`mss`, ~33 ms).
@@ -235,11 +237,13 @@ rendering/gesture layer. No remote-desktop framework (VNC, RDP, WebRTC) is used.
 - **Minimum latency** (menu **⋯**, saved in the app): optional profile that keeps
   the encoder from queueing (`async_depth=1` on QSV H.264/HEVC) and requests a
   keyframe when toggled; old apps stay on the default profile.
-- **Optional HEVC video** with automatic fallback to H.264/JPEG, **instant
-  reconnect** (capture and encoder survive a drop for 10 s and the last
-  IDR/IRAP is cached), **60 Hz cursor independent of video**, **coalesced input**
-  on the app and a **diagnostics HUD** in menu **⋯** (fps, kbps, costs, queue,
-  RTT and resolution from the PC, plus the input RTT measured on the phone).
+- **Data saver (optional HEVC)** in menu **⋯**: persisted preference that is
+  only available when the PC has a hardware HEVC encoder and the phone can
+  decode HEVC; with automatic fallback to H.264/JPEG, **instant reconnect**
+  (capture and encoder survive a drop for 10 s and the last IDR/IRAP is
+  cached), **60 Hz cursor independent of video**, **coalesced input** on the
+  app and a **diagnostics HUD** in menu **⋯** (fps, kbps, costs, queue, RTT
+  and resolution from the PC, plus the input RTT measured on the phone).
 - **PC awake and monitor under control**: while a session is authenticated
   Windows neither sleeps nor turns the monitor off for idle; the **Turn PC
   screen off** / **Turn PC screen on** item (menu **⋯**) controls the physical
@@ -254,11 +258,13 @@ rendering/gesture layer. No remote-desktop framework (VNC, RDP, WebRTC) is used.
 - **Custom protocol instead of VNC/RDP.** The goal was to learn and control the
   whole pipeline: capture, encode, transport, input injection. A ~10-message
   protocol keeps the server small and the latency predictable.
-- **JPEG over TCP by default, H.264 when available.** JPEG is stateless and
+- **H.264 over TCP when available, JPEG fallback.** JPEG is stateless and
   cheap to encode; TCP gives ordering and reliability on LAN/USB without a
   jitter buffer. When the app advertises MediaCodec support and the server has a
-  working H.264 encoder (PyAV), the stream switches to H.264 without losing the
-  JPEG path. The fallback is automatic.
+  working H.264 encoder (PyAV, hardware preferred), the stream uses H.264
+  without losing the JPEG path. HEVC is opt-in ("Data saver") and requires a
+  hardware HEVC encoder on the PC plus HEVC decoding on the phone. The fallback
+  is automatic.
 - **Frame dropping under backpressure.** Reading the transport buffer size lets
   the server skip frames when the client cannot keep up, keeping latency flat
   instead of growing a queue.
@@ -280,7 +286,7 @@ rendering/gesture layer. No remote-desktop framework (VNC, RDP, WebRTC) is used.
 │   ├── app.py                  # desktop window (Poltergeist.exe)
 │   ├── desktop/                # theme, widgets, host, tray and dialogs
 │   ├── server.py               # TCP/TLS, capture, protocol, discovery, pairing
-│   ├── h264.py                 # H.264/HEVC encoding (PyAV: QSV/NVENC/AMF/x264/x265)
+│   ├── h264.py                 # H.264/HEVC encoding (PyAV: QSV/NVENC/AMF/x264; HEVC hardware only)
 │   ├── power.py                # keeps the PC awake and turns the monitor off/on
 │   ├── files.py                # file channel (protocol, .part, SHA-256, bandwidth)
 │   ├── clipboard.py            # Windows clipboard (ctypes, text only)
@@ -414,8 +420,8 @@ console options:
 | `--width` | `1600` | Initial video width |
 | `--quality` | `70` | Initial JPEG quality |
 | `--fps` | `30` | Initial FPS |
-| `--video` | `auto` | `auto` (H.264/HEVC when the app supports it), `h264`, `hevc` or `jpeg` |
-| `--encoder` | `auto` | `auto`, `h264_qsv`, `h264_nvenc`, `h264_amf`, `libx264`, `hevc_qsv`, `hevc_nvenc`, `hevc_amf` or `libx265` |
+| `--video` | `auto` | `auto` (H.264 by default with a hardware encoder when available; HEVC only as "Data saver" requested by the app), `h264`, `hevc` (preferred, requires hardware HEVC) or `jpeg` |
+| `--encoder` | `auto` | `auto`, `h264_qsv`, `h264_nvenc`, `h264_amf`, `libx264`, `hevc_qsv`, `hevc_nvenc` or `hevc_amf` |
 | `--no-gpu` | — | Forces GDI (`mss`) capture instead of DXGI |
 | `--pair-ttl` | `180` | QR validity in seconds (30–600) |
 | `--no-qr` | — | Does not show the QR at startup (press `q` in the console) |
@@ -581,9 +587,9 @@ The web client does not use H.264/HEVC.
 | Type | Direction | Payload |
 |---|---|---|
 | `0x01` VIDEO | server → app | `[2 bytes cursorX][2 bytes cursorY][JPEG]` |
-| `0x02` SCREEN | server → app | JSON `{name, version, w, h, monitor, monitors, tls, codec, encoder, fps, bitrate, vw, vh, files_ok?, files?, clip_ok?, audio_ok?, secure_ok?, secure_uac_ok?, secure_uac_input_ok?, secure_elevated_input_ok?, secure_idle_minutes?, dns?, wol_macs?}` |
+| `0x02` SCREEN | server → app | JSON `{name, version, w, h, monitor, monitors, tls, codec, encoder, data_saver_ok?, data_saver?, fps, bitrate, vw, vh, files_ok?, files?, clip_ok?, audio_ok?, secure_ok?, secure_uac_ok?, secure_uac_input_ok?, secure_elevated_input_ok?, secure_idle_minutes?, dns?, wol_macs?}` |
 | `0x03` CURSOR | server → app | `[2 bytes cursorX][2 bytes cursorY]` (cursor only, ~60 Hz independent of video) |
-| `0x10` HELLO | app → server | JSON `{v:5, name, width, quality, fps, bitrate, video, clip?, clip_auto?, latency?, mac}` + `pid` (QR) or `device`; `video` lists `hevc`/`h264`/`jpeg` |
+| `0x10` HELLO | app → server | JSON `{v:5, name, width, quality, fps, bitrate, video, hevc_decode?, data_saver?, clip?, clip_auto?, latency?, mac}` + `pid` (QR) or `device`; `video` lists `h264`/`jpeg` and only includes `hevc` when "Data saver" is on; `hevc_decode` reports that the phone can decode HEVC |
 | `0x11` INPUT | app → server | Event JSON (`{"t":"audio","on":bool}` and `{"t":"macro","s":[…]}` included); `{"t":"r",...,"video":"h264"\|"hevc"\|"jpeg","latency":"min"\|"normal"}` reconfigures; `{"t":"key"}` requests IDR/IRAP; `{"t":"display","off":bool}` turns the monitor off/on; `{"t":"ping","ts","rtt"}` measures latency; `ts` on `b`/`c`/`s`/`k`/`kt` triggers `INPUT_ACK` |
 | `0x12` INFO | server → app | JSON `{warn?, on?, control?, uac?, uac_req?, error?}` (non-fatal warning or fatal error) |
 | `0x13/0x14` PING/PONG | both | JSON `{ts}`; the new app sends `{"t":"ping","ts","rtt"}` in `INPUT` and gets the PONG with `{ts}` |
@@ -644,12 +650,18 @@ is about the capture device.
 
 ### H.264/HEVC video (optional, with fallback)
 
-The app advertises the codecs it accepts in `HELLO` (`video: ["hevc","h264","jpeg"]`
-depending on the phone) and the target bitrate. If the server has PyAV and a
-usable encoder (`hevc_qsv`, `hevc_nvenc`, `hevc_amf`, `libx265`, `h264_qsv`,
-`h264_nvenc`, `h264_amf` or `libx264`), it picks HEVC when the app offers it and
-an HEVC encoder exists; otherwise H.264; otherwise JPEG. `SCREEN` reports the
-active `codec` (`hevc`/`h264`/`jpeg`) and the `encoder`, and the server sends
+**H.264 is the default**, using a hardware encoder when available (`h264_qsv`,
+`h264_nvenc`, `h264_amf`, in that order, with `libx264` as CPU fallback). The
+app advertises the codecs it accepts in `HELLO` (`video: ["h264","jpeg"]`,
+depending on the phone), the target bitrate, `hevc_decode` (can the phone decode
+HEVC?) and `data_saver` (did the user turn on **Data saver**?). **HEVC** is no
+longer automatic: it is only chosen when the app sends `data_saver: true` (or
+the server runs with `--video hevc`), the phone offers/decodes HEVC and the PC
+has a **hardware** HEVC encoder (`hevc_qsv`, `hevc_nvenc` or `hevc_amf`;
+`libx265` is not detected for this option). Otherwise the server keeps H.264;
+old apps never send `data_saver` and stay on H.264/JPEG. `SCREEN` reports the
+active `codec` (`h264`/`hevc`/`jpeg`), the `encoder`, `data_saver_ok` (can PC
+and phone use HEVC?) and `data_saver` (request active), and the server sends
 `0x18` (CSD) followed by `0x17`. The app decodes straight into the `TextureView`
 with **MediaCodec**; `RemoteView` becomes a transparent cursor/gesture layer.
 
@@ -659,8 +671,10 @@ is unchanged. Old apps never announce `hevc` and keep receiving H.264/JPEG only;
 old servers do not know the marker. If the phone decoder fails, the app asks for
 H.264 (`{"t":"r","video":"h264"}`) before falling back to JPEG; if the HEVC
 encoder fails on the PC, the server takes the same path without dropping the
-session. Requesting JPEG (`{"t":"r","video":"jpeg"}`) still works, and the app
-can request an IDR/IRAP keyframe with `{"t":"key"}`.
+session. Explicit switching uses `{"t":"r","video":"hevc"}` (turns data saver
+on) and `{"t":"r","video":"h264"}` (back to the default); requesting JPEG
+(`{"t":"r","video":"jpeg"}`) still works, and the app can request an IDR/IRAP
+keyframe with `{"t":"key"}`.
 
 60 fps presets are **optional** and 30 fps remains the default. `Fluida 60`
 (720p60) is the target on machines with a strong encoder; modest PCs deliver
@@ -671,11 +685,11 @@ the PC cannot keep up. `60 exp.` and `1080p60` are experimental.
 The **Minimum latency** profile (menu **⋯**) turns off the extra QSV queue
 (`async_depth=1`) and reopens the encoder with a keyframe when toggled; without
 it the previous behavior stays. Every encoder gets an approximate VBV/CBR cap
-(`max_bit_rate` and a 0.5 s buffer), and `libx264`/`libx265` use
-`intra-refresh=1` with `scenecut=0`: no periodic giant IDR, while an explicit
-keyframe still goes out as IDR/IRAP. Color conversion reuses the resize buffer
-per stream and builds NV12 directly (no swscale), ~27–34% faster at
-1080p→720p.
+(`max_bit_rate` and a 0.5 s buffer), and `libx264` uses `intra-refresh=1` with
+`scenecut=0` (`libx265` remains only for low-level/test encoding, not for data
+saver): no periodic giant IDR, while an explicit keyframe still goes out as
+IDR/IRAP. Color conversion reuses the resize buffer per stream and builds NV12
+directly (no swscale), ~27–34% faster at 1080p→720p.
 
 Quality is chosen by the user: the preset selected in the app/web client (or
 a live adjustment) sends resolution, JPEG quality, fps and bitrate, and the
@@ -996,9 +1010,10 @@ Verified scenarios:
   a 48 kHz/stereo sound card that delivers `WAVEFORMATEXTENSIBLE` float32 is
   recognized as `is_float`, with the 40 raw bytes kept as a regression test;
 - the encoder suite covers H.264/HEVC options, CSD and keyframes for both codecs,
-  the HEVC → H.264 → JPEG fallback, the latency profile, intra-refresh and color
-  conversion (with measured gains) and skips the real encode only if no encoder
-  exists;
+  H.264 as the default, HEVC only with "Data saver"/`hevc_decode` and a hardware
+  encoder, old app/server compatibility and the HEVC → H.264 → JPEG fallback,
+  the latency profile, intra-refresh and color conversion (with measured gains)
+  and skips the real encode only if no encoder exists;
 - cursor tests (4), diagnostics tests (22: STATS fields, stale RTT becoming -1,
   zeroed counters and INPUT_ACK only for events with `ts`), reconnect tests (24:
   capture grace, IDR cache per codec, first frame from cache), trust tests (114:

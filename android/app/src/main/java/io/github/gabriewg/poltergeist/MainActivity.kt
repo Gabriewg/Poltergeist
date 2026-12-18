@@ -189,6 +189,7 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
     private lateinit var keysBtn: TextView
     private lateinit var qualityBtn: TextView
     private lateinit var latencyBtn: TextView
+    private lateinit var dataSaverBtn: TextView
     private lateinit var hideBtn: TextView
     private lateinit var keysPanel: View
     private lateinit var keysRow: LinearLayout
@@ -365,6 +366,11 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
     // video: H.264/HEVC via MediaCodec no TextureView, ou JPEG no RemoteView
     private var h264Supported = false
     private var hevcSupported = false
+    // "Economia de dados": preferencia persistente por HEVC (opcional). A
+    // opcao so' fica ativa com encoder HEVC por hardware no PC e decoder HEVC
+    // no aparelho; H.264 continua sendo o padrao.
+    private var dataSaverOn = false
+    private var dataSaverSupported = false
     private var videoMode = false
     private var videoCodec = "h264"
     private var videoWidth = 0
@@ -510,6 +516,7 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
         }
         qualityBtn.setOnClickListener { cycleQuality() }
         latencyBtn.setOnClickListener { toggleLowLatency() }
+        dataSaverBtn.setOnClickListener { toggleDataSaver() }
         hideBtn.setOnClickListener { setBarsVisible(false) }
         showBtn.setOnClickListener { setBarsVisible(true) }
         monitorBtn.setOnClickListener { cycleMonitor() }
@@ -555,6 +562,7 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
 
         clipAuto = prefs.getBoolean("clip_auto", true)
         lowLatency = prefs.getBoolean("low_latency", false)
+        dataSaverOn = prefs.getBoolean("data_saver", false)
         refreshBioButton()
         startNetworkWatch()
         if (::latencyBtn.isInitialized) {
@@ -562,6 +570,7 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
                 if (lowLatency) R.string.latency_min_on else R.string.latency_min_off
             )
         }
+        updateDataSaverLabel()
         clipboardManager.addPrimaryClipChangedListener(onClipChanged)
 
         setupKeyboard()
@@ -624,6 +633,7 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
         keysBtn = findViewById(R.id.keysBtn)
         qualityBtn = findViewById(R.id.qualityBtn)
         latencyBtn = findViewById(R.id.latencyBtn)
+        dataSaverBtn = findViewById(R.id.dataSaverBtn)
         hideBtn = findViewById(R.id.hideBtn)
         keysPanel = findViewById(R.id.keysPanel)
         keysRow = findViewById(R.id.keysRow)
@@ -1979,6 +1989,7 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
         )
         c.offerH264 = h264Supported
         c.offerHevc = hevcSupported
+        c.dataSaver = dataSaverOn
         c.clipAuto = clipAuto
         c.lowLatency = lowLatency
         c.listener = object : RemoteClient.Listener {
@@ -2087,6 +2098,22 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
                 updateUacModeBanner()
 
                 val codec = info.optString("codec", "jpeg")
+                // "Economia de dados" so' com HEVC por hardware no PC e
+                // decoder HEVC no aparelho. Servidor antigo nao manda a chave;
+                // se ele ja' estiver entregando HEVC, permite desligar.
+                dataSaverSupported = hevcSupported && (
+                    info.optBoolean("data_saver_ok", false) || codec == "hevc"
+                )
+                // Se o PC caiu para H.264/JPEG (falha ou falta de encoder),
+                // desliga a preferencia para refletir o estado real. Servidor
+                // antigo nao manda data_saver; nesse caso mantem a escolha.
+                if (dataSaverOn && codec != "hevc" &&
+                    info.has("data_saver") && !info.optBoolean("data_saver", false)
+                ) {
+                    dataSaverOn = false
+                    prefs.edit().putBoolean("data_saver", false).apply()
+                }
+                updateDataSaverLabel()
                 if (codec == "h264" || codec == "hevc") {
                     enterVideo(
                         info.optInt("vw", info.optInt("w", 0)),
@@ -2349,6 +2376,36 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
     private fun codecLabel(codec: String = videoCodec): String =
         if (codec == VideoDecoder.CODEC_HEVC) "HEVC" else "H.264"
 
+    /** Texto e estado visual de "Economia de dados" (HEVC opcional). */
+    private fun updateDataSaverLabel() {
+        if (!::dataSaverBtn.isInitialized) return
+        dataSaverBtn.text = getString(
+            when {
+                !dataSaverSupported -> R.string.data_saver_unavailable
+                dataSaverOn -> R.string.data_saver_on
+                else -> R.string.data_saver_off
+            }
+        )
+        dataSaverBtn.alpha = if (dataSaverSupported) 1f else 0.45f
+    }
+
+    /**
+     * Liga/desliga "Economia de dados" (HEVC). So' aparece ativa quando o PC
+     * anunciou decoder HEVC por hardware + aparelho decodifica; o servidor
+     * ainda valida o pedido e mantem H.264 se algo faltar.
+     */
+    private fun toggleDataSaver() {
+        if (!dataSaverSupported) {
+            toast(getString(R.string.data_saver_unavailable_hint))
+            return
+        }
+        if (!connected) return
+        dataSaverOn = !dataSaverOn
+        prefs.edit().putBoolean("data_saver", dataSaverOn).apply()
+        updateDataSaverLabel()
+        if (dataSaverOn) client?.requestHevc() else client?.requestH264()
+    }
+
     private fun enterVideo(width: Int, height: Int, codec: String) {
         videoCodec = if (codec == VideoDecoder.CODEC_HEVC) {
             VideoDecoder.CODEC_HEVC
@@ -2452,6 +2509,8 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
         audioLegacyServer = false
         audioHandler.removeCallbacks(audioTimeout)
         updateAudioLabel()
+        dataSaverSupported = false
+        updateDataSaverLabel()
         hideFilesPanel()
     }
 
@@ -2629,6 +2688,13 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
         val codec = if (videoMode) codecLabel() else "JPEG"
         val enc = serverEncoder.ifEmpty { "?" }
         sb.appendLine("Video: $codec ($enc) ${serverVw}x${serverVh}")
+        sb.appendLine(
+            "Economia de dados (HEVC): " + when {
+                !dataSaverSupported -> "indisponivel"
+                dataSaverOn -> "ligada"
+                else -> "desligada"
+            }
+        )
         if (d != null) {
             sb.appendLine(
                 "FPS: ${d.optString("fps", "?")} (alvo ${d.optInt("target", requestedFps)})"

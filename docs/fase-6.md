@@ -173,6 +173,14 @@ ficou pendente. O roadmap oficial só é atualizado no `README.md` ao final da f
 
 ### 6.3 HEVC opcional — concluído
 
+> **Alterado depois (pós-2.7.0)**: o H.264 passou a ser o padrão (preferindo
+> encoder de hardware) e o HEVC virou a opção explícita **Economia de dados**,
+> só habilitada com encoder HEVC por hardware no PC (`hevc_qsv`, `hevc_nvenc`
+> ou `hevc_amf`, sem `libx265`) e decoder HEVC no aparelho. O `libx265` ficou
+> só no encoder de baixo nível/testes, e `--video auto` não escolhe mais HEVC
+> só porque o app anunciou `hevc`. Veja a seção no fim deste documento; o
+> texto abaixo fica como registro histórico da Fase 6.
+
 - **Servidor (`server/h264.py`)**
   - `H264Stream` (nome histórico) passou a ser ciente de codec:
     `H264Stream(nome, codec="h264"|"hevc")`, mantendo o default H.264. A
@@ -382,3 +390,51 @@ individuais na branch `fase-6-latencia`:
   compileall e `:app:compileDebugKotlin` OK. No PC instalado, HEVC 30 fps
   ficou em 29–30 fps, HEVC 60 fps em ~40–56 fps e o log confirmou a queda
   para GDI e a volta ao DXGI ao apagar/acender o monitor.
+
+## Política de codecs pós-2.7.0 — H.264 padrão e HEVC como "Economia de dados"
+
+- **Motivo**: priorizar compatibilidade. O H.264 é decodificado por
+  praticamente todo celular/navegador/WebView, enquanto o HEVC depende de
+  encoder por hardware no PC (QSV/NVENC/AMF) e decoder no aparelho. O HEVC
+  passa a ser uma escolha explícita de quem quer gastar menos dados.
+- **Servidor (`server/h264.py`)**:
+  - `ENCODER_CANDIDATES` mantém hardware antes de CPU
+    (`h264_qsv`, `h264_nvenc`, `h264_amf`, `libx264`).
+  - `HEVC_ENCODER_CANDIDATES` passou a `("hevc_qsv", "hevc_nvenc", "hevc_amf")`;
+    `libx265` não é detectado para a opção (fica só no encoder de baixo
+    nível/testes) e `--encoder libx265` não habilita HEVC.
+- **Servidor (`server/server.py`)**:
+  - `Session` ganhou `hevc_decode` (capacidade) e `data_saver` (pedido); no
+    `HELLO` são lidos `hevc_decode: true` e `data_saver: true` de forma
+    estrita (`is True`).
+  - `_choose_video`: em `auto` o padrão é H.264; HEVC somente com
+    `data_saver`, capacidade HEVC (`hevc_decode` ou `"hevc"` em `video`) e
+    encoder HEVC por hardware. `--video hevc` continua forçando a preferência;
+    `--video h264`/`jpeg` seguem como antes.
+  - `_data_saver_ok`: verdadeiro só com encoder HEVC por hardware e aparelho
+    com capacidade HEVC. O `SCREEN` anuncia `data_saver_ok` e `data_saver`.
+  - `{"t":"r","video":"hevc"}` liga `data_saver` se possível; sem encoder ou
+    decoder, mantém H.264 (em vez de cair para JPEG). `{"t":"r","video":"h264"}`
+    desliga `data_saver`; `jpeg` também. Queda automática de HEVC em tempo de
+    execução limpa `data_saver`.
+  - Compatibilidade: apps antigos nunca mandam `data_saver` e continuam em
+    H.264/JPEG (mesmo que anunciem `hevc` em `video`); o app novo só inclui
+    `hevc` em `video` com a opção ligada, então um servidor antigo não escolhe
+    HEVC sozinho, e o app só habilita a opção com `data_saver_ok` (ou se um
+    servidor antigo já estiver entregando HEVC).
+- **App Android**:
+  - `RemoteClient`: `offerHevc` continua a capacidade do decoder; novo
+    `dataSaver`; `HELLO` envia `hevc_decode`, `data_saver` e só inclui `hevc`
+    em `video` com a opção ligada. Novo `requestHevc()`; `requestH264()` segue
+    para voltar ao padrão.
+  - `MainActivity` + layout/strings: linha **Economia de dados** no menu Mais
+    (alpha 0.45 e toast explicativo quando indisponível, sem vermelho),
+    preferência `data_saver`, estados desligada/ligada/indisponível, troca via
+    `r video`, reset ao desconectar e estado no diagnóstico.
+- **Testes**: `server/test_encoder.py` cobre H.264 padrão, `data_saver` e
+  `hevc_decode` estritos, app antigo, candidatos HEVC só hardware,
+  `SCREEN.data_saver_ok`, pedidos `r video` e fallback desligando `data_saver`
+  — 97 verificações no encoder, **565** sem celular (+ **157** do serviço);
+  `test_magicdns.py` ganhou o stub `_data_saver_ok`. 18 suítes standalone
+  passaram, `ruff check .`, `python -m compileall -q .` e
+  `:app:compileDebugKotlin` OK. Sem tag/release novo.

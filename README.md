@@ -125,8 +125,11 @@ antiga. Só o link novo, `poltergeist://`, é gerado daqui em diante.
   em uma tela só, com tema preto e vinho.
 
 - Vídeo da tela em JPEG com qualidade, resolução e FPS ajustáveis em tempo real.
-- Vídeo **H.264/HEVC** (MediaCodec no app; QSV/NVENC/AMF/libx264/libx265 no
-  PC) quando disponível, com queda automática de HEVC para H.264 e depois JPEG
+- Vídeo **H.264** por padrão (MediaCodec no app; QSV/NVENC/AMF/libx264 no
+  PC, preferindo encoder de hardware) e **HEVC** apenas como opção explícita
+  **Economia de dados** (menu **?**), habilitada só quando o PC tem encoder
+  HEVC por hardware e o aparelho decodifica HEVC, com queda automática para
+  H.264 e depois JPEG
   (veja [Vídeo H.264/HEVC](#vídeo-h264hevc-opcional-com-fallback)).
 - Captura por **DXGI Desktop Duplication** (GPU, ~8 ms/quadro) com fallback
   automático para **GDI** (`mss`, ~33 ms).
@@ -223,7 +226,9 @@ antiga. Só o link novo, `poltergeist://`, é gerado daqui em diante.
 - **Latência mínima** (menu **?**, salva no app): perfil opcional que deixa o
   encoder sem fila extra (`async_depth=1` no QSV H.264/HEVC) e pede keyframe ao
   ligar/desligar; apps antigos ficam no perfil padrão.
-- **Vídeo HEVC opcional** com queda automática para H.264/JPEG, **reconexão
+- **Economia de dados (HEVC opcional)** no menu **?**: preferência persistida
+  que só fica ativa quando o PC tem encoder HEVC por hardware e o aparelho
+  decodifica HEVC; com queda automática para H.264/JPEG, **reconexão
   instantânea** (captura e encoder sobrevivem 10 s à queda e o último IDR/IRAP
   fica em cache), **cursor a 60 Hz independente do vídeo**, **entrada
   coalescida** no app e **diagnóstico** no menu **?** (fps, kbps, custos, fila,
@@ -242,7 +247,7 @@ antiga. Só o link novo, `poltergeist://`, é gerado daqui em diante.
 │   ├── app.py                  # janela desktop (Poltergeist.exe)
 │   ├── desktop/                # tema, widgets, host, bandeja e diálogos
 │   ├── server.py               # TCP/TLS, captura, protocolo, descoberta e pareamento
-│   ├── h264.py                 # codificação H.264/HEVC (PyAV: QSV/NVENC/AMF/x264/x265)
+│   ├── h264.py                 # codificação H.264/HEVC (PyAV: QSV/NVENC/AMF/x264; HEVC só por hardware)
 │   ├── power.py                # mantém o PC acordado e apaga/acende o monitor
 │   ├── files.py                # canal de arquivos (protocolo, .part, SHA-256, banda)
 │   ├── clipboard.py            # área de transferência do Windows (ctypes, só texto)
@@ -376,8 +381,8 @@ opções de console:
 | `--width` | `1600` | Largura inicial do vídeo |
 | `--quality` | `70` | Qualidade JPEG inicial |
 | `--fps` | `30` | FPS inicial |
-| `--video` | `auto` | `auto` (H.264/HEVC quando o app suportar), `h264`, `hevc` ou `jpeg` |
-| `--encoder` | `auto` | `auto`, `h264_qsv`, `h264_nvenc`, `h264_amf`, `libx264`, `hevc_qsv`, `hevc_nvenc`, `hevc_amf` ou `libx265` |
+| `--video` | `auto` | `auto` (H.264 por padrão com encoder de hardware quando disponível; HEVC só como "economia de dados" pedida pelo app), `h264`, `hevc` (preferido, exige HEVC por hardware) ou `jpeg` |
+| `--encoder` | `auto` | `auto`, `h264_qsv`, `h264_nvenc`, `h264_amf`, `libx264`, `hevc_qsv`, `hevc_nvenc` ou `hevc_amf` |
 | `--no-gpu` | — | Força captura GDI (`mss`) em vez de DXGI |
 | `--pair-ttl` | `180` | Validade do QR em segundos (30 a 600) |
 | `--no-qr` | — | Não mostra o QR ao iniciar (use `q` no console) |
@@ -829,9 +834,9 @@ no protocolo binário de sempre. O cliente web não usa H.264/HEVC.
 | Tipo | Direção | Payload |
 |---|---|---|
 | `0x01` VIDEO | servidor → app | `[2 bytes cursorX][2 bytes cursorY][JPEG]` |
-| `0x02` SCREEN | servidor → app | JSON `{name, version, w, h, monitor, monitors, tls, codec, encoder, fps, bitrate, vw, vh, files_ok?, files?, clip_ok?, audio_ok?, secure_ok?, secure_uac_ok?, secure_uac_input_ok?, secure_elevated_input_ok?, secure_idle_minutes?, dns?, wol_macs?}` |
+| `0x02` SCREEN | servidor → app | JSON `{name, version, w, h, monitor, monitors, tls, codec, encoder, data_saver_ok?, data_saver?, fps, bitrate, vw, vh, files_ok?, files?, clip_ok?, audio_ok?, secure_ok?, secure_uac_ok?, secure_uac_input_ok?, secure_elevated_input_ok?, secure_idle_minutes?, dns?, wol_macs?}` |
 | `0x03` CURSOR | servidor → app | `[2 bytes cursorX][2 bytes cursorY]` (só o cursor, ~60 Hz independente do vídeo) |
-| `0x10` HELLO | app → servidor | JSON `{v:5, name, width, quality, fps, bitrate, video, clip?, clip_auto?, latency?, mac}` + `pid` (QR) ou `device` (aparelho); `video` lista `hevc`/`h264`/`jpeg` |
+| `0x10` HELLO | app → servidor | JSON `{v:5, name, width, quality, fps, bitrate, video, hevc_decode?, data_saver?, clip?, clip_auto?, latency?, mac}` + `pid` (QR) ou `device` (aparelho); `video` lista `h264`/`jpeg` e só inclui `hevc` com "Economia de dados" ligada; `hevc_decode` informa que o aparelho decodifica HEVC |
 | `0x11` INPUT | app → servidor | JSON do evento; `{"t":"audio","on":bool}` liga/desliga o som; `{"t":"macro","s":[{k,mods}|{kt}|{delay}]}` executa um atalho no PC (até 24 passos e 2 s); `{"t":"r",...,"video":"h264"\|"hevc"\|"jpeg","latency":"min"\|"normal"}` reconfigura; `{"t":"key"}` pede IDR/IRAP; `{"t":"display","off":bool}` apaga/acende o monitor; `{"t":"ping","ts","rtt"}` mede a latência; `ts` em `b`/`c`/`s`/`k`/`kt` gera `INPUT_ACK` |
 | `0x12` INFO | servidor → app | JSON `{warn?, on?, control?, uac?, uac_req?, error?}` (aviso não fatal ou erro fatal) |
 | `0x13/0x14` PING/PONG | ambos | JSON `{ts}`; o app novo manda `{"t":"ping","ts","rtt"}` em `INPUT` e recebe o PONG com `{ts}` |
@@ -894,14 +899,21 @@ por um novo `INFO` com `uac_req`).
 
 ### Vídeo H.264/HEVC (opcional, com fallback)
 
-O app anuncia em `HELLO` os codecs que aceita (`video: ["hevc","h264","jpeg"]`,
-conforme o aparelho) e o bitrate alvo. Se o servidor tiver o PyAV e um encoder
-utilizável (`hevc_qsv`, `hevc_nvenc`, `hevc_amf`, `libx265`, `h264_qsv`,
-`h264_nvenc`, `h264_amf` ou `libx264`), ele escolhe HEVC quando o app oferece e
-há encoder HEVC; senão H.264; senão JPEG. O `SCREEN` informa o `codec` ativo
-(`hevc`/`h264`/`jpeg`) e o `encoder`, e o servidor manda `0x18` (CSD) seguido de
-`0x17`. O app decodifica no `TextureView` com **MediaCodec** e usa o `RemoteView`
-só como camada transparente de cursor/gestos.
+O padrão é **H.264**, com encoder de hardware quando houver (`h264_qsv`,
+`h264_nvenc`, `h264_amf`, nessa ordem, e `libx264` como fallback de CPU). O app
+anuncia em `HELLO` os codecs que aceita (`video: ["h264","jpeg"]`, conforme o
+aparelho) e o bitrate alvo, além de `hevc_decode` (o aparelho decodifica HEVC?)
+e `data_saver` (o usuário ligou **Economia de dados**?). O **HEVC** não é mais
+automático: só é escolhido quando o app manda `data_saver: true` (ou o servidor
+roda com `--video hevc`), o aparelho oferece/decodifica HEVC e o PC tem encoder
+HEVC **por hardware** (`hevc_qsv`, `hevc_nvenc` ou `hevc_amf`; o `libx265` não
+é detectado para essa opção). Sem isso o servidor mantém H.264; apps antigos
+nunca mandam `data_saver` e continuam em H.264/JPEG. O `SCREEN` informa o
+`codec` ativo (`h264`/`hevc`/`jpeg`), o `encoder`, `data_saver_ok` (PC e
+aparelho podem usar HEVC?) e `data_saver` (pedido ativo), e o servidor manda
+`0x18` (CSD) seguido de `0x17`. O app decodifica no `TextureView` com
+**MediaCodec** e usa o `RemoteView` só como camada transparente de
+cursor/gestos.
 
 No HEVC o CSD vai como VPS+SPS+PPS e o `VIDEO_CONFIG` leva o marcador `0x01`
 antes do Annex-B; no H.264 o formato histórico (SPS/PPS, sem marcador) continua
@@ -909,8 +921,10 @@ igual. Apps antigos nunca anunciam `hevc` e continuam recebendo só H.264/JPEG;
 servidores antigos não conhecem o marcador. Se o decoder do aparelho falhar, o
 app pede H.264 (`{"t":"r","video":"h264"}`) antes de cair para JPEG; se o
 encoder HEVC falhar no PC, o servidor faz a mesma queda sem derrubar a sessão.
-Pedir JPEG (`{"t":"r","video":"jpeg"}`) continua funcionando, e o app pode pedir
-um keyframe (IDR/IRAP) com `{"t":"key"}`.
+A troca explícita usa `{"t":"r","video":"hevc"}` (liga a economia de dados) e
+`{"t":"r","video":"h264"}` (volta ao padrão); pedir JPEG
+(`{"t":"r","video":"jpeg"}`) continua funcionando, e o app pode pedir um
+keyframe (IDR/IRAP) com `{"t":"key"}`.
 
 Presets com 60 fps são **opcionais** e o padrão continua 30 fps. O preset
 `Fluida 60` (720p60) é o alvo em máquinas com encoder forte. O servidor usa um
@@ -928,11 +942,12 @@ máquina. `60 exp.` (1600×900) e `1080p60` são experimentais.
 O perfil **Latência mínima** (menu **?**) desliga a fila extra do QSV
 (`async_depth=1`) e reabre o encoder com um keyframe ao ligar/desligar; sem ele
 o comportamento anterior continua. Em todos os encoders o bitrate tem teto
-VBV/CBR aproximado (`max_bit_rate` e buffer de 0,5 s), e `libx264`/`libx265`
-usam `intra-refresh=1` com `scenecut=0`: não há IDR gigante periódico, mas um
-keyframe explícito continua saindo como IDR/IRAP. A conversão de cor reaproveita
-o buffer de resize por stream e monta o NV12 direto (sem swscale), ~27-34% mais
-rápida em 1080p→720p.
+VBV/CBR aproximado (`max_bit_rate` e buffer de 0,5 s), e `libx264` usa
+`intra-refresh=1` com `scenecut=0` (o `libx265` fica só no encoder de baixo
+nível/testes, não na opção de economia de dados): não há IDR gigante periódico,
+mas um keyframe explícito continua saindo como IDR/IRAP. A conversão de cor
+reaproveita o buffer de resize por stream e monta o NV12 direto (sem swscale),
+~27-34% mais rápida em 1080p→720p.
 
 A qualidade é definida pelo usuário: o preset escolhido no app/cliente web
 (ou um ajuste em tempo real) manda resolução, qualidade JPEG, fps e bitrate, e
@@ -1180,9 +1195,10 @@ descoberta UDP; 27 verificações):
 ```
 
 Testes do encoder H.264/HEVC (opções de x264/x265/QSV, CSD e keyframe dos
-dois codecs, negociação e queda HEVC → H.264 → JPEG, perfil de latência,
-intra-refresh e conversão de cor I420/NV12; o encode real é pulado se o encoder
-não existir):
+dois codecs, H.264 como padrão, HEVC só com "economia de dados"/capacidade
+`hevc_decode` e encoder por hardware, negociação com app/servidor antigo e
+queda HEVC → H.264 → JPEG, perfil de latência, intra-refresh e conversão de
+cor I420/NV12; o encode real é pulado se o encoder não existir):
 
 ```powershell
 .venv\Scripts\python.exe test_encoder.py
@@ -1234,9 +1250,9 @@ Lint (as mesmas regras que rodam no CI):
 ```
 
 O CI (`.github/workflows/ci.yml`) roda o lint, a checagem de sintaxe, os
-imports, o `test_version.py` e os demais conjuntos: os **547** sem celular
+imports, o `test_version.py` e os demais conjuntos: os **565** sem celular
 (28 do pareamento, 22 do canal de arquivos, 5 da área de transferência,
-14 do áudio, 27 do pipeline H.264, 79 do encoder H.264/HEVC e conversão,
+14 do áudio, 27 do pipeline H.264, 97 do encoder H.264/HEVC e conversão,
 21 das macros, 38 do MagicDNS, 72 do HTTPS confiável, 114 dos controles de
 confiança, 38 do cliente web, 27 do Wake-on-LAN, 12 de energia, 4 do cursor,
 22 do diagnóstico e 24 da reconexão) e os **157** testes do serviço (Fases 1-4),

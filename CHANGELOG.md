@@ -5,6 +5,41 @@ O histórico detalhado de cada mudança fica no `git log`.
 
 ## [Não lançado]
 
+### Alterado
+
+- **H.264 passa a ser o padrão; HEVC vira "Economia de dados" opcional**:
+  - `server/h264.py`: `HEVC_ENCODER_CANDIDATES` agora só tem encoders por
+    hardware (`hevc_qsv`, `hevc_nvenc`, `hevc_amf`); `libx265` continua apenas
+    no encoder de baixo nível/testes e `--encoder libx265` não habilita HEVC. O
+    H.264 continua preferindo hardware (`h264_qsv`, `h264_nvenc`, `h264_amf`)
+    antes de `libx264`.
+  - `server/server.py`: em `auto` o codec inicial é H.264; HEVC só com
+    `data_saver: true` no `HELLO` (ou `--video hevc`), capacidade HEVC do
+    aparelho (`hevc_decode` ou `"hevc"` em `video`) e encoder HEVC por hardware.
+    `SCREEN` anuncia `data_saver_ok` e `data_saver`; `{"t":"r","video":"hevc"}`
+    liga a opção (e cai para H.264 se faltar encoder/decoder) e
+    `{"t":"r","video":"h264"}` volta ao padrão desligando `data_saver`. Queda
+    de HEVC em tempo de execução desliga `data_saver`. Apps antigos (sem
+    `data_saver`/`hevc_decode`) seguem em H.264/JPEG, e o app novo mantém
+    `hevc` fora da lista `video` com a opção desligada (servidor antigo não
+    escolhe HEVC sozinho).
+  - App Android: nova opção **Economia de dados: desligada/ligada/indisponível**
+    no menu Mais (`dataSaverBtn`, preferência `data_saver` persistida, alpha
+    0.45 e aviso explicativo quando indisponível, sem tom vermelho). O `HELLO`
+    envia `hevc_decode` e `data_saver`; `RemoteClient.requestHevc()` troca para
+    HEVC e `requestH264()` volta ao H.264. `MainActivity` só habilita com
+    `data_saver_ok` do servidor e decoder HEVC no aparelho, desliga a
+    preferência se o PC cair para H.264/JPEG e mostra o estado no diagnóstico.
+  - Testes: `server/test_encoder.py` cobre a nova política (H.264 padrão,
+    `data_saver`/`hevc_decode` estritos, app antigo, candidatos HEVC só
+    hardware, `SCREEN.data_saver_ok`, `r video` e fallback desligando
+    `data_saver`), totalizando **97** verificações no encoder e **565** sem
+    celular (+ **157** do serviço); `test_magicdns.py` ajustado ao
+    `_screen_payload` novo.
+  - Documentação (`README.md`, `README.en.md`, `docs/andamento.md`,
+    `docs/fase-6.md`) atualizada com a nova política e as contagens. Sem
+    tag/release novo.
+
 ### Removido
 
 - **Ajuste automático de qualidade de vídeo**: o servidor não altera mais

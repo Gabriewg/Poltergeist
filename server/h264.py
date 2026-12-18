@@ -4,14 +4,16 @@
 Objetivo: trocar o JPEG por um stream H.264/HEVC de baixa latencia que o
 Android decodifica direto no `Surface` (MediaCodec). O JPEG continua existindo
 como fallback quando o PyAV/encoder nao esta disponivel ou quando o app e'
-antigo. O HEVC e' opcional: so' e' negociado com apps que anunciam suporte e
-so' quando existe encoder utilizavel na maquina.
+antigo. O H.264 e' o padrao, com encoder por hardware quando disponivel; o
+HEVC e' opcional ("economia de dados") e so' e' detectado/usado com encoder
+por hardware (QSV/NVENC/AMF), nunca com libx265.
 
 Decisoes vindas do spike (`spike/RESULTS.md`):
 
 * conversao BGR/BGRA -> NV12/I420 com `cv2.cvtColor` (sem swscale);
 * QSV com `async_depth=2` e `forced_idr=1` (keyframe de verdade);
-* libx264/libx265 como fallback (`ultrafast`, `zerolatency`, sem B-frames);
+* libx264 como fallback de CPU (e `libx265` apenas no encoder de baixo nivel
+  para testes; o servidor nao o detecta para a opcao de economia de dados);
 * um pacote por quadro, sem B-frames, para o MediaCodec montar a fila;
 * nunca descartar pacote ja codificado (quebraria as referencias).
 
@@ -41,7 +43,9 @@ log = logging.getLogger("poltergeist")
 
 # Ordem de preferencia: GPU primeiro, CPU por ultimo.
 ENCODER_CANDIDATES = ("h264_qsv", "h264_nvenc", "h264_amf", "libx264")
-HEVC_ENCODER_CANDIDATES = ("hevc_qsv", "hevc_nvenc", "hevc_amf", "libx265")
+# HEVC so' por hardware: a opcao "economia de dados" nao usa libx265 (CPU)
+# porque o ganho de banda nao compensa o custo de encode e a compatibilidade.
+HEVC_ENCODER_CANDIDATES = ("hevc_qsv", "hevc_nvenc", "hevc_amf")
 CODECS = ("h264", "hevc")
 
 # Chave de configuracao: (largura, altura, fps, bitrate, perfil_latencia_minima)
@@ -182,7 +186,8 @@ def detect(
 
     Nao basta olhar `codecs_available`: `h264_nvenc`/`h264_amf` aparecem na
     lista mesmo sem GPU compativel. Por isso abrimos e codificamos um quadro
-    de teste. O resultado fica em cache, separado por codec.
+    de teste. O resultado fica em cache, separado por codec. Para HEVC so'
+    candidatos de hardware (QSV/NVENC/AMF), sem fallback `libx265`.
     """
     if codec not in CODECS:
         codec = "h264"

@@ -868,6 +868,12 @@
                 android:text="@string/latency_min_off" />
 
             <TextView
+                android:id="@+id/dataSaverBtn"
+                style="@style/MenuRow"
+                android:alpha="0.45"
+                android:text="@string/data_saver_unavailable" />
+
+            <TextView
                 android:id="@+id/monitorBtn"
                 style="@style/MenuRow"
                 android:text="@string/monitor_one"

@@ -16,8 +16,8 @@ privadas, senhas nem credenciais; ao atualizar, mantenha essa regra.
   `main`); pode ser removida depois se o usuário quiser.
 - PC de desenvolvimento:
   - executável instalado em `C:\Program Files\Poltergeist\Poltergeist.exe`
-    (SHA-256 `0dade27c8ffdda8e9ebd91098f2444e44f8402863f8ecff5bc82876223dfc4ce`,
-    build da correção de FPS/pacing/DXGI);
+    (SHA-256 `6aa71b88276779ede7559abacb82f198425b78c03c9dcfe8c80820b1491e26b2`,
+    build da política de codecs: H.264 padrão e HEVC opcional);
   - `manifest.json` com o hash do app e do `PoltergeistService.exe` conferido;
   - serviço `Poltergeist` (`PoltergeistService.exe --service`) **Running**;
   - app desktop rodando e escutando na porta TCP `8765` (UDP `8766`);
@@ -80,10 +80,10 @@ privadas, senhas nem credenciais; ao atualizar, mantenha essa regra.
   (`POLTERGEIST_KEYSTORE_PROPERTIES` apontando para o `keystore.properties` fora
   do repositório) gerado em
   `android\app\build\outputs\apk\release\app-release.apk`
-  (SHA-256 `c669f21bf3f82e087f04b8e4a9c4cf85d6d97af9cb505e05e8aef92d940514f7`, build da
-  remoção do ajuste automático) e instalado por cima (`adb -s ZF525KRVQQ install -r`)
+  (SHA-256 `2007209c610c58f990f61a6aba2fc3077f2a6a445893979fac5cc1d23f5a33fe`, build da
+  política de codecs) e instalado por cima (`adb -s ZF525KRVQQ install -r`)
   no celular; o pacote continua `2.7.0` (`versionCode` 28), com
-  `lastUpdateTime` 2026-12-17 22:26:35. Nada foi publicado como release no
+  `lastUpdateTime` 2026-12-17 23:53:34. Nada foi publicado como release no
   GitHub.
 - O `PoltergeistService.exe` instalado não mudou nesta rodada (só o
   `Poltergeist.exe`); se o serviço for reconstruído depois, atualizar o
@@ -110,6 +110,57 @@ cd ..\android
 cd ..\server
 cmd /c build-exe.bat
 ```
+
+## Rodada — H.264 padrão e HEVC como "Economia de dados" (2026-12-17/18)
+
+- Prioridade de compatibilidade: o H.264 passou a ser o codec padrão (com
+  encoder por hardware quando disponível: `h264_qsv`, `h264_nvenc`,
+  `h264_amf`, e `libx264` como fallback de CPU). O HEVC virou a opção explícita
+  **Economia de dados**, habilitada só quando o PC tem encoder HEVC por
+  hardware (`hevc_qsv`, `hevc_nvenc` ou `hevc_amf`) e o aparelho consegue
+  decodificar HEVC. `libx265` saiu da detecção do servidor e ficou só no
+  encoder de baixo nível/testes; `--encoder libx265` não habilita HEVC.
+- Servidor: `server/h264.py` com `HEVC_ENCODER_CANDIDATES` só de hardware;
+  `server/server.py` com `Session.hevc_decode`/`data_saver`,
+  `_choose_video(pref, offers, data_saver=..., hevc_decode=...)` (H.264 padrão
+  em `auto`; HEVC só a pedido com as duas pontas compatíveis), `_data_saver_ok`
+  no `SCREEN` (`data_saver_ok`/`data_saver`), `r video hevc` ligando a opção
+  (sem suporte cai para H.264, não JPEG) e `r video h264` desligando-a; falha
+  de HEVC em tempo de execução limpa `data_saver`. App antigo (sem
+  `data_saver`/`hevc_decode`) continua em H.264/JPEG.
+- App Android: linha **Economia de dados: desligada/ligada/indisponível** no
+  menu Mais (`dataSaverBtn`, preferência persistida `data_saver`, alpha 0.45 e
+  toast explicativo quando indisponível, sem vermelho); `RemoteClient` envia
+  `hevc_decode`, `data_saver` e só inclui `hevc` em `video` com a opção ligada,
+  com novos `requestHevc()`/`requestH264()`. `MainActivity` só habilita com
+  `data_saver_ok` (ou servidor antigo já entregando HEVC), desliga a
+  preferência se o PC cair para H.264/JPEG e mostra o estado no diagnóstico.
+- Testes: `server/test_encoder.py` com 97 verificações (18 novas: H.264 padrão,
+  `data_saver`/`hevc_decode` estritos, compatibilidade com app/servidor antigo,
+  candidatos HEVC só hardware, `SCREEN.data_saver_ok`, pedidos `r video` e
+  fallback desligando `data_saver`); `server/test_magicdns.py` com o stub
+  `_data_saver_ok`. 18 suítes standalone passaram (**565** verificações sem
+  celular + **157** do serviço), `ruff check .` limpo, `python -m compileall -q .`
+  ok e `:app:compileDebugKotlin` OK.
+- Documentação: `README.md`, `README.en.md` (flags, protocolo `HELLO`/`SCREEN`,
+  seção H.264/HEVC, contagens), `CHANGELOG.md` (entrada em `[Não lançado]`),
+  `docs/fase-6.md` (nota na 6.3 e seção pós-2.7.0) e este arquivo.
+- Build e instalação: `Poltergeist.exe` reconstruído em `server\dist`
+  (SHA-256 `6aa71b88276779ede7559abacb82f198425b78c03c9dcfe8c80820b1491e26b2`),
+  instalado em `C:\Program Files\Poltergeist` com `manifest.json` atualizado
+  (hash do `PoltergeistService.exe` preservado) e app desktop reiniciado;
+  serviço `Poltergeist` segue intacto e rodando. APK de release assinado
+  reconstruído (SHA-256 `2007209c610c58f990f61a6aba2fc3077f2a6a445893979fac5cc1d23f5a33fe`)
+  e instalado por cima em `ZF525KRVQQ` (`lastUpdateTime` 2026-12-17 23:53:34),
+  sem desinstalar.
+- Validação real: `/health` em HTTPS pelo nome MagicDNS respondeu 200 `ok`;
+  app do celular conectou ao PC em H.264 por padrão (`app conectado: moto g86
+  5G | 1600px q72 30fps | video h264`, `video H.264 ativo (h264_qsv)`); no menu
+  Mais apareceu `Economia de dados: desligada`, ao tocar passou para `ligada`,
+  `video HEVC: hevc_qsv` e o status do app mostrou `HEVC`; ao tocar de novo
+  voltou a `desligada`, `video H.264: h264_qsv` e status `H.264`. Codec
+  permaneceu H.264 (padrão) ao final.
+- Commit e push em `main` (sem tag/release).
 
 ## Rodada — qualidade manual (2026-12-18)
 

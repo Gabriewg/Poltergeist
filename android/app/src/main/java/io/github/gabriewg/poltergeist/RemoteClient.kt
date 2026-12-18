@@ -148,10 +148,20 @@ class RemoteClient(
 
     /**
      * O aparelho suporta HEVC/H.265 (MediaCodec)? Definir antes de `start()`.
-     * O servidor so' escolhe HEVC se o app anunciar e a maquina tiver encoder.
+     * Vai no HELLO como capacidade (`hevc_decode`); so' entra na lista
+     * `video` junto com `data_saver` quando o usuario liga "Economia de dados".
+     * Assim um servidor antigo nunca escolhe HEVC sozinho.
      */
     @Volatile
     var offerHevc = false
+
+    /**
+     * "Economia de dados" ligada? Pede HEVC no HELLO (`data_saver`) e inclui
+     * `hevc` na lista de codecs. O servidor so' aceita com encoder HEVC por
+     * hardware e aparelho que decodifica HEVC; senao mantem H.264.
+     */
+    @Volatile
+    var dataSaver = false
 
     /** Sincronizar automaticamente a area de transferencia? Definir antes de `start()`. */
     @Volatile
@@ -271,10 +281,12 @@ class RemoteClient(
 
             // 2) HELLO: PIN, token de pareamento ou chave do aparelho.
             //    Nenhum segredo e enviado: so o HMAC do nonce.
-            //    v5 anuncia HEVC/H.264/JPEG e o bitrate alvo; apps/servidores
-            //    antigos ignoram os campos extras (e nunca recebem HEVC).
+            //    v5 anuncia H.264/JPEG e a capacidade de decodificar HEVC;
+            //    `hevc` em `video` e `data_saver` so' com "Economia de dados"
+            //    ligada (servidor antigo continua em H.264; novo so' usa HEVC
+            //    a pedido). Apps/servidores antigos ignoram os campos extras.
             val videoCodecs = JSONArray()
-            if (offerHevc) videoCodecs.put("hevc")
+            if (offerHevc && dataSaver) videoCodecs.put("hevc")
             if (offerH264) videoCodecs.put("h264")
             videoCodecs.put("jpeg")
             val hello = JSONObject()
@@ -285,6 +297,8 @@ class RemoteClient(
                 .put("fps", fps)
                 .put("bitrate", bitrate)
                 .put("video", videoCodecs)
+                .put("hevc_decode", offerHevc)
+                .put("data_saver", dataSaver && offerHevc)
                 .put("clip", true)
                 .put("clip_auto", clipAuto)
                 .put("latency", if (lowLatency) "min" else "normal")
@@ -769,9 +783,14 @@ class RemoteClient(
         sendInput("{\"t\":\"r\",\"video\":\"jpeg\"}")
     }
 
-    /** Pede ao servidor para trocar para H.264 (fallback do HEVC). */
+    /** Pede ao servidor para voltar ao H.264 (padrao, sem "Economia de dados"). */
     fun requestH264() {
         sendInput("{\"t\":\"r\",\"video\":\"h264\"}")
+    }
+
+    /** Pede ao servidor HEVC ("Economia de dados"); o servidor valida hardware/app. */
+    fun requestHevc() {
+        sendInput("{\"t\":\"r\",\"video\":\"hevc\"}")
     }
 
     /**

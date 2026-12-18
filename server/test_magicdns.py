@@ -165,6 +165,10 @@ class FakeServer:
         self.files = Files()
 
     @staticmethod
+    def _data_saver_ok(session: object) -> bool:
+        return False
+
+    @staticmethod
     def _target_size(session: object, mon: dict) -> tuple[int, int]:
         return (640, 360)
 
