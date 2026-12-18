@@ -7,7 +7,8 @@ privadas, senhas nem credenciais; ao atualizar, mantenha essa regra.
 
 - Branch de trabalho atual: `main`, sincronizada com `origin/main`.
 - Versão do projeto: **2.7.0** (`versionCode` 28 no Android; nada de tag ou
-  release publicado nesta rodada).
+  release publicado nesta rodada). O último release no GitHub continua sendo o
+  **v2.5.5**; nenhum release novo foi criado.
 - PR #64 **mesclado** em `main` (2026-12-18T01:10:28Z), merge commit
   `dae6d5968bab23b6802b205f90ab66b88976aa10` (`dae6d59`), a partir do commit
   final da branch `fase-7-confianca` `1148957` (CI verde). Sem tag/release.
