@@ -47,7 +47,9 @@ O histórico detalhado de cada mudança fica no `git log`.
     conexões por IP continuam no certificado autoassinado com pinning SPKI
     (o app também aceita um certificado de CA pública válido para o nome DNS
     conectado). Janela com status/ativação/remoção e aviso de como habilitar
-    **HTTPS Certificates** no painel do Tailscale.
+    **HTTPS Certificates** no painel do Tailscale. Validado com certificado
+    Let's Encrypt real emitido pelo Tailscale, aberto no Edge/iPhone sem aviso,
+    mantendo o autoassinado por IP e no app Android (pinning SPKI).
   - **Wake-on-LAN**: o servidor anuncia `wol_macs` no `SCREEN` e na descoberta
     UDP; o app guarda os MACs por perfil e oferece o botão **Ligar PC
     (Wake-on-LAN)**, enviando o pacote mágico em broadcast (portas 9 e 7).

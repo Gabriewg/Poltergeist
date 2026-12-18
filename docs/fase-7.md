@@ -409,11 +409,23 @@ fase.
   - Validação: `test_tls_cert.py` passa (72), `ruff check .` limpo,
     `test_web.py` e `test_magicdns.py` continuam passando e
     `:app:compileDebugKotlin` passa.
-- **Pendência da conta Tailscale**: a emissão real do Let's Encrypt exige que o
-  usuário habilite **HTTPS Certificates** no painel
-  (`https://login.tailscale.com/admin/dns`); o código e os erros já orientam
-  esse passo. Depois de habilitar, basta clicar em **Ativar HTTPS confiável** na
-  janela e abrir `https://<nome>.ts.net:8765/` no celular/computador.
+- **Validação real (conta Tailscale com HTTPS Certificates habilitado)**:
+  - `tailscale status --json` passou a listar o nome `.ts.net` em
+    `CertDomains` e o `tailscale cert` emitiu um certificado real da cadeia
+    Let's Encrypt (`YE2`, SAN do nome MagicDNS, validade de ~90 dias).
+  - Na janela do PC, **Ativar HTTPS confiável** gravou `trusted.pem`/
+    `trusted.key` em `%LOCALAPPDATA%\Poltergeist`, reiniciou o servidor e o log
+    passou a mostrar `cliente web: https://<nome>.ts.net:8765/ (HTTPS confiável
+    via Tailscale, sem aviso no navegador)` e a URL LAN como alternativa.
+  - Validado com o Edge headless (página do cliente web carregada com o
+    certificado verificado, sem aviso), com `fetch` do Node em `/health`
+    (200 `ok`) e no uso real pelo iPhone/Tailscale do usuário; conexões por IP
+    continuam recebendo o certificado autoassinado. O executável novo
+    (incluindo `tailscale_cert.py`) foi gerado, instalado em
+    `C:\Program Files\Poltergeist` com `Poltergeist.exe.sha256` e
+    `manifest.json` atualizados, e o serviço `Poltergeist` segue ativo.
+- **Fechamento**: PR #64 mesclado em `main` sem criar tag nem release; o passo
+  de publicação fica para quando o usuário decidir (seguir `RELEASING.md`).
 
 ---
 
