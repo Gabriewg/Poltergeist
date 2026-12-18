@@ -137,10 +137,12 @@ antiga. Só o link novo, `poltergeist://`, é gerado daqui em diante.
   duração, **Modo viagem** (só Tailscale/USB), alerta de nova rede no PC e no
   celular, biometria para conectar e contagem regressiva de aprovação no app.
 - **Cliente web no navegador**: abra `https://IP-DO-PC:8765/` no celular ou no
-  computador (aceite o certificado local), digite o PIN e controle mouse,
-  teclado, rolagem, monitores e tela cheia — HTTP/HTTPS e WebSocket na mesma
-  porta TLS do app (ALPN `http/1.1`), vídeo JPEG e os mesmos controles de
-  confiança, bloqueio, modo viagem e limites de sessão.
+  computador (aceite o certificado local), digite o PIN e controle o PC pelo
+  navegador: toque/touchpad com gestos, teclado e teclas especiais, macros,
+  ajustes (presets, latência mínima, sensibilidade, monitor), área de
+  transferência e som do PC — HTTP/HTTPS e WebSocket na mesma porta TLS do app
+  (ALPN `http/1.1`), vídeo JPEG e os mesmos controles de confiança, bloqueio,
+  modo viagem e limites de sessão.
 - **Wake-on-LAN**: o servidor anuncia os MACs das placas físicas no `SCREEN` e
   na descoberta UDP; o app guarda por perfil e o botão **Ligar PC
   (Wake-on-LAN)** envia o pacote mágico em broadcast (portas 9 e 7) para ligar
@@ -673,6 +675,20 @@ web), pois o WebCrypto do navegador só funciona em contexto seguro (HTTPS). A
 janela desktop tem o link **Abrir no navegador** e a linha **NO NAVEGADOR**
 para copiar o endereço.
 
+A barra inferior reúne **Toque/Touchpad**, **Som**, **Teclado**, **Teclas**,
+**Macros** e **Ajustes**. O modo Touchpad segue o app (toque = clique, segurar
+= arrastar, dois dedos = rolar, toque duplo = clique duplo, dois dedos tocando =
+clique direito) e tem sensibilidade de 0,5× a 3,0× salva no navegador. **Teclas**
+tem modificadores (Ctrl/Alt/Shift/Win) e teclas especiais; **Macros** cria,
+edita e executa atalhos no mesmo formato do app (até 24 passos, `wait:` e
+`texto:`); **Ajustes** troca preset/FPS, liga latência mínima, apaga/acende o
+monitor, e envia ou recebe texto da área de transferência. Com a sincronização
+automática ligada, o texto copiado no PC aparece no campo do navegador (o
+navegador não pode ler o clipboard local sem um toque, então o envio do
+navegador para o PC continua manual). **Som** transmite o áudio do PC em Opus
+para o WebCodecs do navegador quando o aparelho tem suporte. Ficam fora do
+cliente web o Wake-on-LAN, o envio de arquivos e os cartões de UAC do app.
+
 Se a página abrir **sem estilo** (texto solto, botões cinza), confira se você
 está no endereço `https://IP-DO-PC:8765/` e não abrindo o arquivo
 `server/web/index.html` direto pelo Explorer; recarregue com **Ctrl+F5**. Para
@@ -1143,7 +1159,8 @@ celular):
 
 Testes do cliente web (HTTP/HTTPS + WebSocket na mesma porta TLS, ALPN,
 arquivos estáticos, origem bloqueada, PIN via PBKDF2/HMAC, sessão completa,
-`PING`/`PONG`, PIN errado e aprovação no PC; 28 verificações):
+`PING`/`PONG`, PIN errado, aprovação no PC, comandos de touchpad/gestos, teclas,
+macros, ajustes, clipboard e áudio Opus pelo WebSocket; 38 verificações):
 
 ```powershell
 .venv\Scripts\python.exe test_web.py
@@ -1212,11 +1229,11 @@ Lint (as mesmas regras que rodam no CI):
 ```
 
 O CI (`.github/workflows/ci.yml`) roda o lint, a checagem de sintaxe, os
-imports, o `test_version.py` e os demais conjuntos: os **526** sem celular
+imports, o `test_version.py` e os demais conjuntos: os **536** sem celular
 (28 do pareamento, 22 do canal de arquivos, 5 da área de transferência,
 14 do áudio, 19 do pipeline H.264, 79 do encoder H.264/HEVC e conversão,
 69 da qualidade adaptativa, 21 das macros, 38 do MagicDNS, 114 dos controles
-de confiança, 28 do cliente web, 27 do Wake-on-LAN, 12 de energia,
+de confiança, 38 do cliente web, 27 do Wake-on-LAN, 12 de energia,
 4 do cursor, 22 do diagnóstico e 24 da reconexão) e os **157** testes do
 serviço (Fases 1-4), em cada PR e push na `main`.
 

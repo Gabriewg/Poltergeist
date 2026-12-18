@@ -298,6 +298,7 @@ async def main() -> int:
         )
         check("app.js 200", st_js == 200 and b"WebSocket" in corpo_js)
         check("app.js com MIME javascript", "javascript" in hd_js.get("content-type", ""))
+        texto_js = corpo_js.decode("utf-8", "replace")
 
         st_css, _, corpo_css = parse_http(
             await http_request(
@@ -306,6 +307,58 @@ async def main() -> int:
             )
         )
         check("style.css 200", st_css == 200 and b"#stage" in corpo_css)
+        texto_css = corpo_css.decode("utf-8", "replace")
+        texto_html = corpo.decode("utf-8", "replace")
+
+        check(
+            "controles de touchpad, macros, teclas e ajustes no HTML",
+            all(
+                trecho in texto_html
+                for trecho in (
+                    'id="modeBtn"',
+                    'id="audioBtn"',
+                    'id="kbdBtn"',
+                    'id="keysBtn"',
+                    'id="macrosBtn"',
+                    'id="settingsBtn"',
+                    'id="sensRange"',
+                    'id="clipAutoBtn"',
+                    'id="macroForm"',
+                    'data-key="esc"',
+                    'data-key="f12"',
+                    'data-mod="ctrl"',
+                )
+            ),
+        )
+        check(
+            "cliente web fala touchpad, macros, ajustes, clipboard e audio",
+            all(
+                trecho in texto_js
+                for trecho in (
+                    't: "mr"',
+                    't: "macro"',
+                    't: "audio"',
+                    't: "r"',
+                    't: "display"',
+                    't: "mon"',
+                    "TYPE_AUDIO_CFG",
+                    "AudioDecoder",
+                    "parseMacroText",
+                    "localStorage",
+                    "clip_auto",
+                    "sensitivity",
+                    "copyToChannel",
+                )
+            ),
+        )
+        check(
+            "visual do cliente mantem a identidade azul-noite e Pixelify",
+            "--bg: #0b0c15" in texto_css
+            and "--accent: #9dc0ee" in texto_css
+            and "Pixelify Sans" in texto_css
+            and ".sheet" in texto_css
+            and ".toolbar" in texto_css,
+        )
 
         st_ghost, hd_ghost, _ = parse_http(
             await http_request(
@@ -475,6 +528,150 @@ async def main() -> int:
                         if len(ws.rx) >= 4 + size:
                             del ws.rx[: 4 + size]
             check("websocket ping responde pong", pong_frame == b"vivo")
+
+            print("3b) comandos do cliente web pelo WebSocket")
+            class FakeMouse:
+                def __init__(self) -> None:
+                    self.calls: list[tuple] = []
+
+                def set_bbox(self, bbox) -> None:
+                    pass
+
+                def move_abs(self, x: float, y: float) -> None:
+                    self.calls.append(("m", round(x, 4), round(y, 4)))
+
+                def move_rel(self, dx: float, dy: float) -> None:
+                    self.calls.append(("mr", round(dx, 2), round(dy, 2)))
+
+                def button(self, btn: str, down: bool) -> None:
+                    self.calls.append(("b", btn, down))
+
+                def click(self, btn: str = "left") -> None:
+                    self.calls.append(("c", btn, 1))
+
+                def double_click(self, btn: str = "left") -> None:
+                    self.calls.append(("c", btn, 2))
+
+                def scroll(self, dy: float, dx: float = 0.0) -> None:
+                    self.calls.append(("s", round(dy, 2), round(dx, 2)))
+
+            class FakeKeyboard:
+                def __init__(self) -> None:
+                    self.calls: list[tuple] = []
+
+                def tap(self, key: str, mods=None) -> None:
+                    self.calls.append(("k", key, tuple(mods or [])))
+
+                def type_text(self, text: str) -> None:
+                    self.calls.append(("kt", text))
+
+            fake_mouse = FakeMouse()
+            fake_keyboard = FakeKeyboard()
+            old_mouse = srv.mouse
+            old_keyboard = srv.keyboard
+            old_secure = srv.secure
+            old_audio = srv.__dict__.get("audio_loop")
+            srv.mouse = fake_mouse
+            srv.keyboard = fake_keyboard
+            srv.secure = None
+
+            async def fake_audio(conn, session) -> None:
+                await conn.send_json(
+                    lc_server.MSG_AUDIO_CFG,
+                    {"ok": True, "codec": "opus", "rate": 48000, "ch": 2, "frame_ms": 20},
+                    drain=False,
+                )
+                await conn.send(lc_server.MSG_AUDIO, b"\xf8\xff\xfe", drain=False)
+                try:
+                    while session.audio:
+                        await asyncio.sleep(0.02)
+                except asyncio.CancelledError:
+                    raise
+
+            srv.audio_loop = fake_audio
+            try:
+                await ws.send_msg(MSG_INPUT, {"t": "m", "x": 0.25, "y": 0.75})
+                await ws.send_msg(MSG_INPUT, {"t": "mr", "dx": 12, "dy": -8})
+                await ws.send_msg(MSG_INPUT, {"t": "b", "btn": "left", "down": True, "ts": 1})
+                await ws.send_msg(MSG_INPUT, {"t": "b", "btn": "left", "down": False, "ts": 2})
+                await ws.send_msg(MSG_INPUT, {"t": "c", "btn": "right", "count": 2, "ts": 3})
+                await ws.send_msg(MSG_INPUT, {"t": "s", "dy": 120, "dx": 0})
+                await ws.send_msg(MSG_INPUT, {"t": "k", "key": "c", "mods": ["ctrl"], "ts": 4})
+                await ws.send_msg(MSG_INPUT, {"t": "kt", "text": "olá", "ts": 5})
+                await ws.send_msg(
+                    MSG_INPUT,
+                    {"t": "macro", "s": [{"k": "v", "mods": ["ctrl"]}, {"kt": "ok"}]},
+                )
+                await ws.send_msg(
+                    MSG_INPUT,
+                    {
+                        "t": "r",
+                        "width": 1600,
+                        "quality": 72,
+                        "fps": 60,
+                        "bitrate": 10_000_000,
+                        "latency": "min",
+                    },
+                )
+                esperado_rato = [
+                    ("m", 0.25, 0.75),
+                    ("mr", 12.0, -8.0),
+                    ("b", "left", True),
+                    ("b", "left", False),
+                    ("c", "right", 2),
+                    ("s", 120.0, 0.0),
+                ]
+                check(
+                    "mouse absoluto, relativo, botoes, clique duplo e rolagem",
+                    await esperar(lambda: fake_mouse.calls == esperado_rato),
+                )
+                esperado_teclado = [
+                    ("k", "c", ("ctrl",)),
+                    ("kt", "olá"),
+                    ("k", "v", ("ctrl",)),
+                    ("kt", "ok"),
+                ]
+                check(
+                    "teclas com modificador, texto e macro",
+                    await esperar(lambda: fake_keyboard.calls == esperado_teclado),
+                )
+                sess = next(iter(srv._sessions.values()))
+                check(
+                    "reconfiguracao de qualidade e latencia",
+                    await esperar(
+                        lambda: sess.quality == 72
+                        and sess.preset_width == 1600
+                        and sess.low_latency is True
+                    ),
+                )
+
+                await ws.send_msg(MSG_INPUT, {"t": "audio", "on": True})
+                cfg_ok = False
+                pacote_ok = False
+                for _ in range(200):
+                    mtype, payload = await ws.recv_msg()
+                    if mtype == lc_server.MSG_AUDIO_CFG:
+                        cfg_ok = json.loads(payload).get("ok") is True
+                    elif mtype == lc_server.MSG_AUDIO:
+                        pacote_ok = payload == b"\xf8\xff\xfe"
+                    if cfg_ok and pacote_ok:
+                        break
+                check("AUDIO_CFG chega pelo WebSocket", cfg_ok)
+                check("pacote Opus chega pelo WebSocket", pacote_ok)
+                check("sessao marca o audio ligado", bool(sess.audio))
+                await ws.send_msg(MSG_INPUT, {"t": "audio", "on": False})
+                check(
+                    "audio desliga pelo WebSocket",
+                    await esperar(lambda: not sess.audio and sess.audio_task is None),
+                )
+            finally:
+                srv.mouse = old_mouse
+                srv.keyboard = old_keyboard
+                srv.secure = old_secure
+                if old_audio is None:
+                    srv.__dict__.pop("audio_loop", None)
+                else:
+                    srv.audio_loop = old_audio
         finally:
             await ws.close()
         check("fechar WebSocket encerra a sessao", await esperar(lambda: srv.session_list() == []))

@@ -28,10 +28,19 @@ O histórico detalhado de cada mudança fica no `git log`.
     linha **NO NAVEGADOR** / **Abrir no navegador** na janela desktop, com a
     mesma identidade visual do site e do app (azul-noite, fantasma em pixel art,
     estrelas e Pixelify Sans local).
+  - **Paridade do cliente web com o app**: modo Toque/Touchpad com gestos
+    (toque clique, segurar arrasta, dois dedos rolam, toque duplo e dois dedos =
+    direito), sensibilidade 0,5–3,0× persistida; painel de teclas com
+    modificadores e teclas especiais; macros no mesmo formato do app (até 24
+    passos, `wait:` e `texto:`); ajustes com 7 presets, latência mínima, apagar/
+    acender monitor e área de transferência manual e automática (o modo
+    automático preenche o campo com o texto do PC; o envio local continua
+    manual); som do PC por Opus + WebCodecs `AudioDecoder`. Sem WOL, arquivos
+    ou UAC no cliente web.
   - **Wake-on-LAN**: o servidor anuncia `wol_macs` no `SCREEN` e na descoberta
     UDP; o app guarda os MACs por perfil e oferece o botão **Ligar PC
     (Wake-on-LAN)**, enviando o pacote mágico em broadcast (portas 9 e 7).
-- Testes novos `test_trust.py` (114 verificações), `test_web.py` (28) e
+- Testes novos `test_trust.py` (114 verificações), `test_web.py` (38) e
   `test_wol.py` (27); CI atualizado.
 
 ### Alterado

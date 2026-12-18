@@ -282,6 +282,17 @@ fase.
     toque/clique, roda de rolagem, botão direito, teclado físico e teclado
     escondido para digitação no celular, troca de monitor, tela cheia, ping/RTT
     e avisos (aprovação pendente com contagem, tela protegida, display).
+  - **Paridade ampliada com o app** (sem mudar o protocolo; só campos opcionais
+    já aceitos pelo servidor): barra inferior com modo **Toque/Touchpad**
+    (gestos: toque clique, segurar arrasta, dois dedos rolam, toque duplo e dois
+    dedos = direito; sensibilidade 0,5–3,0× em `localStorage`), painel de
+    **Teclas** (modificadores Ctrl/Alt/Shift/Win e 24 teclas especiais),
+    **Macros** no formato do app (até 24 passos, `wait:`/`texto:`, comentários
+    `#`, salvas no navegador), **Ajustes** (7 presets, latência mínima,
+    apagar/acender monitor, clipboard manual e automático) e **Som** do PC
+    (Opus/`MSG_AUDIO` decodificado com WebCodecs `AudioDecoder` + `AudioContext`;
+    botão desabilitado com aviso se o navegador ou servidor não suportarem).
+    WOL, envio de arquivos e UAC continuam fora do cliente web.
   - Só anuncia `video: ["jpeg"]`, então o servidor usa JPEG mesmo quando há
     H.264/HEVC no PC.
 - **Desktop e empacotamento**:
@@ -299,9 +310,15 @@ fase.
   - Controles de confiança no cliente web: com aprovação obrigatória o
     navegador recebe `approval/pending`, o pedido chega ao PC e aprovar libera
     o `SCREEN`.
-- **Validação**: `test_web.py` (28 verificações) passa; `ruff check .` limpo;
+  - Comandos do cliente web pelo WebSocket com fakes de mouse/teclado/áudio:
+    mouse absoluto/relativo/botões/clique duplo/rolagem, tecla com modificador,
+    texto, macro, mudança de qualidade/latência, clipboard, `AUDIO_CFG` +
+    pacote Opus + ligar/desligar som, e fechar o WebSocket encerra a sessão.
+- **Validação**: `test_web.py` (38 verificações) passa; `ruff check .` limpo;
   `node --check server/web/app.js` ok; página e assets testados com o IP real
-  da rede local (e pelo Tailscale) no Edge headless, em desktop e celular.
+  da rede local (e pelo Tailscale) no Edge headless, em desktop e celular,
+  incluindo o fluxo E2E de toque/touchpad, teclas, macros, ajustes, clipboard
+  e decodificação Opus/WebCodecs (sem exceções nem erros de console).
 - **Próximo item**: Wake-on-LAN.
 
 ---

@@ -150,10 +150,12 @@ rendering/gesture layer. No remote-desktop framework (VNC, RDP, WebRTC) is used.
 - **Multi-monitor** support.
 - **Automatic discovery** of the PC on the local network (UDP broadcast).
 - **Web client in the browser**: open `https://PC-IP:8765/` on the phone or
-  computer (accept the local certificate), enter the PIN and control mouse,
-  keyboard, scroll, monitors and fullscreen — HTTP/HTTPS and WebSocket on the
-  app's same TLS port (ALPN `http/1.1`), JPEG video and the same trust
-  controls, blocking, travel mode and session limits.
+  computer (accept the local certificate), enter the PIN and control the PC
+  from the browser: touch/touchpad with gestures, keyboard and special keys,
+  macros, settings (presets, minimum latency, sensitivity, monitor), clipboard
+  and PC audio — HTTP/HTTPS and WebSocket on the app's same TLS port (ALPN
+  `http/1.1`), JPEG video and the same trust controls, blocking, travel mode
+  and session limits.
 - **Wake-on-LAN**: the server announces physical NIC MACs in `SCREEN` and UDP
   discovery; the app stores them per profile and the **Wake PC (Wake-on-LAN)**
   button sends the magic packet in broadcast (ports 9 and 7) to wake a powered
@@ -508,6 +510,19 @@ new-network alerts are the same as in the app. TLS is required (`--no-tls` has
 no web client) because browser WebCrypto only works in a secure context. The
 desktop window has **Open in browser** and the **IN THE BROWSER** row to copy
 the address.
+
+The bottom bar holds **Touch/Touchpad**, **Sound**, **Keyboard**, **Keys**,
+**Macros** and **Settings**. Touchpad mode follows the app (tap = click, hold =
+drag, two fingers = scroll, double tap = double click, two-finger tap = right
+click) with 0.5×–3.0× sensitivity saved in the browser. **Keys** has sticky
+modifiers (Ctrl/Alt/Shift/Win) and special keys; **Macros** creates, edits and
+runs shortcuts in the app's format (up to 24 steps, `wait:` and `text:`);
+**Settings** switches preset/FPS, turns on minimum latency, turns the PC monitor
+off/on, and sends or pulls clipboard text. With automatic sync on, text copied
+on the PC fills the browser field (the browser cannot read the local clipboard
+without a gesture, so sending from browser to PC stays manual). **Sound**
+streams PC audio as Opus to the browser's WebCodecs when supported. Wake-on-LAN,
+file transfer and the app's UAC cards are out of scope for the web client.
 
 If the page opens **unstyled** (plain text, gray buttons), make sure you are on
 `https://PC-IP:8765/` and not opening `server/web/index.html` directly from
@@ -921,7 +936,7 @@ cd server
 .venv\Scripts\python.exe test_macro.py                     # macros (steps, limits)
 .venv\Scripts\python.exe test_magicdns.py                  # Tailscale name parsing
 .venv\Scripts\python.exe test_trust.py                     # trust controls (114 checks)
-.venv\Scripts\python.exe test_web.py                       # browser client over TLS/WebSocket (28 checks)
+.venv\Scripts\python.exe test_web.py                       # browser client over TLS/WebSocket (38 checks)
 .venv\Scripts\python.exe test_wol.py                       # Wake-on-LAN MACs/SCREEN/discovery (27 checks)
 .venv\Scripts\python.exe test_service.py                   # service phases 1-4 (no admin needed)
 .venv\Scripts\python.exe test_version.py                   # version matches server, exe, app, changelog
@@ -991,9 +1006,10 @@ Verified scenarios:
   capture grace, IDR cache per codec, first frame from cache), trust tests (114:
   approval, temporary trust, block by device/IP, session/duration limits,
   travel mode, new-network alerts and web/discovery checks), web client tests
-  (28: HTTP/static assets, CSP, traversal, WebSocket upgrade/origin, full PIN
-  session, PING/PONG, wrong PIN and PC approval) and Wake-on-LAN tests (27: MAC
-  normalization, 102-byte magic packet, physical/virtual adapter filter and
+  (38: HTTP/static assets, CSP, traversal, WebSocket upgrade/origin, full PIN
+  session, PING/PONG, wrong PIN, PC approval, touchpad/gestures, keys, macros,
+  settings, clipboard and Opus audio over the WebSocket) and Wake-on-LAN tests
+  (27: MAC normalization, 102-byte magic packet, physical/virtual adapter filter and
   `wol_macs` in SCREEN/UDP discovery) and power tests (12: session counter,
   keep-awake and monitor off/on without touching hardware);
 - macros run 24 steps within 2 s, refuse longer sequences and are rejected while
