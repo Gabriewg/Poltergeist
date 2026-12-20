@@ -1,6 +1,8 @@
 /* ==========================================================================
    Poltergeist — página inicial
-   Sem dependências. Só o necessário: menu e link do APK mais recente.
+   Sem dependências: menu, topo, perguntas frequentes, release mais recente e
+   a revelação suave das seções. O texto da página funciona sem JavaScript.
+   SPDX-License-Identifier: AGPL-3.0-or-later
    ========================================================================== */
 
 (function () {
@@ -166,6 +168,47 @@
           // página de releases) continuam funcionando.
         });
     }
+  }
+
+  /* ------------------------------------------------ perguntas frequentes -- */
+
+  var faq = $(".faq");
+  if (faq) {
+    var detalhes = $$("details", faq);
+
+    var abrirDetalhe = function (detalhe) {
+      if (!detalhe) return;
+      detalhes.forEach(function (outro) {
+        if (outro !== detalhe && outro.open) outro.open = false;
+      });
+      detalhe.open = true;
+    };
+
+    detalhes.forEach(function (detalhe) {
+      detalhe.addEventListener("toggle", function () {
+        if (detalhe.open) abrirDetalhe(detalhe);
+      });
+    });
+
+    // Um endereço como #faq-tailscale abre a pergunta e rola até ela.
+    var abrirDoEndereco = function () {
+      var id = window.location.hash.slice(1);
+      if (!id) return;
+      var alvo;
+      try {
+        alvo = document.getElementById(decodeURIComponent(id));
+      } catch (erro) {
+        alvo = document.getElementById(id);
+      }
+      if (!alvo || !alvo.closest) return;
+      var detalhe = alvo.closest("details");
+      if (!detalhe || !faq.contains(detalhe)) return;
+      var estavaFechado = !detalhe.open;
+      abrirDetalhe(detalhe);
+      if (estavaFechado) alvo.scrollIntoView({ block: "start" });
+    };
+    window.addEventListener("hashchange", abrirDoEndereco);
+    abrirDoEndereco();
   }
 
   /* --------------------------------------------------- revelar ao rolar -- */
