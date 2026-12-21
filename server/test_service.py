@@ -146,6 +146,21 @@ def testes_protocolo() -> None:
         protocol.input_event({"t": "k", "key": "Enter", "mods": ["ctrl"]})
     )
     check("INPUT tecla", tecla["key"] == "enter" and tecla["mods"] == ["ctrl"])
+    presa = protocol.parse_input(
+        protocol.input_event({"t": "kh", "key": "W", "down": True})
+    )
+    check("INPUT tecla presa", presa["key"] == "w" and presa["down"] is True)
+    solta = protocol.parse_input(
+        protocol.input_event({"t": "kh", "key": "space", "down": False})
+    )
+    check("INPUT tecla solta", solta["key"] == "space" and solta["down"] is False)
+    check(
+        "INPUT tecla presa invalida",
+        espera_erro(
+            protocol.parse_input,
+            protocol.input_event({"t": "kh", "key": "naoexiste", "down": True}),
+        ),
+    )
     check(
         "INPUT coordenada fora da faixa",
         espera_erro(
@@ -743,6 +758,82 @@ def testes_agente() -> None:
         framing.INPUT, protocol.input_event({"t": "m", "x": 0.2, "y": 0.2})
     )
     check("movimento nao entra no limite", mtype == framing.INPUT_ACK)
+
+    # Gamepad: tecla mantida (kh) entra no limite, mas SOLTAR nunca e' barrado.
+    mtype, payload = rajada.handle(
+        framing.INPUT, protocol.input_event({"t": "kh", "key": "w", "down": True})
+    )
+    check(
+        "kh pressionar entra no limite do UAC",
+        mtype == framing.ERROR and protocol.parse_error(payload)["code"] == "rate_limited",
+    )
+    mtype, payload = rajada.handle(
+        framing.INPUT, protocol.input_event({"t": "kh", "key": "w", "down": False})
+    )
+    check(
+        "kh soltar nunca e' barrado",
+        mtype == framing.INPUT_ACK
+        and protocol.parse_input_ack(payload)["ok"]
+        and rajada_backend.eventos[-1] == {"t": "kh", "key": "w", "down": False},
+    )
+    mtype, payload = rajada.handle(
+        framing.INPUT, protocol.input_event({"t": "b", "btn": "left", "down": False})
+    )
+    check(
+        "botao soltar nunca e' barrado",
+        mtype == framing.INPUT_ACK
+        and rajada_backend.eventos[-1] == {"t": "b", "btn": "left", "down": False},
+    )
+
+    # Agente guarda o que prendeu e solta em STOP / falha / ociosidade.
+    presos_backend = FakeDesktop(ESTADO_ELEVADO)
+    presos = agent.AgentSession(  # type: ignore[arg-type]
+        7,
+        presos_backend,
+        config.ServiceConfig(enabled=True, elevated=True),
+    )
+    presos.handle(framing.HELLO, protocol.hello(os.getpid(), 7, "k" * 32))
+    for evento in (
+        {"t": "kh", "key": "w", "down": True},
+        {"t": "kh", "key": "d", "down": True},
+        {"t": "kh", "key": "w", "down": False},
+        {"t": "b", "btn": "left", "down": True},
+    ):
+        presos.handle(framing.INPUT, protocol.input_event(evento))
+    check(
+        "agente acompanha presas",
+        presos._held_keys == {"d"} and presos._held_buttons == {"left"},
+    )
+    presos.handle(framing.STOP, b"{}")
+    check(
+        "STOP solta teclas e botoes presos",
+        presos._held_keys == set()
+        and presos._held_buttons == set()
+        and presos_backend.eventos[-2:]
+        == [
+            {"t": "kh", "key": "d", "down": False},
+            {"t": "b", "btn": "left", "down": False},
+        ],
+    )
+    presos.release_inputs()
+    check("soltar de novo e' inofensivo", len(presos_backend.eventos) == 6)
+
+    # Falha de injecao nao registra a tecla como presa.
+    class BackendFalho(FakeDesktop):
+        def inject(self, evento: dict) -> None:
+            if evento.get("t") == "kh" and evento.get("down"):
+                raise desktop.DesktopError("inject_failed", "falhou")
+            super().inject(evento)
+
+    falho_backend = BackendFalho(ESTADO_ELEVADO)
+    falho = agent.AgentSession(  # type: ignore[arg-type]
+        7, falho_backend, config.ServiceConfig(enabled=True, elevated=True)
+    )
+    falho.handle(framing.HELLO, protocol.hello(os.getpid(), 7, "l" * 32))
+    falho.handle(
+        framing.INPUT, protocol.input_event({"t": "kh", "key": "w", "down": True})
+    )
+    check("kh com falha nao fica preso", falho._held_keys == set())
 
     # Fase 4: detalhes do UAC e decisao semantica (com backend falso).
     sem_backend = FakeDesktop(ESTADO_UAC)

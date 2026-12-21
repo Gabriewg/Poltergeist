@@ -215,6 +215,11 @@ MACRO_MAX_MS = 2_000
 MACRO_MAX_TEXT = 200
 MACRO_GAP = 0.03  # s entre teclas de uma macro
 
+# Watchdog de teclas/botoes presos: se a sessao tem algo pressionado e o app
+# fica em silencio (Wi-Fi caiu sem FIN/RST) por esse tempo, solta tudo. O app
+# manda PING a cada poucos segundos, entao 5 s e' folgado e ainda assim rapido.
+INPUT_HOLD_TIMEOUT = 5.0
+
 # Buffer de envio do kernel por conexao. Sem esse teto o Windows enfileira
 # centenas de KB antes de o nosso backlog comecar a crescer e o controle de
 # fluxo so reagiria tarde demais (latencia alta mesmo "pulando frames").
@@ -1543,6 +1548,11 @@ class Session:
     audio: bool = False          # app pediu o som do PC nesta sessao
     audio_task: asyncio.Task | None = None
     macro_running: bool = False  # uma macro de cada vez por conexao
+    # Teclas/botoes que ESTA sessao deixou pressionados (gamepad/teclado).
+    # Soltos no `rel`, no fim da conexao e pelo watchdog se o app sumir.
+    held_keys: set[str] = field(default_factory=set)
+    held_buttons: set[str] = field(default_factory=set)
+    input_seen_at: float = 0.0   # ultimo sinal do app (watchdog de presas)
     # Telemetria da janela de 1 s do MSG_STATS (zerada a cada envio).
     stat_frames: int = 0
     stat_bytes: int = 0
@@ -3204,6 +3214,9 @@ class Server:
     async def input_loop(self, conn: Conn, session: Session) -> None:
         while True:
             mtype, payload = await read_msg(conn.reader)
+            # Qualquer mensagem do app (inclusive PING/PONG) renova o sinal de
+            # vida usado pelo watchdog de teclas/botoes presos.
+            session.input_seen_at = time.monotonic()
             if mtype == MSG_PING:
                 await conn.send(MSG_PONG, payload, drain=conn.backlog() < FLOW_LOW_BYTES)
                 continue
@@ -3275,14 +3288,93 @@ class Server:
         # O prompt deve sumir; o monitor confirma e manda o aviso novo.
         self._secure_updated()
 
+    async def _input_ack(self, conn: Conn, kind: object, msg: dict) -> None:
+        """Eco do relogio do app para medir o RTT de entrada (discretos e kh)."""
+        if kind not in ("b", "c", "s", "k", "kt", "kh"):
+            return
+        ts = msg.get("ts")
+        if isinstance(ts, (int, float)) and not isinstance(ts, bool):
+            await conn.send_json(MSG_INPUT_ACK, {"ts": ts}, drain=False)
+
+    async def release_session_inputs(self, session: Session) -> None:
+        """Solta tudo o que a sessao prendeu (evento `rel`, queda ou watchdog).
+
+        Tenta o caminho local e tambem o privilegiado quando permitido: o foco
+        pode ter mudado entre uma janela normal e uma elevada com a tecla ainda
+        pressionada. Nunca levanta excecao (roda tambem no encerramento).
+        """
+        keys = list(session.held_keys)
+        buttons = list(session.held_buttons)
+        session.held_keys.clear()
+        session.held_buttons.clear()
+        if not keys and not buttons:
+            return
+        for key in keys:
+            try:
+                self.keyboard.key_up(key)
+            except Exception as exc:  # noqa: BLE001 - soltura sempre tenta
+                log(f"aviso: falha ao soltar tecla {key!r} local: {exc!r}")
+        for btn in buttons:
+            try:
+                self.mouse.button(btn, False)
+            except Exception as exc:  # noqa: BLE001 - soltura sempre tenta
+                log(f"aviso: falha ao soltar botao {btn!r} local: {exc!r}")
+        if self.secure is None:
+            return
+        info = self.secure.snapshot()
+        if info is None or not (info.get("uac") or info.get("elevated")):
+            return
+        if not self.secure.input_allowed():
+            return
+        uac = bool(info.get("uac"))
+        bbox = wininput.virtual_bounds() if uac else self.grabber.bbox
+        eventos: list[dict] = [
+            {"t": "kh", "key": key, "down": False} for key in keys
+        ] + [{"t": "b", "btn": btn, "down": False} for btn in buttons]
+        for evento in eventos:
+            try:
+                await asyncio.to_thread(self.secure.input, evento, bbox)
+            except Exception as exc:  # noqa: BLE001 - o agente tambem solta
+                log(f"entrada privilegiada: falha ao soltar {evento}: {exc}")
+                if time.perf_counter() - self._secure_fail_at >= 2.0:
+                    self._secure_fail_at = time.perf_counter()
+                    self.secure.invalidate()
+
+    async def input_watchdog(self, session: Session) -> None:
+        """Rede de seguranca para Wi-Fi que caiu sem FIN/RST.
+
+        O app manda PING a cada poucos segundos. Se houver tecla/botao preso e
+        nenhum sinal do app por `INPUT_HOLD_TIMEOUT`, solta tudo.
+        """
+        while True:
+            await asyncio.sleep(0.5)
+            if not (session.held_keys or session.held_buttons):
+                continue
+            parado = time.monotonic() - session.input_seen_at
+            if parado < INPUT_HOLD_TIMEOUT:
+                continue
+            log(
+                f"entrada: {session.name} sem sinal ha {parado:.1f}s; "
+                "soltando teclas/botoes presos"
+            )
+            await self.release_session_inputs(session)
+
     async def handle_input(self, conn: Conn, session: Session, msg: dict) -> None:
         if not isinstance(msg, dict):
             return
         kind = msg.get("t")
+        if kind == "rel":  # soltar tudo o que esta sessao prendeu
+            await self.release_session_inputs(session)
+            return
+        if kind == "kh":  # tecla mantida pressionada (gamepad/analogico)
+            chave = wininput.key_name(msg.get("key"))
+            if chave is None:
+                return
+            msg = {**msg, "key": chave, "down": bool(msg.get("down"))}
 
         # Fase 2: UAC e janelas elevadas. O agente confirma o desktop antes de
         # qualquer coisa; sem confirmacao, o caminho normal continua igual.
-        if kind in ("m", "mr", "b", "c", "s", "k", "kt") and self.secure is not None:
+        if kind in ("m", "mr", "b", "c", "s", "k", "kt", "kh") and self.secure is not None:
             info = self.secure.snapshot()
             if info is not None:
                 uac = bool(info.get("uac"))
@@ -3300,8 +3392,20 @@ class Server:
                             self._secure_fail_at = time.perf_counter()
                             self.secure.invalidate()
                     else:
-                        if kind in ("b", "c", "k", "kt"):
+                        if kind == "kh":
+                            if msg["down"]:
+                                session.held_keys.add(str(msg["key"]))
+                            else:
+                                session.held_keys.discard(str(msg["key"]))
+                        elif kind == "b":
+                            btn = str(msg.get("btn", "left"))
+                            if msg.get("down"):
+                                session.held_buttons.add(btn)
+                            else:
+                                session.held_buttons.discard(btn)
+                        if kind in ("b", "c", "k", "kt", "kh"):
                             self._input_at = time.perf_counter()
+                        await self._input_ack(conn, kind, msg)
                     return
                 if info.get("secure"):
                     # LogonUI/bloqueio: nunca injeta entrada no desktop normal.
@@ -3319,7 +3423,14 @@ class Server:
                 _float_field(msg.get("dy"), low=-100_000.0, high=100_000.0),
             )
         elif kind == "b":  # botao pressionado/solto
-            self.mouse.button(str(msg.get("btn", "left")), bool(msg.get("down")))
+            btn = str(msg.get("btn", "left"))
+            down = bool(msg.get("down"))
+            self.mouse.button(btn, down)
+            if btn in ("left", "right", "middle"):
+                if down:
+                    session.held_buttons.add(btn)
+                else:
+                    session.held_buttons.discard(btn)
         elif kind == "c":  # clique
             btn = str(msg.get("btn", "left"))
             count = _clamp_int(msg.get("count"), 1, 1, 2)
@@ -3334,6 +3445,15 @@ class Server:
             )
         elif kind == "k":  # tecla (com modificadores)
             self.keyboard.tap(str(msg.get("key", "")), _mod_list(msg.get("mods")))
+        elif kind == "kh":  # tecla mantida pressionada/solta
+            key = str(msg["key"])
+            down = bool(msg.get("down"))
+            ok = self.keyboard.key_down(key) if down else self.keyboard.key_up(key)
+            if ok:
+                if down:
+                    session.held_keys.add(key)
+                else:
+                    session.held_keys.discard(key)
         elif kind == "kt":  # texto digitado
             self.keyboard.type_text(str(msg.get("text", "")))
         elif kind == "ping":  # latencia (o app manda junto dos eventos)
@@ -3462,20 +3582,17 @@ class Server:
                 )
                 log(f"monitor alterado para {index}")
 
-        if kind in ("m", "mr", "b", "c", "s", "k", "kt"):
+        if kind in ("m", "mr", "b", "c", "s", "k", "kt", "kh"):
             # Uma entrada pode mudar a tela do PC. Nessa janela o GDI confere
             # a tela em todo quadro: se o DXGI ficar calado, a mudanca (menu,
             # botao, texto) aparece no celular na hora, sem esperar o cursor.
             self.grabber.bump()
-            if kind in ("b", "c", "k", "kt"):
+            if kind in ("b", "c", "k", "kt", "kh"):
                 self._input_at = time.perf_counter()
             # RTT de entrada: o app manda o proprio relogio no evento discreto
-            # e recebe o eco depois de a injecao acontecer. Movimento fica de
-            # fora para nao virar um ack por evento coalescido.
-            if kind in ("b", "c", "s", "k", "kt"):
-                ts = msg.get("ts")
-                if isinstance(ts, (int, float)) and not isinstance(ts, bool):
-                    await conn.send_json(MSG_INPUT_ACK, {"ts": ts}, drain=False)
+            # e recebe o eco depois de a injecao acontecer. Movimento e `rel`
+            # ficam de fora para nao virar um ack por evento coalescido.
+            await self._input_ack(conn, kind, msg)
 
     async def run_macro(self, session: Session, steps: object) -> None:
         """Executa um atalho personalizado (sequencia de teclas/texto).
@@ -3838,6 +3955,7 @@ class Server:
         stream_task: asyncio.Task | None = None
         cursor_task: asyncio.Task | None = None
         stats_task: asyncio.Task | None = None
+        input_watch_task: asyncio.Task | None = None
         # Energia: a sessao segura a suspensao/monitor acordado. A flag garante
         # que o `allow_sleep` case com o `keep_awake` mesmo se a abertura falhar
         # no meio.
@@ -4115,6 +4233,8 @@ class Server:
             clip_task = asyncio.create_task(self.clip_loop(conn, session))
             cursor_task = asyncio.create_task(self.cursor_loop(conn, session))
             stats_task = asyncio.create_task(self.stats_loop(conn, session))
+            session.input_seen_at = time.monotonic()
+            input_watch_task = asyncio.create_task(self.input_watchdog(session))
             await self.input_loop(conn, session)
 
         except asyncio.IncompleteReadError:
@@ -4163,7 +4283,16 @@ class Server:
                     await stats_task
                 except BaseException:
                     pass
+            if input_watch_task is not None:
+                input_watch_task.cancel()
+                try:
+                    await input_watch_task
+                except BaseException:
+                    pass
             if session is not None:
+                # Queda de conexao (FIM/RST/erro): nada que esta sessao prendeu
+                # pode continuar pressionado no PC.
+                await self.release_session_inputs(session)
                 session.audio = False
                 if session.audio_task is not None:
                     session.audio_task.cancel()

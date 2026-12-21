@@ -99,6 +99,18 @@ _EXTENDED_VKS = {
 }
 
 
+def key_name(value: object) -> str | None:
+    """Normaliza um nome de tecla aceito (tabela VK ou letra/digito ASCII)."""
+    if not isinstance(value, str):
+        return None
+    key = value.strip().lower()
+    if key in VK:
+        return key
+    if len(key) == 1 and (("a" <= key <= "z") or ("0" <= key <= "9")):
+        return key
+    return None
+
+
 # ---------------------------------------------------------------- estruturas
 
 class MOUSEINPUT(ctypes.Structure):
@@ -304,7 +316,19 @@ class Mouse:
         }.get((btn, down))
         if flags is None:
             return
+        if down:
+            self._buttons.add(btn)
+        else:
+            self._buttons.discard(btn)
         _send([_mouse(flags)])
+
+    def release_all(self) -> None:
+        """Solta qualquer botao que este objeto tenha deixado pressionado."""
+        for btn in list(self._buttons):
+            try:
+                self.button(btn, False)
+            except OSError:
+                pass
 
     def click(self, btn: str = "left") -> None:
         self.button(btn, True)
@@ -340,6 +364,34 @@ class Keyboard:
             if "A" <= ch <= "Z" or "0" <= ch <= "9":
                 return ord(ch)
         return None
+
+    def key_down(self, key: str) -> bool:
+        """Pressiona e mantem a tecla (para analogico/acoes de segurar)."""
+        name = key_name(key)
+        vk = self._vk(name) if name is not None else None
+        if name is None or vk is None:
+            return False
+        self._held.add(name)
+        _send([_key(vk, False)])
+        return True
+
+    def key_up(self, key: str) -> bool:
+        """Solta uma tecla pressionada por `key_down` (ou por engano)."""
+        name = key_name(key)
+        vk = self._vk(name) if name is not None else None
+        if name is None or vk is None:
+            return False
+        self._held.discard(name)
+        _send([_key(vk, True)])
+        return True
+
+    def release_all(self) -> None:
+        """Solta todas as teclas que este objeto mantem pressionadas."""
+        for name in list(self._held):
+            try:
+                self.key_up(name)
+            except OSError:
+                pass
 
     def tap(self, key: str, mods: list[str] | None = None) -> None:
         vk = self._vk(key)

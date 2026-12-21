@@ -564,6 +564,12 @@ class AgentDesktop:
                 mouse.scroll(float(evento.get("dy", 0)), float(evento.get("dx", 0)))
         elif tipo == "k":
             wininput.Keyboard().tap(str(evento["key"]), list(evento.get("mods") or []))
+        elif tipo == "kh":
+            teclado = wininput.Keyboard()
+            if evento.get("down"):
+                teclado.key_down(str(evento["key"]))
+            else:
+                teclado.key_up(str(evento["key"]))
         elif tipo == "kt":
             wininput.Keyboard().type_text(str(evento["text"]))
         else:

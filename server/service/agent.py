@@ -35,7 +35,17 @@ SYSTEM_SID = "S-1-5-18"
 SERVICE_CLIENT = "PoltergeistService.exe"
 # Eventos que podem aprovar/decidir algo no UAC. Movimento do mouse fica de
 # fora (o app manda dezenas por segundo e ele nao aprova nada sozinho).
-UAC_ACTION_KINDS = frozenset({"b", "c", "k", "kt", "s"})
+UAC_ACTION_KINDS = frozenset({"b", "c", "k", "kt", "s", "kh"})
+
+
+def is_release_event(evento: dict) -> bool:
+    """Soltar tecla/botao nunca pode ser barrado (evita tecla presa)."""
+    tipo = str(evento.get("t", ""))
+    if tipo == "kh":
+        return not bool(evento.get("down"))
+    if tipo == "b":
+        return not bool(evento.get("down"))
+    return False
 UAC_ACTIONS_PER_SECOND = 8.0
 UAC_ACTION_BURST = 8.0
 
@@ -111,6 +121,44 @@ class AgentSession:
         self._uac_seen_tokens: set[str] = set()
         self._uac_decide_limiter = InputLimiter(rate=2.0, burst=2.0)
         self._last_uac_token = ""
+        self._held_keys: set[str] = set()
+        self._held_buttons: set[str] = set()
+
+    def release_inputs(self) -> None:
+        """Solta tudo o que esta sessao deixou pressionado (fim de sessao/erro).
+
+        Melhor esforco: se o desktop seguro ja' sumiu, a injecao e' recusada pelo
+        backend, mas tentar nunca pode derrubar o encerramento do agente.
+        """
+        chaves = list(self._held_keys)
+        botoes = list(self._held_buttons)
+        self._held_keys.clear()
+        self._held_buttons.clear()
+        for key in chaves:
+            try:
+                self.backend.inject({"t": "kh", "key": key, "down": False})
+            except Exception as exc:  # noqa: BLE001 - encerramento seguro
+                self._audit("UAC/agente: falha ao soltar tecla %s: %s", key, exc)
+        for btn in botoes:
+            try:
+                self.backend.inject({"t": "b", "btn": btn, "down": False})
+            except Exception as exc:  # noqa: BLE001 - encerramento seguro
+                self._audit("UAC/agente: falha ao soltar botao %s: %s", btn, exc)
+
+    def _track_held(self, evento: dict) -> None:
+        tipo = str(evento.get("t", ""))
+        if tipo == "kh":
+            chave = str(evento.get("key", ""))
+            if evento.get("down"):
+                self._held_keys.add(chave)
+            else:
+                self._held_keys.discard(chave)
+        elif tipo == "b":
+            btn = str(evento.get("btn", "left"))
+            if evento.get("down"):
+                self._held_buttons.add(btn)
+            else:
+                self._held_buttons.discard(btn)
 
     def _current_cfg(self) -> service_config.ServiceConfig:
         if self._cfg_provider is not None:
@@ -150,6 +198,7 @@ class AgentSession:
             return framing.PONG, protocol.pong(ts)
         if mtype == framing.STOP:
             self.closed = True
+            self.release_inputs()
             return None
         if mtype == framing.DESKTOP:
             try:
@@ -227,7 +276,13 @@ class AgentSession:
                 "denied", "entrada nao permitida neste desktop/interruptor"
             )
         tipo = str(evento.get("t", ""))
-        if uac and tipo in UAC_ACTION_KINDS and not self._uac_limiter.allow():
+        soltando = is_release_event(evento)
+        if (
+            uac
+            and tipo in UAC_ACTION_KINDS
+            and not soltando
+            and not self._uac_limiter.allow()
+        ):
             self._audit(
                 "UAC: limite de entrada atingido (t=%s pid=%s imagem=%s)",
                 tipo,
@@ -241,6 +296,7 @@ class AgentSession:
             self.backend.inject(evento)
         except desktop.DesktopError as exc:
             return framing.ERROR, protocol.error(exc.code, exc.message)
+        self._track_held(evento)
         if uac:
             self._audit_uac(evento, estado)
         return framing.INPUT_ACK, protocol.input_ack(True)
@@ -370,6 +426,12 @@ class AgentSession:
                 evento.get("key"),
                 evento.get("mods"),
             )
+        elif tipo == "kh":
+            self.log.info(
+                "UAC: entrada aceita t=kh tecla=%s down=%s",
+                evento.get("key"),
+                evento.get("down"),
+            )
         elif tipo in ("b", "c"):
             self.log.info(
                 "UAC: entrada aceita t=%s botao=%s",
@@ -470,26 +532,35 @@ def _serve_client(conn, session, backend, install, log, stop) -> bool:
         cfg_provider=service_config.load,
         log=log,
     )
-    mtype, payload = conn.recv_message(timeout_ms=HANDSHAKE_TIMEOUT_MS)
-    resposta = sessao.handle(mtype, payload)
-    if resposta is not None:
-        conn.send_message(*resposta)
-    while not sessao.closed and not stop.is_set():
-        try:
-            mtype, payload = conn.recv_message(timeout_ms=IDLE_TIMEOUT_MS)
-        except PipeTimeout:
-            log.info("agente: broker ocioso; encerrando")
-            return True
+    try:
+        mtype, payload = conn.recv_message(timeout_ms=HANDSHAKE_TIMEOUT_MS)
         resposta = sessao.handle(mtype, payload)
-        if resposta is None:
-            return True
-        try:
+        if resposta is not None:
             conn.send_message(*resposta)
-        except PipeError:
-            raise
-        if resposta[0] == framing.ERROR:
-            log.info("agente recusou tipo=%s: %s", mtype, protocol.parse_error(resposta[1])["code"])
-    return True
+        while not sessao.closed and not stop.is_set():
+            try:
+                mtype, payload = conn.recv_message(timeout_ms=IDLE_TIMEOUT_MS)
+            except PipeTimeout:
+                log.info("agente: broker ocioso; encerrando")
+                return True
+            resposta = sessao.handle(mtype, payload)
+            if resposta is None:
+                return True
+            try:
+                conn.send_message(*resposta)
+            except PipeError:
+                raise
+            if resposta[0] == framing.ERROR:
+                log.info(
+                    "agente recusou tipo=%s: %s",
+                    mtype,
+                    protocol.parse_error(resposta[1])["code"],
+                )
+        return True
+    finally:
+        # Qualquer saida (STOP, pipe quebrado, timeout, erro) solta o que ficou
+        # pressionado pelo app, mesmo que o servidor nao consiga mandar o up.
+        sessao.release_inputs()
 
 
 def _agent_logger() -> logging.Logger:

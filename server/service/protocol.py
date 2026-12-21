@@ -261,7 +261,7 @@ def parse_frame(payload: bytes) -> dict[str, Any]:
 
 # ---------------------------------------------------------------- entrada
 
-INPUT_KINDS = frozenset({"m", "mr", "b", "c", "s", "k", "kt"})
+INPUT_KINDS = frozenset({"m", "mr", "b", "c", "s", "k", "kt", "kh"})
 BUTTONS = frozenset({"left", "right", "middle"})
 KEYS = frozenset(
     {
@@ -333,6 +333,10 @@ def parse_input(payload: bytes) -> dict[str, Any]:
         if not isinstance(mods, list) or len(mods) > 4:
             raise ProtocolError("bad_input", "modificadores invalidos")
         evento["mods"] = [_key(m) for m in mods]
+    elif kind == "kh":
+        # Tecla mantida pressionada (gamepad/analogico). `down=False` solta.
+        evento["key"] = _key(obj.get("key"))
+        evento["down"] = _bool(obj, "down")
     elif kind == "kt":
         texto = obj.get("text")
         if not isinstance(texto, str):
