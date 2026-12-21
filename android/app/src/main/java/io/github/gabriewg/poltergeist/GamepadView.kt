@@ -39,6 +39,13 @@ class GamepadView @JvmOverloads constructor(
     /** Recebe botoes do mouse segurados pelo gamepad (`b`). */
     var buttonSink: ((String, Boolean) -> Unit)? = null
 
+    /**
+     * Mira (Fase 2): direcao unitaria (ux, uy) no espaco da tela do celular,
+     * calculada arrastando o dedo que segura um botao de mouse (Ataque,
+     * Especial). O `MainActivity` transforma em posicao absoluta do cursor.
+     */
+    var aimSink: ((Float, Float) -> Unit)? = null
+
     var profile: GamepadProfile = GamepadStore.hades()
         set(value) {
             releaseAllInputs()
@@ -59,7 +66,10 @@ class GamepadView @JvmOverloads constructor(
         var holdRunnable: Runnable? = null
     }
 
-    private class PointerState(var kind: Int, var control: Control? = null)
+    private class PointerState(var kind: Int, var control: Control? = null) {
+        var ox = 0f
+        var oy = 0f
+    }
 
     private val controls = ArrayList<Control>()
 
@@ -85,6 +95,14 @@ class GamepadView @JvmOverloads constructor(
     private var hidePressed = false
     private var unit = 1f
     private val collapsedRect = RectF()
+
+    // Mira (Fase 2): anel discreto no ponto onde o dedo comecou o arrasto.
+    private var aimPointerId = -1
+    private var aimActive = false
+    private var aimOx = 0f
+    private var aimOy = 0f
+    private var aimKnobX = 0f
+    private var aimKnobY = 0f
 
     private var collapsed = false
 
@@ -139,6 +157,10 @@ class GamepadView @JvmOverloads constructor(
         knobX = 0f
         knobY = 0f
         hidePressed = false
+        // A mira nao tem tecla para soltar: o cursor fica onde estava; so' o
+        // arrasto e o anel somem.
+        aimPointerId = -1
+        aimActive = false
         invalidate()
     }
 
@@ -359,7 +381,10 @@ class GamepadView @JvmOverloads constructor(
         val c = hitControl(x, y)
         if (c != null) {
             if (!c.pressed) {
-                pointers[id] = PointerState(KIND_BUTTON, c)
+                val st = PointerState(KIND_BUTTON, c)
+                st.ox = x
+                st.oy = y
+                pointers[id] = st
                 pressControl(c)
             }
             return true
@@ -389,8 +414,30 @@ class GamepadView @JvmOverloads constructor(
                 KIND_STICK -> if (id == stickPointerId) updateStick(x, y)
                 KIND_BUTTON -> {
                     val c = st.control ?: continue
-                    // Dedo saiu do botao: solta na hora (sem esperar levantar).
-                    if (c.pressed && hypot(x - c.cx, y - c.cy) > c.hit) {
+                    if (c.pressed && c.spec.type == "mouse") {
+                        // Mira (Fase 2): arrastar o dedo que segura Ataque/Especial
+                        // vira a mira. O botao continua pressionado enquanto o dedo
+                        // estiver na tela (solta ao levantar, esconder ou cair).
+                        val dx = x - st.ox
+                        val dy = y - st.oy
+                        val dist = hypot(dx, dy)
+                        if (dist >= dp(AIM_DEAD_DP)) {
+                            if (aimPointerId != id) {
+                                aimPointerId = id
+                                aimOx = st.ox
+                                aimOy = st.oy
+                                aimActive = true
+                            }
+                            val ux = dx / dist
+                            val uy = dy / dist
+                            val k = min(dist, dp(AIM_KNOB_DP))
+                            aimKnobX = aimOx + ux * k
+                            aimKnobY = aimOy + uy * k
+                            aimSink?.invoke(ux, uy)
+                            invalidate()
+                        }
+                    } else if (c.pressed && hypot(x - c.cx, y - c.cy) > c.hit) {
+                        // Dedo saiu do botao: solta na hora (sem esperar levantar).
                         releaseControl(c, allowTap = false)
                         st.kind = KIND_NONE
                         st.control = null
@@ -419,6 +466,13 @@ class GamepadView @JvmOverloads constructor(
                 val c = st.control ?: return
                 val inside = hypot(x - c.cx, y - c.cy) <= c.hit
                 releaseControl(c, allowTap = inside)
+                if (id == aimPointerId) {
+                    // Fim do arrasto: a mira fica na ultima direcao (o cursor
+                    // continua onde foi deixado); so' o anel some.
+                    aimPointerId = -1
+                    aimActive = false
+                    invalidate()
+                }
             }
             KIND_HIDE -> {
                 val inside = if (collapsed) hitCollapsed(x, y) else hitHide(x, y)
@@ -535,6 +589,24 @@ class GamepadView @JvmOverloads constructor(
         drawStick(canvas)
         for (c in controls) drawControl(canvas, c)
         drawHideButton(canvas)
+        drawAim(canvas)
+    }
+
+    /** Anel discreto da mira: origem do arrasto, linha e knob na direcao. */
+    private fun drawAim(canvas: Canvas) {
+        if (!aimActive) return
+        strokePaint.strokeWidth = dp(1.4f)
+        strokePaint.color = COL_ACCENT_FAINT
+        canvas.drawCircle(aimOx, aimOy, dp(AIM_RING_DP), strokePaint)
+        strokePaint.strokeWidth = dp(2.2f)
+        strokePaint.color = COL_ACCENT_SOFT
+        canvas.drawLine(aimOx, aimOy, aimKnobX, aimKnobY, strokePaint)
+        val kr = dp(AIM_KNOB_R_DP)
+        fillPaint.color = COL_PANEL_PRESSED
+        canvas.drawCircle(aimKnobX, aimKnobY, kr, fillPaint)
+        strokePaint.strokeWidth = dp(2f)
+        strokePaint.color = COL_ACCENT_BRIGHT
+        canvas.drawCircle(aimKnobX, aimKnobY, kr, strokePaint)
     }
 
     private fun dp(v: Float): Float = v * unit
@@ -709,6 +781,12 @@ class GamepadView @JvmOverloads constructor(
         private const val KIND_HIDE = 3
 
         private const val TAP_PULSE_MS = 55L
+
+        // Mira (Fase 2): zona morta para nao tremer a mira e raio do knob.
+        private const val AIM_DEAD_DP = 14f
+        private const val AIM_KNOB_DP = 52f
+        private const val AIM_RING_DP = 30f
+        private const val AIM_KNOB_R_DP = 9f
 
         private const val STICK_ENGAGE = 0.34f
         private const val STICK_RELEASE = 0.22f

@@ -73,6 +73,13 @@ class RemoteClient(
 
         /** RTT de ida e volta de um evento discreto (clique/tecla/rolagem). */
         fun onInputLatency(ms: Int) {}
+
+        /**
+         * Retangulo (x, y, largura, altura) da janela em primeiro plano no PC,
+         * normalizado para a captura (0..1). Usado pela mira do gamepad.
+         * Servidor antigo nao manda: o app mantem o centro da tela.
+         */
+        fun onForegroundRect(rect: FloatArray) {}
         fun onError(message: String)
         fun onClosed()
 
@@ -406,6 +413,14 @@ class RemoteClient(
                             val state = info.optString("state", "")
                             val timeout = info.optInt("timeout", 0)
                             post { listener?.onApproval(state, timeout) }
+                        }
+                        // Mira (Fase 2): janela do jogo pode mover/redimensionar.
+                        if (info.optString("t", "") == "fg") {
+                            val arr = info.optJSONArray("rect")
+                            if (arr != null && arr.length() >= 4) {
+                                val r = FloatArray(4) { arr.optDouble(it, 0.0).toFloat() }
+                                post { listener?.onForegroundRect(r) }
+                            }
                         }
                         val err = info.optString("error", "")
                         if (err.isNotEmpty()) {

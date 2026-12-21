@@ -61,7 +61,10 @@ data class GamepadProfile(
     val stickDown: String = "s",
     val stickLeft: String = "a",
     val stickRight: String = "d",
-    val buttons: List<GamepadButton> = emptyList()
+    val buttons: List<GamepadButton> = emptyList(),
+    // Mira (Fase 2): distancia do cursor a partir do centro da janela do jogo,
+    // como fracao da altura dela. Ajustavel pelo editor na Fase 3.
+    val aimDistance: Float = 0.30f
 ) {
     fun toJson(): JSONObject {
         val arr = JSONArray()
@@ -74,6 +77,7 @@ data class GamepadProfile(
                 .put("down", stickDown)
                 .put("left", stickLeft)
                 .put("right", stickRight))
+            .put("aim", JSONObject().put("distance", aimDistance.toDouble()))
             .put("buttons", arr)
     }
 
@@ -83,6 +87,7 @@ data class GamepadProfile(
             val name = o.optString("name", "")
             if (id.isEmpty() || name.isEmpty()) return null
             val stick = o.optJSONObject("stick")
+            val aim = o.optJSONObject("aim")
             val arr = o.optJSONArray("buttons") ?: JSONArray()
             val buttons = ArrayList<GamepadButton>(arr.length())
             for (i in 0 until arr.length()) {
@@ -96,7 +101,9 @@ data class GamepadProfile(
                 stickDown = stick?.optString("down", "s")?.takeIf { it.isNotEmpty() } ?: "s",
                 stickLeft = stick?.optString("left", "a")?.takeIf { it.isNotEmpty() } ?: "a",
                 stickRight = stick?.optString("right", "d")?.takeIf { it.isNotEmpty() } ?: "d",
-                buttons = buttons
+                buttons = buttons,
+                aimDistance = (aim?.optDouble("distance", 0.30) ?: 0.30)
+                    .toFloat().coerceIn(0.10f, 0.45f)
             )
         }
 

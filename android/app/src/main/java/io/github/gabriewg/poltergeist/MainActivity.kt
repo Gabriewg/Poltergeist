@@ -378,6 +378,9 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
     private var videoCodec = "h264"
     private var videoWidth = 0
     private var videoHeight = 0
+    // Mira do gamepad (Fase 2): janela em primeiro plano no PC, normalizada
+    // para a captura (x, y, largura, altura). Sem servidor novo, captura toda.
+    private var fgRect = floatArrayOf(0f, 0f, 1f, 1f)
     private var decoder: VideoDecoder? = null
     private var surfaceTexture: SurfaceTexture? = null
     private var pendingPair: Pairing.Info? = null
@@ -481,6 +484,7 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
             val c = client
             if (c != null && (!down || !uacInputBlocked())) c.button(btn, down)
         }
+        gamepadView.aimSink = { ux, uy -> aimAt(ux, uy) }
         updateGamepadLabel()
 
         // H.264/HEVC: o TextureView fica atras e recebe a mesma matriz de zoom/pan.
@@ -2087,6 +2091,19 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
                         prefs.getString("dns_" + profileKeys[profile], "").orEmpty()
                     }
                 )
+                // Mira (Fase 2): retangulo da janela do jogo; servidor antigo
+                // nao manda "fg" e fica valendo a captura inteira.
+                val fgArr = info.optJSONArray("fg")
+                if (fgArr != null && fgArr.length() >= 4) {
+                    applyForegroundRect(
+                        floatArrayOf(
+                            fgArr.optDouble(0, 0.0).toFloat(),
+                            fgArr.optDouble(1, 0.0).toFloat(),
+                            fgArr.optDouble(2, 1.0).toFloat(),
+                            fgArr.optDouble(3, 1.0).toFloat()
+                        )
+                    )
+                }
                 monitorCount = info.optInt("monitors", 1)
                 monitorIndex = info.optInt("monitor", 1)
                 monitorBtn.visibility = if (monitorCount > 1) View.VISIBLE else View.GONE
@@ -2187,6 +2204,11 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
             override fun onInputLatency(ms: Int) {
                 if (client !== c) return
                 inputLatencyMs = ms
+            }
+
+            override fun onForegroundRect(rect: FloatArray) {
+                if (client !== c) return
+                applyForegroundRect(rect)
             }
 
             override fun onWarning(
@@ -4275,6 +4297,51 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
                 if (key in sticky) R.drawable.bg_btn_on else R.drawable.bg_btn
             )
         }
+    }
+
+    // ------------------------------------------------------------ mira (Fase 2)
+
+    private fun applyForegroundRect(rect: FloatArray) {
+        if (rect.size < 4) return
+        val x = rect[0]
+        val y = rect[1]
+        val w = rect[2]
+        val h = rect[3]
+        // Ignora retangulo invalido/absurdo vindo de servidor antigo ou corrompido.
+        if (!(x.isFinite() && y.isFinite() && w.isFinite() && h.isFinite())) return
+        val cx = x.coerceIn(0f, 1f)
+        val cy = y.coerceIn(0f, 1f)
+        val cw = w.coerceAtMost(1f - cx)
+        val ch = h.coerceAtMost(1f - cy)
+        if (cw < 0.02f || ch < 0.02f) return
+        fgRect = floatArrayOf(cx, cy, cw, ch)
+    }
+
+    /**
+     * Mira do gamepad: direcao (ux, uy) unitaria no espaco da tela do celular.
+     * O cursor vai para centro da janela do jogo + direcao x distancia
+     * (fracao da altura da janela), usando o `m` absoluto ja' coalescido.
+     */
+    private fun aimAt(ux: Float, uy: Float) {
+        if (uacInputBlocked()) return
+        val c = client ?: return
+        val fg = fgRect
+        val fw = fg[2]
+        val fh = fg[3]
+        if (fw <= 0.02f || fh <= 0.02f) return
+        // Mesma proporcao da captura para a direcao nao "esticar" no eixo x.
+        val aspect = if (videoWidth > 0 && videoHeight > 0) {
+            videoHeight.toFloat() / videoWidth
+        } else {
+            9f / 16f
+        }
+        val dist = gamepadView.profile.aimDistance.coerceIn(0.10f, 0.45f)
+        val r = dist * fh
+        val cx = fg[0] + fw / 2f
+        val cy = fg[1] + fh / 2f
+        val nx = (cx + ux * r * aspect).coerceIn(fg[0] + 0.005f, fg[0] + fw - 0.005f)
+        val ny = (cy + uy * r).coerceIn(fg[1] + 0.005f, fg[1] + fh - 0.005f)
+        c.moveAbs(nx.coerceIn(0f, 1f), ny.coerceIn(0f, 1f))
     }
 
     // ------------------------------------------------------------ RemoteView.Listener
