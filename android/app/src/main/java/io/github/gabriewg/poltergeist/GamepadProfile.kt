@@ -6,10 +6,64 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
+ * Teclas aceitas pelo servidor (`wininput.VK` + letras/digitos ASCII) e botoes
+ * de mouse aceitos pelo protocolo. O editor da Fase 3 so' oferece estes nomes,
+ * entao nada que ele salva e' recusado pelo PC.
+ */
+object GamepadKeys {
+    val LETTERS: List<String> = ('a'..'z').map { it.toString() }
+    val DIGITS: List<String> = ('0'..'9').map { it.toString() }
+    val SPECIAL: List<String> = listOf(
+        "space", "esc", "tab", "enter", "backspace", "delete", "insert",
+        "home", "end", "pageup", "pagedown", "left", "up", "right", "down",
+        "shift", "ctrl", "alt", "capslock", "numlock", "printscreen", "win", "apps",
+        "f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "f10", "f11", "f12"
+    )
+    val ALL: List<String> = LETTERS + DIGITS + SPECIAL
+    val MOUSE: List<String> = listOf("left", "right", "middle")
+
+    fun normalize(value: String): String? {
+        val key = value.trim().lowercase()
+        return if (key in ALL) key else null
+    }
+
+    /** Nome amigavel para o seletor de teclas do editor. */
+    fun display(key: String): String = when (key) {
+        "space" -> "Espaço"
+        "esc" -> "Esc"
+        "tab" -> "Tab"
+        "enter" -> "Enter"
+        "backspace" -> "Backspace"
+        "delete" -> "Delete"
+        "insert" -> "Insert"
+        "home" -> "Home"
+        "end" -> "End"
+        "pageup" -> "Page Up"
+        "pagedown" -> "Page Down"
+        "left" -> "Seta esquerda"
+        "up" -> "Seta cima"
+        "right" -> "Seta direita"
+        "down" -> "Seta baixo"
+        "shift" -> "Shift"
+        "ctrl" -> "Ctrl"
+        "alt" -> "Alt"
+        "capslock" -> "Caps Lock"
+        "numlock" -> "Num Lock"
+        "printscreen" -> "Print Screen"
+        "win" -> "Win"
+        "apps" -> "Menu"
+        else -> key.uppercase()
+    }
+}
+
+/**
  * Um botao do gamepad de toque. O tipo define o evento nativo enviado ao PC:
  *  - "key":     segura a tecla [key] enquanto o dedo esta' no botao
  *  - "mouse":   segura o botao [mouse] ("left"/"right"/"middle")
  *  - "taphold": toque curto manda [key]; segurar por [holdMs] segura [holdKey]
+ *
+ * Fase 3: o editor do overlay pode mover (x/y normalizados na tela), redimensionar
+ * (scale sobre o raio padrao), renomear, remapear e ocultar (hidden) cada botao.
  */
 data class GamepadButton(
     val id: String,
@@ -18,7 +72,11 @@ data class GamepadButton(
     val key: String = "",
     val mouse: String = "",
     val holdKey: String = "",
-    val holdMs: Long = 400L
+    val holdMs: Long = 400L,
+    val x: Float? = null,
+    val y: Float? = null,
+    val scale: Float = 1f,
+    val hidden: Boolean = false
 ) {
     fun toJson(): JSONObject = JSONObject()
         .put("id", id)
@@ -31,6 +89,12 @@ data class GamepadButton(
                 put("holdKey", holdKey)
                 put("holdMs", holdMs)
             }
+            if (x != null && y != null) {
+                put("x", x.toDouble())
+                put("y", y.toDouble())
+            }
+            if (scale != 1f) put("scale", scale.toDouble())
+            if (hidden) put("hidden", true)
         }
 
     companion object {
@@ -40,20 +104,30 @@ data class GamepadButton(
             val type = o.optString("type", "")
             if (id.isEmpty() || label.isEmpty()) return null
             if (type != "key" && type != "mouse" && type != "taphold") return null
+            val px = if (o.has("x")) o.optDouble("x", Double.NaN) else Double.NaN
+            val py = if (o.has("y")) o.optDouble("y", Double.NaN) else Double.NaN
+            val hasPos = px.isFinite() && py.isFinite()
+            val rawScale = o.optDouble("scale", 1.0)
+            val scale = if (rawScale.isFinite()) rawScale.toFloat().coerceIn(0.5f, 2.0f) else 1f
+            val mouse = o.optString("mouse", "").trim().lowercase()
             return GamepadButton(
                 id = id,
                 label = label,
                 type = type,
-                key = o.optString("key", ""),
-                mouse = o.optString("mouse", ""),
-                holdKey = o.optString("holdKey", ""),
-                holdMs = o.optLong("holdMs", 400L).coerceIn(150L, 2000L)
+                key = GamepadKeys.normalize(o.optString("key", "")).orEmpty(),
+                mouse = if (mouse in GamepadKeys.MOUSE) mouse else "",
+                holdKey = GamepadKeys.normalize(o.optString("holdKey", "")).orEmpty(),
+                holdMs = o.optLong("holdMs", 400L).coerceIn(150L, 2000L),
+                x = if (hasPos) px.toFloat().coerceIn(0f, 1f) else null,
+                y = if (hasPos) py.toFloat().coerceIn(0f, 1f) else null,
+                scale = scale,
+                hidden = o.optBoolean("hidden", false)
             )
         }
     }
 }
 
-/** Perfil de controles de um jogo (formato JSON local; Fase 3 edita o mesmo). */
+/** Perfil de controles de um jogo (formato JSON local; a Fase 3 edita o mesmo). */
 data class GamepadProfile(
     val id: String,
     val name: String,
@@ -64,20 +138,32 @@ data class GamepadProfile(
     val buttons: List<GamepadButton> = emptyList(),
     // Mira (Fase 2): distancia do cursor a partir do centro da janela do jogo,
     // como fracao da altura dela. Ajustavel pelo editor na Fase 3.
-    val aimDistance: Float = 0.30f
+    val aimDistance: Float = 0.30f,
+    // Fase 3: posicao/tamanho do analogico e transparencia global do overlay.
+    val stickX: Float? = null,
+    val stickY: Float? = null,
+    val stickScale: Float = 1f,
+    val opacity: Float = 1f
 ) {
     fun toJson(): JSONObject {
         val arr = JSONArray()
         for (b in buttons) arr.put(b.toJson())
+        val stick = JSONObject()
+            .put("up", stickUp)
+            .put("down", stickDown)
+            .put("left", stickLeft)
+            .put("right", stickRight)
+        if (stickX != null && stickY != null) {
+            stick.put("x", stickX.toDouble())
+            stick.put("y", stickY.toDouble())
+        }
+        if (stickScale != 1f) stick.put("scale", stickScale.toDouble())
         return JSONObject()
             .put("id", id)
             .put("name", name)
-            .put("stick", JSONObject()
-                .put("up", stickUp)
-                .put("down", stickDown)
-                .put("left", stickLeft)
-                .put("right", stickRight))
+            .put("stick", stick)
             .put("aim", JSONObject().put("distance", aimDistance.toDouble()))
+            .put("opacity", opacity.toDouble())
             .put("buttons", arr)
     }
 
@@ -94,16 +180,34 @@ data class GamepadProfile(
                 val b = arr.optJSONObject(i)?.let { fromJsonButton(it) }
                 if (b != null) buttons.add(b)
             }
+            fun stickKey(field: String, fallback: String): String =
+                GamepadKeys.normalize(stick?.optString(field, "").orEmpty()) ?: fallback
+            val sx = if (stick?.has("x") == true) stick.optDouble("x", Double.NaN) else Double.NaN
+            val sy = if (stick?.has("y") == true) stick.optDouble("y", Double.NaN) else Double.NaN
+            val hasStickPos = sx.isFinite() && sy.isFinite()
+            val rawStickScale = stick?.optDouble("scale", 1.0) ?: 1.0
+            val stickScale = if (rawStickScale.isFinite()) {
+                rawStickScale.toFloat().coerceIn(0.6f, 1.6f)
+            } else {
+                1f
+            }
+            val rawAim = aim?.optDouble("distance", 0.30) ?: 0.30
+            val aimDistance = if (rawAim.isFinite()) rawAim.toFloat().coerceIn(0.10f, 0.45f) else 0.30f
+            val rawOpacity = o.optDouble("opacity", 1.0)
+            val opacity = if (rawOpacity.isFinite()) rawOpacity.toFloat().coerceIn(0.35f, 1f) else 1f
             return GamepadProfile(
                 id = id,
                 name = name,
-                stickUp = stick?.optString("up", "w")?.takeIf { it.isNotEmpty() } ?: "w",
-                stickDown = stick?.optString("down", "s")?.takeIf { it.isNotEmpty() } ?: "s",
-                stickLeft = stick?.optString("left", "a")?.takeIf { it.isNotEmpty() } ?: "a",
-                stickRight = stick?.optString("right", "d")?.takeIf { it.isNotEmpty() } ?: "d",
+                stickUp = stickKey("up", "w"),
+                stickDown = stickKey("down", "s"),
+                stickLeft = stickKey("left", "a"),
+                stickRight = stickKey("right", "d"),
                 buttons = buttons,
-                aimDistance = (aim?.optDouble("distance", 0.30) ?: 0.30)
-                    .toFloat().coerceIn(0.10f, 0.45f)
+                aimDistance = aimDistance,
+                stickX = if (hasStickPos) sx.toFloat().coerceIn(0f, 1f) else null,
+                stickY = if (hasStickPos) sy.toFloat().coerceIn(0f, 1f) else null,
+                stickScale = stickScale,
+                opacity = opacity
             )
         }
 
@@ -169,7 +273,7 @@ object GamepadStore {
             ?: hades()
     }
 
-    /** Grava um perfil (usado agora para persistir o Hades e na Fase 3 pelo editor). */
+    /** Grava um perfil (Hades embutido ou editado no overlay da Fase 3). */
     fun save(prefs: SharedPreferences, profile: GamepadProfile, activate: Boolean = false) {
         val all = profiles(prefs)
         all[profile.id] = profile

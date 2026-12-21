@@ -372,12 +372,49 @@ def teste_mira() -> None:
     )
 
 
+def teste_editor_chaves() -> None:
+    print("6) editor (Fase 3): teclas oferecidas pelo app sao aceitas pelo servidor")
+    import re
+    from pathlib import Path
+
+    fonte = (
+        Path(__file__).resolve().parent.parent
+        / "android" / "app" / "src" / "main" / "java"
+        / "io" / "github" / "gabriewg" / "poltergeist" / "GamepadProfile.kt"
+    )
+    texto = fonte.read_text(encoding="utf-8")
+    bloco = texto.split("val SPECIAL: List<String> = listOf(", 1)[1].split(")", 1)[0]
+    especiais = re.findall(r'"([a-z0-9]+)"', bloco)
+    check("SPECIAL nao esta vazio", len(especiais) >= 30)
+    check(
+        "toda tecla especial do app existe no servidor",
+        all(wininput.key_name(k) == k for k in especiais),
+    )
+    check(
+        "letras e digitos do app existem no servidor",
+        all(wininput.key_name(k) == k for k in [*"abcdefghijklmnopqrstuvwxyz", *"0123456789"]),
+    )
+    bloco_mouse = texto.split("val MOUSE: List<String> = listOf(", 1)[1].split(")", 1)[0]
+    botoes = re.findall(r'"([a-z]+)"', bloco_mouse)
+    check("botoes de mouse do app", botoes == ["left", "right", "middle"])
+
+    hades = texto.split("fun hades()", 1)[1].split("private fun profiles", 1)[0]
+    chaves = re.findall(r'(?:key|holdKey|stickUp|stickDown|stickLeft|stickRight)\s*=\s*"([^"]+)"', hades)
+    check(
+        "mapeamento do Hades usa teclas validas",
+        len(chaves) >= 11 and all(wininput.key_name(k) == k for k in chaves),
+    )
+    mouse_hades = re.findall(r'mouse\s*=\s*"([^"]+)"', hades)
+    check("mapeamento do Hades usa botoes validos", mouse_hades == ["left", "right"])
+
+
 def main() -> int:
     asyncio.run(teste_normal())
     asyncio.run(teste_elevado())
     asyncio.run(teste_watchdog())
     teste_wininput()
     teste_mira()
+    teste_editor_chaves()
     if falhas:
         print(f"{falhas} teste(s) falharam")
         return 1

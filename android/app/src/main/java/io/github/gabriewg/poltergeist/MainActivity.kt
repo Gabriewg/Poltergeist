@@ -485,6 +485,11 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
             if (c != null && (!down || !uacInputBlocked())) c.button(btn, down)
         }
         gamepadView.aimSink = { ux, uy -> aimAt(ux, uy) }
+        // Fase 3: o editor do overlay grava no mesmo JSON do perfil do jogo.
+        gamepadView.saveSink = { edited ->
+            GamepadStore.save(prefs, edited, activate = true)
+            toast("Gamepad salvo (${edited.name})")
+        }
         updateGamepadLabel()
 
         // H.264/HEVC: o TextureView fica atras e recebe a mesma matriz de zoom/pan.
