@@ -65,6 +65,8 @@
     <string name="quality_medium">Qualidade: Média</string>
     <string name="monitor_one">Monitor 1</string>
     <string name="keys_shortcuts">Teclas de atalho</string>
+    <string name="gamepad_on">Gamepad: ligado</string>
+    <string name="gamepad_off">Gamepad: desligado</string>
     <string name="clipboard">Área de transferência</string>
     <string name="audio_off">Som do PC: desligado</string>
     <string name="display_off">Apagar tela do PC</string>

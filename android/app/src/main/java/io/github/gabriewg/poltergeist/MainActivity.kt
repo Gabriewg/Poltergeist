@@ -174,6 +174,9 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
     private lateinit var profileHomeBtn: TextView
     private lateinit var profileAwayBtn: TextView
 
+    private lateinit var gamepadView: GamepadView
+    private lateinit var gamepadBtn: TextView
+    private var gamepadOn = true
     private lateinit var remoteView: RemoteView
     private lateinit var videoSurface: TextureView
     private lateinit var topBar: View
@@ -465,6 +468,21 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
         remoteView.mode = prefs.getInt("mode", RemoteView.MODE_ABS)
         updateModeLabel()
 
+        // Gamepad de toque (Fase 1): perfil local (Hades embutido) e eventos
+        // nativos `kh`/`b` pela mesma conexao do servidor.
+        GamepadStore.ensureDefaults(prefs)
+        gamepadOn = GamepadStore.isEnabled(prefs)
+        gamepadView.profile = GamepadStore.active(prefs)
+        gamepadView.keySink = { key, down ->
+            val c = client
+            if (c != null && (!down || !uacInputBlocked())) c.keyHold(key, down)
+        }
+        gamepadView.buttonSink = { btn, down ->
+            val c = client
+            if (c != null && (!down || !uacInputBlocked())) c.button(btn, down)
+        }
+        updateGamepadLabel()
+
         // H.264/HEVC: o TextureView fica atras e recebe a mesma matriz de zoom/pan.
         h264Supported = VideoDecoder.isSupported(VideoDecoder.CODEC_H264)
         hevcSupported = VideoDecoder.isSupported(VideoDecoder.CODEC_HEVC)
@@ -513,6 +531,10 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
         keysBtn.setOnClickListener {
             closeMenus()
             toggleKeysPanel()
+        }
+        gamepadBtn.setOnClickListener {
+            closeMenus()
+            toggleGamepad()
         }
         qualityBtn.setOnClickListener { cycleQuality() }
         latencyBtn.setOnClickListener { toggleLowLatency() }
@@ -637,6 +659,8 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
         hideBtn = findViewById(R.id.hideBtn)
         keysPanel = findViewById(R.id.keysPanel)
         keysRow = findViewById(R.id.keysRow)
+        gamepadView = findViewById(R.id.gamepadView)
+        gamepadBtn = findViewById(R.id.gamepadBtn)
         kbInput = findViewById(R.id.kbInput)
         filesBtn = findViewById(R.id.filesBtn)
         pastaBtn = findViewById(R.id.pastaBtn)
@@ -784,6 +808,7 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
         bioPrompt?.cancelAuthentication()
         bioPrompt = null
         bioBusy = false
+        releaseGamepadInputs()
         client?.stop()
         client = null
         decoder?.stop()
@@ -794,6 +819,8 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
     override fun onPause() {
         saveProfile()
         resumed = false
+        // Minimizou/saiu do app: nada do gamepad pode ficar preso no PC.
+        releaseGamepadInputs()
         // Fora da tela, o pedido de UAC tambem vira notificacao: ele expira
         // sozinho em cerca de dois minutos.
         if (uacPromptActive) notifyUac(uacControl)
@@ -2169,6 +2196,7 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
                 uac: Boolean
             ) {
                 if (client !== c) return
+                if (kind == "secure_desktop" && uac) gamepadView.releaseAllInputs()
                 if (!on) {
                     // Tela normalizada. O servidor manda `warn` vazio ao limpar
                     // o aviso, entao qualquer confirmacao pendente perde a
@@ -2512,6 +2540,31 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
         dataSaverSupported = false
         updateDataSaverLabel()
         hideFilesPanel()
+        if (::gamepadView.isInitialized) {
+            gamepadView.resetUi()
+            gamepadView.visibility = if (gamepadOn && connected) View.VISIBLE else View.GONE
+        }
+        updateGamepadLabel()
+    }
+
+    /** Solta tudo o que o gamepad segurou (teclas/botoes) antes de pausar ou cair. */
+    private fun releaseGamepadInputs() {
+        if (::gamepadView.isInitialized) gamepadView.releaseAllInputs()
+        client?.releaseInputs()
+    }
+
+    private fun toggleGamepad() {
+        gamepadOn = !gamepadOn
+        GamepadStore.setEnabled(prefs, gamepadOn)
+        gamepadView.releaseAllInputs()
+        gamepadView.visibility = if (gamepadOn && connected) View.VISIBLE else View.GONE
+        updateGamepadLabel()
+    }
+
+    private fun updateGamepadLabel() {
+        if (::gamepadBtn.isInitialized) {
+            gamepadBtn.text = getString(if (gamepadOn) R.string.gamepad_on else R.string.gamepad_off)
+        }
     }
 
     /**
@@ -2555,6 +2608,7 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
         cancelRetry()
         stopApprovalCountdown()
         stopFiles()
+        releaseGamepadInputs()
         val c = client
         client = null
         c?.stop()
@@ -2657,6 +2711,7 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
         cancelRetry()
         stopApprovalCountdown()
         stopFiles()
+        releaseGamepadInputs()
         val c = client
         client = null
         c?.stop()

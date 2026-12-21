@@ -930,6 +930,19 @@ class RemoteClient(
     }
 
     /**
+     * Tecla fisica segurada/solta pelo gamepad (Fase 1). O PC segura a tecla
+     * ate' chegar o up, o `rel` ou o watchdog do servidor (sessao caiu).
+     */
+    fun keyHold(key: String, down: Boolean) {
+        sendInput("{\"t\":\"kh\",\"key\":\"$key\",\"down\":$down,\"ts\":${SystemClock.elapsedRealtime()}}")
+    }
+
+    /** Solta no PC tudo o que a sessao segurou (teclas e botoes do gamepad). */
+    fun releaseInputs() {
+        sendInput("{\"t\":\"rel\"}")
+    }
+
+    /**
      * Macro (atalho personalizado): a sequencia inteira vai em uma mensagem e
      * o PC executa os passos em ordem, sem o jitter da rede entre eles.
      */

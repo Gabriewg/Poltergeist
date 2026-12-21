@@ -442,6 +442,14 @@
             android:layout_width="match_parent"
             android:layout_height="match_parent" />
 
+        <!-- Gamepad de toque (Fase 1): fica sobre o video e abaixo das barras.
+             So' consome toques dentro dos controles; o resto vai ao RemoteView. -->
+        <io.github.gabriewg.poltergeist.GamepadView
+            android:id="@+id/gamepadView"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:visibility="gone" />
+
         <LinearLayout
             android:id="@+id/topBar"
             android:layout_width="match_parent"
@@ -883,6 +891,11 @@
                 android:id="@+id/keysBtn"
                 style="@style/MenuRow"
                 android:text="@string/keys_shortcuts" />
+
+            <TextView
+                android:id="@+id/gamepadBtn"
+                style="@style/MenuRow"
+                android:text="@string/gamepad_on" />
 
             <TextView
                 android:id="@+id/clipBtn"
