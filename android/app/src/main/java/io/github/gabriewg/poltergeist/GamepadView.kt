@@ -239,8 +239,12 @@ class GamepadView @JvmOverloads constructor(
                 } else if (c.holdArmed) {
                     c.holdArmed = false
                     if (allowTap && spec.key.isNotEmpty()) {
-                        keySink?.invoke(spec.key, true)
-                        keySink?.invoke(spec.key, false)
+                        // Pulso curto: tecla Down/Up coladas podem passar batido
+                        // em jogos que leem o teclado por frame. O keyUp e' adiado
+                        // e o releaseAllInputs ainda solta tudo na hora se preciso.
+                        val key = spec.key
+                        keyDown(key)
+                        postDelayed({ keyUp(key) }, TAP_PULSE_MS)
                     }
                 }
             }
@@ -703,6 +707,8 @@ class GamepadView @JvmOverloads constructor(
         private const val KIND_STICK = 1
         private const val KIND_BUTTON = 2
         private const val KIND_HIDE = 3
+
+        private const val TAP_PULSE_MS = 55L
 
         private const val STICK_ENGAGE = 0.34f
         private const val STICK_RELEASE = 0.22f

@@ -85,6 +85,7 @@ class FakeServer:
     secure = None
     _input_at = 0.0
     _stats_payload = server.Server._stats_payload
+    _input_ack = server.Server._input_ack
 
     def __init__(self) -> None:
         self.grabber = FakeGrabber()
