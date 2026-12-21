@@ -8,6 +8,7 @@ Nada aqui aceita caminho de arquivo, comando, shell ou URL.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from typing import Any
 
@@ -218,10 +219,28 @@ def parse_desktop_info(payload: bytes) -> dict[str, Any]:
 #
 # FRAME leva um quadro BGRA cru (o agente nao carrega codec de imagem). O
 # servidor codifica em JPEG antes de mandar ao celular. Cabecalho de 16 bytes:
-# [4 seq][2 w][2 h][8 ts] seguido de w*h*4 bytes.
+# [4 seq][2 w][2 h][8 ts] seguido de w*h*4 bytes. O campo `ts` (8 bytes) leva
+# o tag do pedido de UAC atual (ver `uac_frame_tag`); 0 = sem tag (agente
+# antigo), que o app trata como nao pertencente a nenhum pedido.
 
 FRAME_HEADER = 16
 FRAME_MAX_BYTES = framing.MAX_FRAME - FRAME_HEADER
+
+
+def uac_frame_tag(token: str) -> int:
+    """Tag de 64 bits nao nulo que amarra o quadro FRAME ao token do UAC.
+
+    Deterministico para o mesmo token; o app calcula o mesmo valor a partir do
+    token que recebeu em `uac_req`. `0` fica reservado para "sem tag".
+    """
+    texto = str(token or "")
+    if not texto:
+        return 0
+    resumo = hashlib.sha256(
+        ("poltergeist-uac-frame|" + texto).encode("utf-8")
+    ).digest()
+    tag = int.from_bytes(resumo[:8], "big")
+    return tag or 1
 
 
 def frame_header(seq: int, width: int, height: int, timestamp: int = 0) -> bytes:

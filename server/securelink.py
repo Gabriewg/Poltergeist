@@ -122,8 +122,13 @@ class SecureLink:
             raise SecureError(f"resposta inesperada do DESKTOP: {mtype:#x}")
         return protocol.parse_desktop_info(payload)
 
-    def capture(self, max_w: int, quality: int, fps: int = 8) -> bytes:
-        """Pede um quadro e devolve JPEG ja' codificado."""
+    def capture(self, max_w: int, quality: int, fps: int = 8) -> tuple[bytes, int]:
+        """Pede um quadro e devolve (JPEG, tag do pedido de UAC).
+
+        `tag` vem do campo `ts` do FRAME (0 = agente antigo/sem tag). O
+        servidor repassa o tag ao app; so' um quadro com o tag do pedido
+        atual habilita "Aprovar".
+        """
         with self._lock:
             self.conn.conn.send_message(
                 framing.CAPTURE, protocol.capture(max_w, quality, fps)
@@ -136,7 +141,8 @@ class SecureLink:
         if mtype != framing.FRAME:
             raise SecureError(f"resposta inesperada do CAPTURE: {mtype:#x}")
         quadro = protocol.parse_frame(payload)
-        return encode_jpeg(quadro["data"], quadro["w"], quadro["h"], quality)
+        jpeg = encode_jpeg(quadro["data"], quadro["w"], quadro["h"], quality)
+        return jpeg, int(quadro["ts"])
 
     def input(self, evento: dict[str, Any]) -> None:
         with self._lock:
@@ -494,7 +500,9 @@ class SecureManager:
             self._uac_at = 0.0
         return dict(resultado)
 
-    def capture(self, max_w: int, quality: int, fps: int = 8) -> bytes | None:
+    def capture(
+        self, max_w: int, quality: int, fps: int = 8
+    ) -> tuple[bytes, int] | None:
         with self._lock:
             link = self._link
             info = self._info

@@ -21,7 +21,7 @@ from pathlib import Path
 
 import wininput
 
-from . import uia
+from . import protocol, uia
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 gdi32 = ctypes.WinDLL("gdi32", use_last_error=True)
@@ -290,6 +290,10 @@ class AgentDesktop:
         self._uac_seen: dict[str, float] = {}
         self._uac_decisions: dict[str, int] = {}
         self._uac_last_decision = 0.0
+        # Cache curto do token do prompt atual para o tag por quadro
+        # (pid, hwnd, token, instante). TTL curto: se o prompt mudar, no pior
+        # caso o quadro sai com tag velho (sub-autoriza), nunca o contrario.
+        self._uac_tag_cache: tuple[int, int, str, float] | None = None
 
     # ---------------------------------------------------------- ciclo
 
@@ -349,6 +353,40 @@ class AgentDesktop:
         }
 
     # ---------------------------------------------------------- captura
+
+    def capture_tag(self) -> int:
+        """Tag do pedido de UAC atual, calculado ANTES de capturar o quadro.
+
+        O app so' libera "Aprovar" quando recebe um quadro com o mesmo tag do
+        pedido atual. Calcular antes da captura garante que uma troca de
+        prompt no meio do caminho so' sub-autoriza (tag velho na imagem nova),
+        nunca autoriza um pedido novo com a imagem do antigo.
+        """
+        dados = self.state()
+        if not dados.get("uac"):
+            return 0
+        pid = int(dados.get("pid") or 0)
+        hwnd = self._uac_hwnd()
+        if not hwnd:
+            return 0
+        agora = time.monotonic()
+        cache = self._uac_tag_cache
+        if (
+            cache is not None
+            and cache[0] == pid
+            and cache[1] == hwnd
+            and agora - cache[3] < 0.25
+        ):
+            token = cache[2]
+        else:
+            try:
+                janela = uia.read_window(hwnd)
+                resumo = uia.summarize(janela.title, janela.lines, janela.buttons)
+                token = uia.token_for(pid, hwnd, janela.title, resumo)
+            except uia.UiaError:
+                token = hashlib.sha256(f"{pid}|{hwnd}|fallback".encode()).hexdigest()[:16]
+            self._uac_tag_cache = (pid, hwnd, token, agora)
+        return protocol.uac_frame_tag(token)
 
     def capture(self, max_width: int = 1280) -> tuple[bytes, int, int]:
         dados = self.state()

@@ -155,6 +155,10 @@ MSG_AUDIO = 0x1C
 MSG_AUDIO_CFG = 0x1D
 MSG_STATS = 0x1E
 MSG_INPUT_ACK = 0x1F
+# Quadro JPEG da tela segura (UAC) com o tag do pedido atual:
+# `>HHQ` (cursor x, y, tag de 64 bits) + JPEG. So' vai para apps que anunciam
+# `secure_frame_tag` no HELLO; app antigo continua recebendo MSG_VIDEO.
+MSG_VIDEO_SECURE = 0x29
 
 DISCOVERY_PORT = 8766
 DISCOVERY_MAGIC = b"POLTERGEIST_DISCOVER"
@@ -914,6 +918,28 @@ class Grabber:
             task.cancel()
         self.set_feeder_notify(None)
         await self.stop_h264_feeder()
+
+    async def release_capture_objects(self) -> None:
+        """Fecha camera/mss do pool quando ninguem mais usa video.
+
+        Roda no `_pool` (mesma thread que criou os objetos). Se a thread do
+        H.264 ainda for a dona deles, nao toca em nada: o `finally` dela solta.
+        """
+        loop = asyncio.get_running_loop()
+        await loop.run_in_executor(self._pool, self._release_pool_objects)
+
+    def _release_pool_objects(self) -> None:
+        with self._feeder_lock:
+            thread = self._feeder
+            if (
+                self._cap_owner == "feeder"
+                and thread is not None
+                and thread.is_alive()
+            ):
+                return
+            if self._cap_owner == "feeder":
+                self._cap_owner = None
+        self._release_capture_objects()
 
     def _release_capture_objects(self, gen: int | None = None) -> None:
         """Fecha camera e mss na thread atual (deve ser a dona deles).
@@ -1688,7 +1714,11 @@ class Session:
     quality: int = 70
     fps: int = 30
     monitor: int = 1
-    video: str = "jpeg"          # "h264", "hevc" ou "jpeg"
+    video: str = "jpeg"          # "h264", "hevc", "jpeg" ou "off" (so' touchpad)
+    video_pref: str = "jpeg"     # ultimo codec com video (volta ao sair do off)
+    secure_view: bool = False    # app pediu "Ver tela" do UAC no modo off
+    secure_tag: bool = False     # app entende MSG_VIDEO_SECURE (tag do UAC)
+    video_registered: bool = False  # conta em Server._video_users agora?
     video_offers: tuple[str, ...] = ()  # codecs anunciados pelo app no HELLO
     hevc_decode: bool = False    # aparelho decodifica HEVC (capacidade opcional)
     data_saver: bool = False     # app pediu HEVC ("economia de dados") no HELLO
@@ -1968,7 +1998,7 @@ class Server:
         # Canal de arquivos: socket proprio, com o proprio limite de banda.
         self.files = FileService(
             DEVICES_PATH.parent,
-            video_active=lambda: bool(self._sessions),
+            video_active=lambda: self._video_users > 0,
             notify=self._file_event,
         )
 
@@ -1985,6 +2015,11 @@ class Server:
         self._vigia: stallwatch.StallWatchdog | None = None
         self._sessions: dict[int, Session] = {}
         self._session_seq = 0
+        # Sessoes com video ativo (modo so' touchpad nao conta). Quando o
+        # contador zera, camera/mss do JPEG e o encoder sao liberados; uma
+        # sessao nova espera essa limpeza terminar antes de capturar.
+        self._video_users = 0
+        self._video_release_task: asyncio.Task | None = None
         # Conexoes autenticadas vivas (controle + canal de arquivos). Usado para
         # revogar um aparelho e encerrar a sessao aberta sem esperar o app sair.
         self._live: set[Conn] = set()
@@ -2035,6 +2070,64 @@ class Server:
     def _session_ended(self, key: int) -> None:
         self._sessions.pop(key, None)
         self._activity_changed()
+
+    # -------------------------------------------------------------- video off
+
+    async def _video_acquire(self) -> None:
+        """Registra um usuario de video e espera a limpeza pendente acabar."""
+        self._video_users += 1
+        task = self._video_release_task
+        if task is not None and not task.done():
+            try:
+                await asyncio.shield(task)
+            except asyncio.CancelledError:
+                # Cancelado esperando a limpeza: desfaz a contagem. Se era o
+                # unico usuario, a limpeza em andamento continua e termina.
+                self._video_users = max(0, self._video_users - 1)
+                raise
+            except Exception:  # noqa: BLE001 - limpeza nunca derruba a sessao
+                pass
+
+    async def _session_video_on(self, session: Session) -> None:
+        if session.video_registered:
+            return
+        await self._video_acquire()
+        session.video_registered = True
+
+    async def _session_video_off(self, session: Session) -> None:
+        if not session.video_registered:
+            return
+        session.video_registered = False
+        self._video_users = max(0, self._video_users - 1)
+        if self._video_users == 0:
+            task = asyncio.create_task(self._release_video_resources())
+            self._video_release_task = task
+            task.add_done_callback(self._video_release_done)
+
+    def _video_release_done(self, task: asyncio.Task) -> None:
+        if self._video_release_task is task:
+            self._video_release_task = None
+        try:
+            task.result()
+        except BaseException:  # noqa: BLE001 - cancelado/erro na limpeza
+            pass
+
+    async def _release_video_resources(self) -> None:
+        """Ultima sessao com video saiu: solta feeder, encoder e camera/mss."""
+        try:
+            await self.grabber.stop_feeder_now()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            await asyncio.wait_for(
+                asyncio.to_thread(self.grabber.invalidate_video), timeout=6.0
+            )
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            await self.grabber.release_capture_objects()
+        except Exception:  # noqa: BLE001
+            pass
 
     # -------------------------------------------------------------- confianca
 
@@ -2599,6 +2692,9 @@ class Server:
             "tls": self.tls_enabled,
             "codec": session.video,
             "encoder": _selected_encoder(self, session.video) or "",
+            # Modo so' touchpad (Fase 1): o servidor entende `video:"off"`.
+            # App novo usa para detectar servidor antigo (ausencia = nao).
+            "video_off_ok": True,
             # App novo so' habilita "Economia de dados" (HEVC) se o PC tiver
             # encoder HEVC por hardware e o aparelho decodificar HEVC. App
             # antigo ignora as chaves; servidor antigo nao as manda.
@@ -2781,7 +2877,16 @@ class Server:
             # UAC: o quadro vem do agente em JPEG, mesmo que o app tenha
             # escolhido H.264/HEVC. Ao voltar ao desktop normal, o codec
             # preferido e' retomado (o encoder recebe um keyframe novo).
-            if self.secure is not None and self.secure.video_active():
+            secure_active = self.secure is not None and self.secure.video_active()
+            if session.video == "off":
+                # So' touchpad: nenhuma captura/encode/envio de video normal.
+                # O UAC so' aparece se o app pedir "Ver tela" (secure_view).
+                if secure_active and session.secure_view:
+                    await self._stream_jpeg(conn, session, force_secure=True)
+                    continue
+                await self._stream_off(conn, session)
+                continue
+            if secure_active:
                 await self._stream_jpeg(conn, session, force_secure=True)
                 continue
             codec = session.video
@@ -2843,6 +2948,32 @@ class Server:
         except Exception:  # noqa: BLE001 - o video nao pode parar por isso
             pass
 
+    async def _stream_off(self, conn: Conn, session: Session) -> None:
+        """Modo so' touchpad: mantem avisos/entrada sem capturar nem enviar video.
+
+        Nao toca no grabber. Fica de olho no pedido de "Ver tela" do UAC
+        (`secure_view`) para o dispatcher chamar o caminho da tela segura, e
+        limpa o pedido quando o aviso de tela protegida some.
+        """
+        warning_seq = -1
+        # Primeiro laco sempre manda o estado do aviso (reconexao/entrada no
+        # modo): o app precisa saber se ha UAC pendente.
+        warning_sent = True
+        while session.video == "off":
+            if (
+                session.secure_view
+                and self.secure is not None
+                and self.secure.video_active()
+            ):
+                return
+            if session.secure_view and self._warning != "secure_desktop":
+                # UAC terminou: volta ao off e esquece o "Ver tela".
+                session.secure_view = False
+            warning_seq, warning_sent = await self._send_warning(
+                conn, warning_seq, warning_sent
+            )
+            await asyncio.sleep(0.05)
+
     async def _stream_jpeg(
         self, conn: Conn, session: Session, *, force_secure: bool = False
     ) -> None:
@@ -2859,17 +2990,27 @@ class Server:
         # seja "sem aviso"): numa reconexao/volta do UAC o app precisa saber
         # que a tela normalizou para fechar banner e confirmacao pendentes.
         warning_sent = True
-        # Quadro anterior do UAC (para nao reenviar imagem parada) e controle
-        # de log de falha do caminho privilegiado.
-        last_secure: bytes | None = None
+        # Quadro anterior do UAC (JPEG + tag do pedido, para nao reenviar
+        # imagem parada) e controle de log de falha do caminho privilegiado.
+        last_secure: tuple[bytes, int] | None = None
         secure_fail_at = 0.0
         secure_frame_at = time.perf_counter()
+        secure_tag = 0
 
         while True:
             if force_secure and not (
                 self.secure is not None and self.secure.video_active()
             ):
                 # O UAC terminou: o dispatcher retoma o codec preferido.
+                return
+            if not force_secure and session.video == "off":
+                return
+            if (
+                force_secure
+                and session.video == "off"
+                and not session.secure_view
+            ):
+                # O app desligou o "Ver tela": volta para o modo off.
                 return
             if not force_secure and session.video in ("h264", "hevc") and (
                 _selected_encoder(self, session.video) is not None
@@ -2899,11 +3040,15 @@ class Server:
                 log("rede recuperada")
 
             secure = bool(self.secure is not None and self.secure.video_active())
+            if force_secure and not secure:
+                # UAC terminou entre a checagem e a captura: nunca cai na
+                # captura normal do desktop (principalmente no modo off).
+                return
             if secure:
                 # UAC: o agente (SYSTEM) captura o desktop seguro e manda BGRA
                 # cru; aqui so' codificamos em JPEG, fora do processo privilegiado.
                 try:
-                    jpeg = await asyncio.wait_for(
+                    res = await asyncio.wait_for(
                         asyncio.to_thread(
                             self.secure.capture,
                             session.width,
@@ -2919,18 +3064,23 @@ class Server:
                         secure_fail_at = time.perf_counter()
                         log("captura do UAC travou; soltando o link da tela segura")
                     await self._drop_secure_link()
-                    jpeg = None
+                    res = None
                 except Exception as exc:  # noqa: BLE001
                     if time.perf_counter() - secure_fail_at >= 5.0:
                         secure_fail_at = time.perf_counter()
                         log(f"captura do UAC falhou: {exc}")
                     self.secure.invalidate()
-                    jpeg = None
-                if jpeg is not None:
-                    changed = jpeg != last_secure
-                    last_secure = jpeg
+                    res = None
+                if res is not None:
+                    jpeg, secure_tag = res
+                    # O tag faz parte da comparacao: um prompt novo com a
+                    # mesma imagem ainda precisa ser reenviado para o app.
+                    changed = (jpeg, secure_tag) != last_secure
+                    last_secure = (jpeg, secure_tag)
                     secure_frame_at = time.perf_counter()
                 else:
+                    jpeg = None
+                    secure_tag = 0
                     changed = False
                     # Nenhum quadro da tela segura durante todo esse tempo:
                     # o desktop ja' voltou mas o link ficou preso.
@@ -2954,6 +3104,7 @@ class Server:
                 except TimeoutError:
                     jpeg, changed = None, False
                 last_secure = None
+                secure_tag = 0
                 bbox = self.grabber.bbox
             now = time.perf_counter()
             nx, ny = self._cursor_norm(bbox)
@@ -2968,9 +3119,21 @@ class Server:
                 last_cursor = (nx, ny)
 
             if jpeg is not None and (changed or now - last_sent >= KEEPALIVE):
-                await conn.send(MSG_VIDEO, struct.pack(">HH", nx, ny) + jpeg, drain=drain)
-                session.stat_frames += 1
-                session.stat_bytes += len(jpeg)
+                if secure and session.secure_tag:
+                    await conn.send(
+                        MSG_VIDEO_SECURE,
+                        struct.pack(">HHQ", nx, ny, secure_tag) + jpeg,
+                        drain=drain,
+                    )
+                else:
+                    await conn.send(
+                        MSG_VIDEO, struct.pack(">HH", nx, ny) + jpeg, drain=drain
+                    )
+                if session.video != "off":
+                    # Modo so' touchpad reporta fps/kbps zerados no MSG_STATS;
+                    # quadros do UAC vistos em "Ver tela" nao contam como video.
+                    session.stat_frames += 1
+                    session.stat_bytes += len(jpeg)
                 last_sent = now
                 frames += 1
 
@@ -3374,6 +3537,13 @@ class Server:
             vw, vh = self._target_size(session, mon) if mon else (0, 0)
         except Exception:  # noqa: BLE001
             vw, vh = 0, 0
+        if session.video == "off":
+            # So' touchpad: nenhum video saindo (mesmo com "Ver tela" do UAC).
+            frames = 0
+            nbytes = 0
+            session.stat_encode_ms = 0.0
+            cap_ms = 0.0
+            grab_ms = 0.0
         return {
             "fps": round(frames / dt, 1),
             "target": session.fps,
@@ -3690,7 +3860,7 @@ class Server:
             novo_video = None
             if "video" in msg:
                 escolha = str(msg["video"]).strip().lower()
-                if escolha not in ("h264", "hevc", "jpeg"):
+                if escolha not in ("h264", "hevc", "jpeg", "off"):
                     escolha = ""
                 if escolha == "h264" and _selected_encoder(self, "h264") is None:
                     escolha = "jpeg"
@@ -3710,13 +3880,38 @@ class Server:
                         else "jpeg"
                     )
                 if escolha:
-                    if escolha == "hevc":
-                        session.data_saver = True
+                    if escolha == "off":
+                        # Modo so' touchpad: guarda o codec atual para voltar
+                        # nele sem reconectar e para de contar como video ativo.
+                        if session.video != "off":
+                            session.video_pref = session.video
+                            session.video = "off"
+                            session.secure_view = False
+                            novo_video = "off"
+                            await self._session_video_off(session)
                     else:
-                        session.data_saver = False
-                    if escolha != session.video:
-                        session.video = escolha
-                        novo_video = escolha
+                        if escolha == "hevc":
+                            session.data_saver = True
+                        else:
+                            session.data_saver = False
+                        if escolha != session.video:
+                            if session.video == "off":
+                                # Espera a limpeza dos objetos de captura
+                                # terminar antes de religar o video.
+                                await self._session_video_on(session)
+                            session.video = escolha
+                            session.video_pref = escolha
+                            session.secure_view = False
+                            novo_video = escolha
+            if "view_secure" in msg:
+                # "Ver tela" do UAC no modo so' touchpad. No modo normal o
+                # UAC ja' aparece sozinho; desligar sempre limpa o pedido.
+                quer = bool(msg["view_secure"])
+                if not quer:
+                    session.secure_view = False
+                elif session.video == "off":
+                    session.secure_view = True
+                    log(f"UAC: {session.name} pediu para ver a tela segura")
             if "low_latency" in msg:
                 session.low_latency = bool(msg["low_latency"])
             elif "latency" in msg:
@@ -3737,14 +3932,20 @@ class Server:
                 f"{', latencia minima' if session.low_latency else ''})"
             )
             if novo_video is not None:
-                # Recria o encoder na proxima captura (troca de resolucao/codec).
-                try:
-                    await asyncio.wait_for(
-                        asyncio.to_thread(self.grabber.invalidate_video), timeout=6.0
-                    )
-                except Exception:  # noqa: BLE001 - o video cai para JPEG sozinho
-                    pass
-                log(f"codec alterado para {novo_video}")
+                if novo_video != "off":
+                    # Recria o encoder na proxima captura (troca de
+                    # resolucao/codec). Ao desligar, a limpeza dos objetos de
+                    # captura roda em `_release_video_resources` quando o
+                    # ultimo usuario de video sai.
+                    try:
+                        await asyncio.wait_for(
+                            asyncio.to_thread(self.grabber.invalidate_video), timeout=6.0
+                        )
+                    except Exception:  # noqa: BLE001 - o video cai para JPEG sozinho
+                        pass
+                    log(f"codec alterado para {novo_video}")
+                else:
+                    log(f"modo so' touchpad: video desligado ({session.name})")
             self._send_screen(conn, session)
         elif kind == "key":  # pede um keyframe (IDR/IRAP) ao encoder de video
             session.key_request = True
@@ -4355,18 +4556,28 @@ class Server:
             session.video_offers = _video_offers(hello)
             session.hevc_decode = _hevc_decodes(hello)
             session.data_saver = _wants_data_saver(hello)
-            session.video = self._choose_video(
+            # Fase 1 (so' touchpad): app novo pode reconectar com o video ja'
+            # desligado (`video_off`). O codec preferido continua guardado para
+            # quando o usuario sair do modo.
+            session.secure_tag = hello.get("secure_frame_tag") is True
+            escolhido = self._choose_video(
                 getattr(self.args, "video", "auto"),
                 session.video_offers,
                 data_saver=session.data_saver,
                 hevc_decode=session.hevc_decode,
             )
+            session.video = escolhido
+            session.video_pref = escolhido
             if session.data_saver and session.video != "hevc":
                 # Pedido nao pode ser atendido (sem encoder por hardware,
                 # decoder ou --video incompativel): o app desliga a opcao.
                 session.data_saver = False
+            if hello.get("video_off") is True:
+                session.video = "off"
 
             session_key = self._session_started(session)
+            if session.video != "off":
+                await self._session_video_on(session)
             self._pending_sessions = max(0, self._pending_sessions - 1)
             session_reserved = False
             limit_task = asyncio.create_task(
@@ -4414,6 +4625,8 @@ class Server:
                 f"app conectado: {session.name} ({ip}) | {session.width}px "
                 f"q{session.quality} {session.fps}fps | video {session.video}"
             )
+            if session.video == "off":
+                log("modo so' touchpad: video desligado nesta conexao")
             if session.video in ("h264", "hevc"):
                 log(
                     f"video {_codec_label(session.video)} ativo "
@@ -4494,6 +4707,11 @@ class Server:
                     except BaseException:
                         pass
                     session.audio_task = None
+                # Ultima sessao com video saiu: solta camera/mss e encoder.
+                try:
+                    await self._session_video_off(session)
+                except Exception:  # noqa: BLE001
+                    pass
             if awake:
                 power.allow_sleep()
             if session_key is not None:

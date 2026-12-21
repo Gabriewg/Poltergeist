@@ -234,13 +234,25 @@ class AgentSession:
             return framing.ERROR, protocol.error(exc.code, exc.message)
         if not estado.get("uac"):
             return framing.ERROR, protocol.error("not_uac", "captura so' no UAC")
+        # Tag do pedido lido ANTES da captura: se o prompt trocar no meio,
+        # o quadro sai com tag velho (o app nao habilita "Aprovar"), nunca
+        # com o tag do pedido novo.
+        tag_fn = getattr(self.backend, "capture_tag", None)
+        tag = 0
+        if callable(tag_fn):
+            try:
+                tag = int(tag_fn())
+            except desktop.DesktopError as exc:
+                return framing.ERROR, protocol.error(exc.code, exc.message)
+            except Exception:  # noqa: BLE001 - sem tag = sub-autoriza
+                tag = 0
         try:
             bruto, largura, altura = self.backend.capture(pedido["max_w"])
         except desktop.DesktopError as exc:
             return framing.ERROR, protocol.error(exc.code, exc.message)
         self.seq = (self.seq + 1) & 0xFFFFFFFF
         try:
-            header = protocol.frame_header(self.seq, largura, altura)
+            header = protocol.frame_header(self.seq, largura, altura, tag)
         except protocol.ProtocolError as exc:
             return framing.ERROR, protocol.error(exc.code, exc.message)
         if len(header) + len(bruto) > framing.MAX_FRAME:
