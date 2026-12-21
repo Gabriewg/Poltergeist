@@ -147,7 +147,116 @@ async def exercita() -> None:
         so_pool._feeder = None
         so_pool.close()
 
-    print("8) falha de correspondencia DXGI nao desliga a GPU para sempre")
+    print("8) trocas rapidas liga/desliga: ultimo pedido vence, nunca duas capturas")
+    rapido = FakeGrabber()
+    lock_cap = threading.Lock()
+    ativos = 0
+    max_ativos = 0
+    original_rapido = rapido._acquire
+
+    def acquire_concorrente(heartbeat: bool = False, feeder: bool = False):
+        nonlocal ativos, max_ativos
+        if feeder:
+            with lock_cap:
+                ativos += 1
+                max_ativos = max(max_ativos, ativos)
+        try:
+            time.sleep(0.01)
+            return original_rapido(heartbeat=heartbeat, feeder=feeder)
+        finally:
+            if feeder:
+                with lock_cap:
+                    ativos -= 1
+
+    rapido._acquire = acquire_concorrente  # type: ignore[method-assign]
+    try:
+        for _ in range(20):
+            await rapido.acquire_h264_feeder()
+            await rapido.prepare_h264_capture()
+            await rapido.release_h264_feeder(0.0)
+        await rapido.acquire_h264_feeder()
+        await rapido.prepare_h264_capture()
+        await asyncio.sleep(0.1)
+        vivas = [
+            t
+            for t in threading.enumerate()
+            if t.name.startswith("pg-captura-h264-") and t.is_alive()
+        ]
+        check("uma unica thread de captura viva", len(vivas) == 1)
+        check("nunca duas capturas ao mesmo tempo", max_ativos <= 1)
+        check("capturando depois das trocas", rapido.capturas > 0)
+        check("dono da captura e' a thread", rapido.h264_capture_owner())
+        await rapido.stop_feeder_now()
+        await asyncio.sleep(0.05)
+        vivas = [
+            t
+            for t in threading.enumerate()
+            if t.name.startswith("pg-captura-h264-") and t.is_alive()
+        ]
+        check("parou no ultimo pedido (desligado)", rapido._feeder is None and not vivas)
+        check("sem thread orfa", not vivas)
+    finally:
+        await rapido.stop_feeder_now()
+        rapido.close()
+
+    print("9) thread presa em chamada nativa nao gera segunda captura")
+    preso = FakeGrabber()
+    soltar = threading.Event()
+    soltar.set()
+    original_preso = preso._acquire
+
+    def acquire_travado(heartbeat: bool = False, feeder: bool = False):
+        if feeder and not soltar.is_set():
+            soltar.wait(5.0)
+        return original_preso(heartbeat=heartbeat, feeder=feeder)
+
+    preso._acquire = acquire_travado  # type: ignore[method-assign]
+    timeout_original = server.CAPTURE_TIMEOUT
+    server.CAPTURE_TIMEOUT = 0.1
+    try:
+        await preso.acquire_h264_feeder()
+        await preso.prepare_h264_capture()
+        soltar.clear()
+        await asyncio.sleep(0.05)
+        await preso.release_h264_feeder(0.0)
+        primeira = preso._feeder
+        check(
+            "thread antiga continua sendo a unica",
+            primeira is not None and primeira.is_alive(),
+        )
+        await preso.acquire_h264_feeder()
+        tarefa = asyncio.create_task(preso.prepare_h264_capture())
+        await asyncio.sleep(0.15)
+        vivas = [
+            t
+            for t in threading.enumerate()
+            if t.name.startswith("pg-captura-h264-") and t.is_alive()
+        ]
+        check("nenhuma segunda thread enquanto a antiga esta presa", len(vivas) == 1)
+        check("prepare ainda esperando a antiga sair", not tarefa.done())
+        soltar.set()
+        await asyncio.wait_for(tarefa, timeout=3.0)
+        await asyncio.sleep(0.05)
+        vivas = [
+            t
+            for t in threading.enumerate()
+            if t.name.startswith("pg-captura-h264-") and t.is_alive()
+        ]
+        check(
+            "depois que a antiga sai, sobe uma nova",
+            len(vivas) == 1 and preso._feeder is not primeira,
+        )
+        check(
+            "ultimo pedido (ligado) venceu",
+            preso.h264_capture_owner() and preso.capturas > 0,
+        )
+    finally:
+        soltar.set()
+        server.CAPTURE_TIMEOUT = timeout_original
+        await preso.stop_feeder_now()
+        preso.close()
+
+    print("10) falha de correspondencia DXGI nao desliga a GPU para sempre")
     gpu = server.Grabber(use_gpu=True)
     original_dxcam = server.dxcam
 

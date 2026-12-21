@@ -392,7 +392,14 @@ class Grabber:
         # entao trocar de caminho fecha os objetos na thread antiga.
         self._feeder: threading.Thread | None = None
         self._feeder_stop = threading.Event()
-        self._feeder_lock = threading.Lock()
+        # Supervisor unico da captura: quem chama so' muda o estado desejado
+        # (rodar/parar) ou pede reinicio e acorda o supervisor. Ele e' o unico
+        # que sobe ou encerra a thread de captura, uma acao por vez.
+        self._feeder_lock = threading.Condition(threading.RLock())
+        self._cap_desired = False
+        self._cap_restart = False
+        self._cap_closed = False
+        self._supervisor: threading.Thread | None = None
         self._feeder_latest: RawFrame | None = None
         self._feeder_seq = 0
         self._feeder_fps = 60
@@ -401,7 +408,6 @@ class Grabber:
         # adiada por FEEDER_GRACE para a reconexao ser instantanea.
         self._feeder_refs = 0
         self._feeder_grace_task: asyncio.Task | None = None
-        self._feeder_stopping = False
         # Ultimo IDR (com o CSD da epoca) para o primeiro quadro ao reconectar.
         self._key_cache: dict | None = None
         # Geracao da thread de captura: uma thread presa em uma chamada nativa
@@ -500,6 +506,7 @@ class Grabber:
         """
         try:
             self._stop_feeder_blocking()
+            self._stop_supervisor()
             self._enc_pool.submit(self._release_encoder).result(3)
         except Exception:  # noqa: BLE001
             pass
@@ -671,70 +678,177 @@ class Grabber:
         return await loop.run_in_executor(self._pool, self._capture, width, quality)
 
     async def prepare_h264_capture(self) -> None:
-        """Sobe a thread de captura, dona exclusiva de camera e mss.
+        """Garante a thread de captura viva, dona exclusiva de camera e mss.
 
-        Antes de comecar, os objetos sao fechados na thread antiga (`_pool`): o
-        dxcam/mss fica preso a' thread que o criou, e a thread de captura passa
-        a ser o unico lugar que toca neles enquanto o H.264 esta' ativo. Se
-        essa devolucao demorar (thread presa), os objetos sao abandonados: a
-        captura volta pelo GDI em vez de ficar esperando para sempre.
+        So' atualiza o estado desejado e espera o supervisor subir a thread.
+        Se a thread atual estiver viva mas travada, pede o reinicio pelo
+        supervisor, que so' sobe outra depois que a antiga sair (nunca duas
+        threads de captura ao mesmo tempo). O chamador limita a espera: no
+        timeout o stream cai para JPEG/off em vez de duplicar a captura.
         """
-        if self.h264_capture_alive():
-            return
-        thread = self._feeder
-        if thread is not None and not thread.is_alive():
-            # A thread anterior ja' morreu: soltar os objetos no pool e' seguro.
-            loop = asyncio.get_running_loop()
-            try:
-                await asyncio.wait_for(
-                    loop.run_in_executor(self._pool, self._release_capture_objects),
-                    timeout=CAPTURE_TIMEOUT,
-                )
-            except Exception:  # noqa: BLE001 - segue com objetos novos
-                self._cam = None
-                self._cam_output = None
-                self._mss = None
-        self._start_feeder()
-
-    def _start_feeder(self) -> None:
-        """(Re)inicia a thread de captura em uma geracao nova."""
         with self._feeder_lock:
-            antiga = self._feeder
-            if antiga is not None and antiga.is_alive():
-                # Thread presa em uma chamada nativa: nao da' para junhar nem
-                # reaproveitar os objetos dela (duas threads no mesmo dxcam
-                # travariam o video). Abandona os objetos e segue com a nova.
-                self._cam = None
-                self._cam_output = None
-                self._mss = None
-            self._feeder_stop.set()
-            self._feeder_gen += 1
-            gen = self._feeder_gen
-            stop = threading.Event()
-            self._feeder_stop = stop
-            self._feeder_hb = time.monotonic()
-            self._cap_owner = "feeder"
-            self._feeder = threading.Thread(
-                target=self._feed_loop,
-                args=(gen, stop),
-                name=f"pg-captura-h264-{gen}",
+            self._cap_desired = True
+            thread = self._feeder
+            if (
+                thread is not None
+                and thread.is_alive()
+                and not self.h264_capture_alive()
+            ):
+                self._cap_restart = True
+            self._ensure_supervisor_locked()
+            self._feeder_lock.notify_all()
+        while True:
+            with self._feeder_lock:
+                thread = self._feeder
+                if (
+                    thread is not None
+                    and thread.is_alive()
+                    and not self._feeder_stop.is_set()
+                    and not self._cap_restart
+                    and self._cap_desired
+                ):
+                    return
+                if self._cap_closed:
+                    raise VideoUnavailable("captura encerrada")
+            await asyncio.sleep(0.01)
+
+    # -- supervisor da captura (thread unica)
+
+    def _ensure_supervisor_locked(self) -> None:
+        """Sobe a thread supervisora se ainda nao existir (com lock)."""
+        if self._cap_closed:
+            return
+        if self._supervisor is None or not self._supervisor.is_alive():
+            self._supervisor = threading.Thread(
+                target=self._supervise_capture,
+                name="pg-captura-supervisor",
                 daemon=True,
             )
-            self._feeder.start()
+            self._supervisor.start()
+
+    def _start_feeder_locked(self) -> None:
+        """Sobe a thread de captura em uma geracao nova (com lock)."""
+        self._feeder_gen += 1
+        gen = self._feeder_gen
+        stop = threading.Event()
+        self._feeder_stop = stop
+        self._feeder_hb = time.monotonic()
+        self._cap_owner = "feeder"
+        thread = threading.Thread(
+            target=self._feed_loop,
+            args=(gen, stop),
+            name=f"pg-captura-h264-{gen}",
+            daemon=True,
+        )
+        self._feeder = thread
+        thread.start()
+
+    def _supervise_capture(self) -> None:
+        """Aplica o estado desejado: uma acao por vez, sempre o pedido atual.
+
+        Nunca sobe uma segunda thread de captura: se a antiga nao sair no
+        prazo, ela continua sendo a dona unica dos objetos (camera/mss) e o
+        supervisor espera ela terminar antes de decidir de novo.
+        """
+        while True:
+            parar: threading.Thread | None = None
+            devolver_ao_pool = False
+            with self._feeder_lock:
+                if self._cap_closed:
+                    return
+                thread = self._feeder
+                if thread is not None and not thread.is_alive():
+                    # A thread saiu sozinha; o finally dela ja' soltou os
+                    # objetos se ainda era a dona deles.
+                    self._feeder = None
+                    self._feeder_lock.notify_all()
+                    thread = None
+                if not self._cap_desired:
+                    self._cap_restart = False
+                    if thread is None and self._cap_owner == "feeder":
+                        self._cap_owner = None
+                if self._cap_desired and thread is None:
+                    # Reivindica a captura antes de subir a thread: o pool
+                    # (JPEG) para de usar os objetos a partir daqui.
+                    self._cap_owner = "feeder"
+                    if self._cam is not None or self._mss is not None:
+                        # Objetos criados pelo pool precisam ser soltos na
+                        # thread dele antes de a thread de captura criar os
+                        # seus (dxcam/mss ficam presos a' thread que os criou).
+                        devolver_ao_pool = True
+                    else:
+                        self._cap_restart = False
+                        self._start_feeder_locked()
+                        thread = self._feeder
+                if thread is not None and (
+                    not self._cap_desired or self._cap_restart
+                ):
+                    # Precisa encerrar a thread atual antes de qualquer outra
+                    # coisa (parada pedida ou reinicio do vigia).
+                    self._feeder_stop.set()
+                    parar = thread
+                elif self._cap_desired and thread is not None:
+                    # Rodando: acorda de tempos em tempos para notar se a
+                    # thread morreu sozinha (sem callback de fim).
+                    self._feeder_lock.wait(0.5)
+                    continue
+                elif not devolver_ao_pool:
+                    self._feeder_lock.wait()
+                    continue
+            if devolver_ao_pool:
+                liberou = False
+                try:
+                    self._pool.submit(self._release_capture_objects).result(
+                        timeout=CAPTURE_TIMEOUT
+                    )
+                    liberou = True
+                except Exception as exc:  # noqa: BLE001
+                    log(
+                        "captura: nao deu para soltar os objetos do pool "
+                        f"({exc!r})"
+                    )
+                with self._feeder_lock:
+                    if liberou:
+                        self._cam = None
+                        self._cam_output = None
+                        self._mss = None
+                    else:
+                        # Nao sobe outra captura enquanto o pool pode estar
+                        # preso nos objetos dele.
+                        if self._feeder is None and self._cap_owner == "feeder":
+                            self._cap_owner = None
+                        self._feeder_lock.wait(0.2)
+                continue
+            if parar is None:
+                continue
+            parar.join(timeout=CAPTURE_TIMEOUT + 1.0)
+            with self._feeder_lock:
+                if self._feeder is parar and not parar.is_alive():
+                    self._feeder = None
+                    self._feeder_lock.notify_all()
+                    continue
+                if parar.is_alive():
+                    log("thread de captura H.264 nao encerrou a tempo; aguardando")
+            # Presa em chamada nativa: nao cria outra. Espera ela sair para
+            # reavaliar o pedido atual (o ultimo pedido sempre vence).
+            while parar.is_alive() and not self._cap_closed:
+                parar.join(timeout=0.2)
+            with self._feeder_lock:
+                if self._feeder is parar and not parar.is_alive():
+                    self._feeder = None
+                    self._feeder_lock.notify_all()
 
     async def stop_h264_feeder(self) -> None:
         """Encerra a thread de captura e espera ela soltar camera/mss."""
-        if self._feeder is None:
-            return
         await asyncio.to_thread(self._stop_feeder_blocking)
 
     async def acquire_h264_feeder(self) -> None:
         """Registra um stream H.264 e cancela a parada adiada, se houver."""
-        # Se a parada adiada ja' comecou (join em andamento), espera terminar:
-        # duas threads de captura no mesmo dxcam travaria o video.
-        while self._feeder_stopping:
-            await asyncio.sleep(0.01)
-        self._feeder_refs += 1
+        with self._feeder_lock:
+            self._feeder_refs += 1
+            self._cap_desired = True
+            self._ensure_supervisor_locked()
+            self._feeder_lock.notify_all()
         task = self._feeder_grace_task
         self._feeder_grace_task = None
         if task is not None and not task.done():
@@ -747,13 +861,20 @@ class Grabber:
         app reconectar logo, o video volta no primeiro quadro). `grace <= 0`
         encerra na hora (troca para JPEG/UAC ou falha do encoder).
         """
-        self._feeder_refs = max(0, self._feeder_refs - 1)
-        if self._feeder_refs > 0 or self._feeder is None:
-            return
+        with self._feeder_lock:
+            self._feeder_refs = max(0, self._feeder_refs - 1)
+            refs = self._feeder_refs
+            if refs == 0 and grace <= 0:
+                self._cap_desired = False
+                self._cap_restart = False
+                if self._supervisor is not None:
+                    self._feeder_lock.notify_all()
         task = self._feeder_grace_task
         self._feeder_grace_task = None
         if task is not None and not task.done():
             task.cancel()
+        if refs > 0:
+            return
         if grace <= 0:
             self.set_feeder_notify(None)
             await self.stop_h264_feeder()
@@ -768,20 +889,25 @@ class Grabber:
                 await asyncio.sleep(grace)
             except asyncio.CancelledError:
                 return
-            if self._feeder_refs > 0:
-                return
-            self._feeder_stopping = True
-            try:
-                self.set_feeder_notify(None)
-                await self.stop_h264_feeder()
-            finally:
-                self._feeder_stopping = False
+            with self._feeder_lock:
+                if self._feeder_refs > 0:
+                    return
+                self._cap_desired = False
+                self._cap_restart = False
+                if self._supervisor is not None:
+                    self._feeder_lock.notify_all()
+            self.set_feeder_notify(None)
 
         self._feeder_grace_task = loop.create_task(_stop_later())
 
     async def stop_feeder_now(self) -> None:
         """Encerra a captura H.264 sem periodo de graca (troca de codec)."""
-        self._feeder_refs = 0
+        with self._feeder_lock:
+            self._feeder_refs = 0
+            self._cap_desired = False
+            self._cap_restart = False
+            if self._supervisor is not None:
+                self._feeder_lock.notify_all()
         task = self._feeder_grace_task
         self._feeder_grace_task = None
         if task is not None and not task.done():
@@ -806,31 +932,37 @@ class Grabber:
             self._mss = None
 
     def _stop_feeder_blocking(self) -> None:
+        """Pede a parada ao supervisor e espera a thread soltar tudo."""
         with self._feeder_lock:
-            stop = self._feeder_stop
-            thread = self._feeder
-        stop.set()
+            self._cap_desired = False
+            self._cap_restart = False
+            if self._feeder is not None or self._supervisor is not None:
+                self._ensure_supervisor_locked()
+                self._feeder_lock.notify_all()
+            if self._supervisor is None:
+                return
+            prazo = time.monotonic() + CAPTURE_TIMEOUT + 1.5
+            while self._feeder is not None:
+                restante = prazo - time.monotonic()
+                if restante <= 0:
+                    log("thread de captura H.264 nao encerrou a tempo")
+                    break
+                self._feeder_lock.wait(min(restante, 0.1))
+
+    def _stop_supervisor(self) -> None:
+        """Encerra a thread supervisora (chamado no close do Grabber)."""
+        with self._feeder_lock:
+            self._cap_closed = True
+            self._cap_desired = False
+            self._cap_restart = False
+            self._feeder_lock.notify_all()
+            supervisor = self._supervisor
         if (
-            thread is not None
-            and thread.is_alive()
-            and thread is not threading.current_thread()
+            supervisor is not None
+            and supervisor.is_alive()
+            and supervisor is not threading.current_thread()
         ):
-            thread.join(timeout=CAPTURE_TIMEOUT + 1.0)
-            if thread.is_alive():
-                # Presa dentro da chamada nativa: sobe a geracao para que, se
-                # ela voltar, nao feche a camera/mss que outra captura ja' usa.
-                log("thread de captura H.264 nao encerrou a tempo")
-                with self._feeder_lock:
-                    if self._feeder is thread:
-                        self._feeder_gen += 1
-                        self._cam = None
-                        self._cam_output = None
-                        self._mss = None
-        # So' limpa se nenhuma captura nova assumiu nesse meio-tempo.
-        with self._feeder_lock:
-            if self._feeder is thread:
-                self._feeder = None
-                self._cap_owner = None
+            supervisor.join(timeout=CAPTURE_TIMEOUT + 1.0)
 
     def feeder_heartbeat(self) -> float:
         """Instante da ultima volta da thread de captura (para o vigia)."""
@@ -901,11 +1033,20 @@ class Grabber:
         )
 
     def restart_capture(self) -> None:
-        """Recuperacao do vigia: recomeca a captura em uma geracao nova."""
-        if self._feeder is None and self._cap_owner is None:
-            return
-        log("captura travada; reiniciando a thread de captura")
-        self._start_feeder()
+        """Recuperacao do vigia: pede ao supervisor uma geracao nova.
+
+        So' muda o estado desejado e acorda o supervisor; se a thread antiga
+        nao sair, nenhuma outra sobe por cima dela.
+        """
+        with self._feeder_lock:
+            if not self._cap_desired:
+                return
+            if self._feeder is None and self._cap_owner is None:
+                return
+            log("captura travada; reiniciando a thread de captura")
+            self._cap_restart = True
+            self._ensure_supervisor_locked()
+            self._feeder_lock.notify_all()
 
     def pause_capture(self, paused: bool) -> None:
         """Tela segura: nao tocar em dxcam/mss ate' o desktop normalizar."""
@@ -951,7 +1092,7 @@ class Grabber:
         erro_at = 0.0
         proxima_checagem = 0.0
         try:
-            while not stop.is_set():
+            while not stop.is_set() and gen == self._feeder_gen:
                 self._feeder_hb = time.monotonic()
                 agora = time.perf_counter()
                 intervalo = 1.0 / max(1, self._feeder_fps)
@@ -1010,9 +1151,11 @@ class Grabber:
         finally:
             # Camera/mss so' podem ser soltos na thread que os criou. Uma thread
             # de uma geracao antiga nao pode fechar os objetos da atual.
-            if gen == self._feeder_gen:
-                self._release_capture_objects(gen)
-                self._cap_owner = None
+            self._release_capture_objects(gen)
+            with self._feeder_lock:
+                if gen == self._feeder_gen:
+                    self._cap_owner = None
+                self._feeder_lock.notify_all()
 
     def _feeder_wait(self, stop: threading.Event, next_at: float) -> None:
         # Espera normal: o app fixa o timer em 1 ms; busy-wait aqui roubava o
@@ -1052,16 +1195,29 @@ class Grabber:
             # Tela segura: dxcam/GDI podem ficar presos na troca de desktop.
             return None, True, False
         if not feeder and self._cap_owner == "feeder":
-            if self.h264_capture_alive():
-                # Quem captura e' a thread do H.264; o pool nao pode usar os
-                # mesmos objetos (dxcam/mss nao sao thread-safe).
-                return None, True, False
-            # A thread do H.264 parou de andar: assume a captura com objetos
-            # novos, sem fechar os que ela ainda pode estar segurando.
-            self._cam = None
-            self._cam_output = None
-            self._mss = None
-            self._cap_owner = None
+            with self._feeder_lock:
+                thread = self._feeder
+                viva = thread is not None and thread.is_alive()
+                saudavel = self.h264_capture_alive()
+                if saudavel:
+                    # Quem captura e' a thread do H.264; o pool nao pode usar
+                    # os mesmos objetos (dxcam/mss nao sao thread-safe).
+                    return None, True, False
+                if not viva:
+                    # A thread ja' terminou: o finally dela solta os objetos e
+                    # o supervisor limpa o dono; o pool espera o proximo ciclo.
+                    return None, True, False
+                # A thread do H.264 esta' viva mas parada de andar: assume a
+                # captura com objetos novos, sem fechar os que ela ainda pode
+                # estar segurando. A geracao sobe para ela nao fechar os
+                # objetos novos quando voltar, e o pedido de parada a encerra.
+                self._feeder_gen += 1
+                self._feeder_stop.set()
+                self._cam = None
+                self._cam_output = None
+                self._mss = None
+                self._cap_owner = None
+                self._feeder_lock.notify_all()
         self._last_capture_at = time.monotonic()
         monitors = self._monitors_cached()
         index = self.monitor_index if 0 < self.monitor_index < len(monitors) else 1
