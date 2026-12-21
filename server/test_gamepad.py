@@ -333,11 +333,51 @@ def teste_wininput() -> None:
         wininput._send = original  # type: ignore[assignment]
 
 
+def teste_mira() -> None:
+    print("5) mira (Fase 2): janela em primeiro plano normalizada para a captura")
+    norm = wininput.fg_rect_norm
+    check("sem janela usa a captura inteira", norm((0, 0, 1200, 800), None) == (0.0, 0.0, 1.0, 1.0))
+    check(
+        "tela cheia = captura inteira",
+        norm((0, 0, 1200, 800), (0, 0, 1200, 800)) == (0.0, 0.0, 1.0, 1.0),
+    )
+    r = norm((0, 0, 1200, 800), (300, 200, 600, 300))
+    check(
+        "janela no meio",
+        all(abs(a - b) < 1e-6 for a, b in zip(r, (0.25, 0.25, 0.5, 0.375), strict=True)),
+    )
+    r = norm((0, 0, 1000, 500), (-100, -50, 400, 300))
+    check(
+        "janela saindo da captura e' cortada",
+        all(abs(a - b) < 1e-6 for a, b in zip(r, (0.0, 0.0, 0.3, 0.5), strict=True)),
+    )
+    check(
+        "pop-up minusculo nao desloca a mira",
+        norm((0, 0, 1000, 500), (10, 10, 40, 30)) == (0.0, 0.0, 1.0, 1.0),
+    )
+    r = norm((1920, 0, 1920, 1080), (2020, 100, 800, 600))
+    check(
+        "monitor com origem deslocada",
+        all(
+            abs(a - b) < 1e-3
+            for a, b in zip(
+                r, (100 / 1920, 100 / 1080, 800 / 1920, 600 / 1080), strict=True
+            )
+        ),
+    )
+    rect = wininput.foreground_client_rect()
+    check(
+        "leitura da janela real nao levanta excecao",
+        rect is None or (len(rect) == 4 and rect[2] > 0 and rect[3] > 0),
+    )
+
+
 def main() -> int:
     asyncio.run(teste_normal())
     asyncio.run(teste_elevado())
     asyncio.run(teste_watchdog())
     teste_wininput()
+    teste_mira()
     if falhas:
         print(f"{falhas} teste(s) falharam")
         return 1

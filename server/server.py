@@ -2422,11 +2422,22 @@ class Server:
                 secure_caps = self.secure.caps_cached()
             except Exception:  # noqa: BLE001 - consulta e' opcional
                 secure_caps = {}
+        # Mira do gamepad (Fase 2): janela em primeiro plano normalizada para a
+        # captura; o app aponta o cursor a partir do centro dela. App antigo
+        # ignora a chave; servidor antigo nao manda (o app usa o centro da tela).
+        try:
+            fg = wininput.fg_rect_norm(
+                (mon["left"], mon["top"], mon["width"], mon["height"]),
+                wininput.foreground_client_rect(),
+            )
+        except Exception:  # noqa: BLE001 - mira e' opcional
+            fg = (0.0, 0.0, 1.0, 1.0)
         payload = {
             "name": socket.gethostname(),
             "version": VERSION,
             "w": mon["width"],
             "h": mon["height"],
+            "fg": [round(v, 4) for v in fg],
             "monitor": index,
             "monitors": max(0, len(monitors) - 1),
             "tls": self.tls_enabled,
@@ -3137,6 +3148,10 @@ class Server:
         esperar o proximo quadro. So envia quando a posicao muda.
         """
         last: tuple[int, int] | None = None
+        # Mira (Fase 2): a janela do jogo pode mover/redimensionar ou trocar de
+        # primeiro plano; avisa o app a cada ~0.5 s quando o retangulo mudar.
+        last_fg: tuple[float, float, float, float] | None = None
+        fg_at = 0.0
         while True:
             try:
                 if self.secure is not None and self.secure.video_active():
@@ -3146,6 +3161,7 @@ class Server:
                 pos: tuple[int, int] | None = self._cursor_norm(bbox)
             except Exception:  # noqa: BLE001 - cursor nunca derruba a sessao
                 pos = None
+                bbox = None
             if pos is not None and pos != last:
                 try:
                     await conn.send(
@@ -3156,6 +3172,27 @@ class Server:
                 except Exception:  # noqa: BLE001
                     return
                 last = pos
+            now = time.perf_counter()
+            if bbox is not None and now - fg_at >= 0.5:
+                fg_at = now
+                try:
+                    fg = wininput.fg_rect_norm(bbox, wininput.foreground_client_rect())
+                except Exception:  # noqa: BLE001 - mira e' opcional
+                    fg = (0.0, 0.0, 1.0, 1.0)
+                if last_fg is None or any(
+                    abs(a - b) > 0.002 for a, b in zip(fg, last_fg, strict=True)
+                ):
+                    last_fg = fg
+                    try:
+                        await conn.send_json(
+                            MSG_INFO,
+                            {"t": "fg", "rect": [round(v, 4) for v in fg]},
+                            drain=False,
+                        )
+                    except (ConnectionError, OSError):
+                        return
+                    except Exception:  # noqa: BLE001
+                        return
             await self._sleep_until(time.perf_counter() + 1.0 / 60)
 
     def _stats_payload(self, conn: Conn, session: Session, dt: float) -> dict:

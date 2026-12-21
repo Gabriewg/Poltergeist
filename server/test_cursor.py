@@ -24,12 +24,18 @@ def check(nome: str, ok: bool) -> None:
 class FakeConn:
     def __init__(self) -> None:
         self.enviados: list[tuple[int, bytes]] = []
+        self.infos: list[tuple[int, dict]] = []
         self.fechado = False
 
     async def send(self, mtype: int, payload: bytes = b"", *, drain: bool = True):
         if self.fechado:
             raise ConnectionError("fechado")
         self.enviados.append((mtype, payload))
+
+    async def send_json(self, mtype: int, payload: dict, *, drain: bool = True):
+        if self.fechado:
+            raise ConnectionError("fechado")
+        self.infos.append((mtype, payload))
 
 
 class FakeGrabber:
@@ -81,6 +87,17 @@ async def _cursor_tests() -> None:
         )
         sizes = {len(p) for _, p in conn.enviados}
         check("payload de cursor tem 4 bytes", sizes == {4})
+        fgs = [
+            payload for mtype, payload in conn.infos
+            if mtype == server.MSG_INFO and payload.get("t") == "fg"
+        ]
+        rect = fgs[0].get("rect") if fgs else None
+        check(
+            "manda a janela em primeiro plano para a mira",
+            isinstance(rect, list) and len(rect) == 4
+            and all(0.0 <= float(v) <= 1.0 for v in rect)
+            and len(fgs) <= 2,
+        )
     finally:
         server.wininput.cursor_pos = original
 

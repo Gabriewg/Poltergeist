@@ -177,6 +177,14 @@ user32.GetForegroundWindow.argtypes = ()
 user32.GetForegroundWindow.restype = wintypes.HWND
 user32.GetWindowThreadProcessId.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.DWORD))
 user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+# Area cliente da janela (mira do gamepad, Fase 2): so' leitura de geometria,
+# funciona tambem para janelas elevadas (UIPI so' bloqueia entrada).
+user32.GetClientRect.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.RECT))
+user32.GetClientRect.restype = wintypes.BOOL
+user32.ClientToScreen.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.POINT))
+user32.ClientToScreen.restype = wintypes.BOOL
+user32.IsIconic.argtypes = (wintypes.HWND,)
+user32.IsIconic.restype = wintypes.BOOL
 
 kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
 kernel32.OpenProcess.restype = wintypes.HANDLE
@@ -517,3 +525,57 @@ def foreground_is_elevated() -> bool:
     if not pid.value or pid.value == os.getpid():
         return False
     return process_elevated(pid.value) is True
+
+
+# ---------------------------------------------------------------- mira (Fase 2)
+
+def foreground_client_rect() -> tuple[int, int, int, int] | None:
+    """Area cliente da janela em primeiro plano em pixels de tela.
+
+    Devolve (esquerda, topo, largura, altura) sem borda/titulo; `None` quando
+    nao ha janela normal (minimizada, sem area etc.). O personagem fica no
+    centro da area do jogo, entao e' dela que a mira do gamepad parte.
+    """
+    hwnd = user32.GetForegroundWindow()
+    if not hwnd or user32.IsIconic(hwnd):
+        return None
+    rect = wintypes.RECT()
+    if not user32.GetClientRect(hwnd, ctypes.byref(rect)):
+        return None
+    largura = int(rect.right - rect.left)
+    altura = int(rect.bottom - rect.top)
+    if largura <= 0 or altura <= 0:
+        return None
+    ponto = wintypes.POINT(0, 0)
+    if not user32.ClientToScreen(hwnd, ctypes.byref(ponto)):
+        return None
+    return int(ponto.x), int(ponto.y), largura, altura
+
+
+def fg_rect_norm(
+    bbox: tuple[int, int, int, int],
+    rect: tuple[int, int, int, int] | None,
+) -> tuple[float, float, float, float]:
+    """Janela em primeiro plano normalizada para a captura (0..1).
+
+    (x, y, largura, altura) relativo ao retangulo capturado. Sem janela
+    confiavel devolve a captura inteira (centro = centro da tela), que e' o
+    caso do jogo em tela cheia. Pop-ups minusculos (dicas, notificacoes)
+    tambem caem no fallback para nao deslocar a mira.
+    """
+    bx, by, bw, bh = (int(v) for v in bbox)
+    if rect is None or bw <= 0 or bh <= 0:
+        return (0.0, 0.0, 1.0, 1.0)
+    x, y, w, h = (int(v) for v in rect)
+    esquerda = max(float(bx), float(x))
+    topo = max(float(by), float(y))
+    direita = min(float(bx + bw), float(x + w))
+    baixo = min(float(by + bh), float(y + h))
+    if direita - esquerda < bw * 0.10 or baixo - topo < bh * 0.10:
+        return (0.0, 0.0, 1.0, 1.0)
+    return (
+        (esquerda - bx) / bw,
+        (topo - by) / bh,
+        (direita - esquerda) / bw,
+        (baixo - topo) / bh,
+    )
