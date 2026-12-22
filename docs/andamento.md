@@ -3,13 +3,20 @@
 Registro de trabalho para retomar o contexto depois. Não contém PIN, chaves
 privadas, senhas nem credenciais; ao atualizar, mantenha essa regra.
 
-## Estado atual — 2026-12-22 (Fase 2 PiP + favoritas, local)
+## Estado atual — 2026-12-22 (versão 2.8.0 local, sem release)
 
 - Branch `main` com commits locais ainda não enviados: `ba12dc1` (manifest
   `resizeableActivity` para o PiP, validado em tela dividida/rotação antes de
-  continuar), `344ceb1` (PiP e barra fixa de macros favoritas no app Android) e
-  o commit de documentação/CI. Nada publicado (sem tag/release); versão segue
-  2.7.0 (`versionCode` 28).
+  continuar), `344ceb1` (PiP e barra fixa de macros favoritas no app Android),
+  o commit de documentação/CI e o commit de preparação da **2.8.0**
+  (`versionCode` 29; `VERSION`, `version_info.txt`, `service_version_info.txt`
+  e `build.gradle.kts` atualizados). Nada publicado (sem tag/release); o
+  CHANGELOG segue em `[Não lançado]` até o dia da release, e o site
+  `docs/index.html` foi atualizado para a 2.8.0.
+- Preparação da 2.8.0 validada: `ruff check .`, `test_version.py`, os 13
+  scripts de teste do servidor do CI (todos com exit 0), `testDebugUnitTest`
+  (11 testes, 0 falhas) e `assembleDebug` passaram. O CHANGELOG segue em
+  `[Não lançado]` até o dia da release; sem tag/release.
 - Fase 2 implementada e validada no SM-A225M via USB: PiP só para acompanhar
   (vídeo + áudio do PC) pelo botão do topo e pelo Home/Apps recentes em H.264 e
   JPEG, reconexão e esgotamento de tentativas dentro do PiP, barra fixa de
