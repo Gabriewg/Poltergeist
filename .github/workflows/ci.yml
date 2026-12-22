@@ -141,7 +141,7 @@ jobs:
           if [ -n "$ANDROID_HOME" ]; then echo "sdk.dir=$ANDROID_HOME" > local.properties; fi
           ./gradlew assembleDebug --no-daemon --console=plain
 
-      - name: Testes locais (tag do quadro seguro do UAC)
+      - name: Testes locais do app (UAC, PiP e favoritas)
         working-directory: android
         shell: bash
         run: |

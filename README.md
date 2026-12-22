@@ -165,6 +165,17 @@ antiga. Só o link novo, `poltergeist://`, é gerado daqui em diante.
   que roda no PC com um toque. Fica no menu **⋯ → Macros**, salva no celular e
   é enviada inteira em uma mensagem — o PC executa os passos em ordem, sem o
   atraso da rede entre eles.
+- **Barra fixa de macros favoritas**: marque macros com a estrela em **⋯ →
+  Macros** ou com o checkbox **Favorita na barra fixa** no editor; as favoritas
+  aparecem como botões (sem faixa de fundo) na ordem da lista, com rolagem
+  horizontal e um toque executa. A barra fica acima da barra inferior (ou no
+  rodapé quando ela está oculta) e some sem favoritas, no PiP, no modo só
+  touchpad, com teclado aberto, com gamepad ligado ou durante UAC.
+- **PiP (Picture-in-Picture)**: o botão **PiP** no topo ou Home/Apps recentes
+  abrem o vídeo numa janelinha para acompanhar o PC enquanto usa outro app. No
+  PiP ficam só o vídeo e o som do PC (se ligado), sem controles nem macros; a
+  reconexão e o pedido de UAC aparecem num aviso compacto e a decisão do UAC
+  acontece ao expandir. O PiP não existe no modo só touchpad.
 - **Recentes e MagicDNS**: o app guarda os últimos 8 PCs (menu **⋯ → Recentes**)
   e reconecta com um toque; o servidor anuncia o nome do próprio PC no Tailscale
   como `dns` no `SCREEN`, e o app oferece **Conectar pelo nome do Tailscale**
@@ -762,6 +773,7 @@ estar desligado em S5 ou suspenso com a placa ainda energizada.
 | **Apagar/Acender tela do PC** | Apaga ou acende o monitor físico do PC |
 | **⋯ → Macros** | Cria, edita e executa atalhos personalizados no PC |
 | **⋯ → Recentes** | PCs por onde você já passou: um toque reconecta |
+| **PiP** (topo) | Abre a janelinha para acompanhar o PC; Home/Apps recentes fazem o mesmo |
 
 O modo de controle é alternado pelo botão **Toque / Touchpad** e fica salvo.
 
@@ -793,6 +805,26 @@ PC executa os passos em ordem, com 30 ms entre teclas — sem o atraso da rede
 entre um passo e outro. Limites: **24 passos** e **2 s** por macro, para uma
 macro nunca segurar a entrada. Durante o UAC (tela segura) a macro é recusada,
 como qualquer outra entrada; app antigo nunca manda esse tipo e continua igual.
+
+Cada macro pode ser marcada como favorita pela estrela na lista ou pelo
+checkbox **Favorita na barra fixa** no editor (flag `f` no JSON salvo). As
+favoritas viram botões na barra fixa, na ordem da lista e sem limite, com
+rolagem horizontal; um toque executa direto e toques repetidos em até 300 ms
+são ignorados. A barra não tem faixa de fundo e fica logo acima da barra
+inferior; com a barra inferior oculta, os botões vão para o rodapé.
+
+### PiP (acompanhar o PC)
+
+O botão **PiP** no topo (ou Home/Apps recentes) abre a sessão em uma janelinha
+só de visualização: o vídeo e, se ligado, o som do PC continuam; toque, botões,
+teclado, gamepad e macros ficam fora dela. No Android 12+ o PiP entra sozinho
+ao sair do app; no Android 10/11 o app usa `onUserLeaveHint`. A janelinha mostra
+"Reconectando… (n/10)" quando a rede cai e "Pedido de administrador no PC —
+toque para abrir" durante um UAC (com notificação); ao expandir, o cartão do
+UAC, os avisos e os controles voltam. Abrir seletor de arquivos, leitor de QR,
+link de atualização ou Downloads não abre o PiP. O modo só touchpad não tem
+PiP. Se a conexão cair de vez ou o servidor recusar, o PiP fecha e o app volta
+para a tela de conexão.
 
 ### Recentes e nome do Tailscale (MagicDNS)
 
@@ -1266,7 +1298,9 @@ imports, o `test_version.py` e os demais conjuntos: os **646** sem celular
 21 das macros, 38 do MagicDNS, 72 do HTTPS confiável, 114 dos controles de
 confiança, 38 do cliente web, 27 do Wake-on-LAN, 12 de energia, 5 do cursor,
 22 do diagnóstico, 24 da reconexão e 69 do modo só touchpad) e os **157**
-testes do serviço (Fases 1-4), em cada PR e push na `main`.
+testes do serviço (Fases 1-4), em cada PR e push na `main`. Os testes JVM do
+app (`testDebugUnitTest`) também rodam no CI: `UacFrameGateTest` (3),
+`PipRulesTest` (4) e `MacroFavoritesTest` (4), 11 no total.
 
 Validação em aparelho real (Moto G86 5G, Android 16) por USB com `adb reverse`:
 envio e recebimento de pastas com subpastas nos dois sentidos, SHA-256 dos
@@ -1490,6 +1524,10 @@ de um processo não elevado, UIPI). O desligamento por ociosidade
 - [x] Barra de teclas especiais (Esc, Tab, Win, F1–F12)
 - [x] Atalhos personalizados e macros (menu **⋯ → Macros**, sequência de
       teclas/texto/pausas executada no PC em uma mensagem)
+- [x] Fase 1 — Modo só touchpad (vídeo desligado no PC; toque, rolagem, clique
+      direito e arrastar relativos)
+- [x] Fase 2 — PiP só para acompanhar (com som do PC) e barra fixa de macros
+      favoritas
 - [x] Reconexão automática no app quando a rede cai
 - [x] Histórico de PCs recentes (até 8, um toque para conectar) e nome
       MagicDNS do Tailscale anunciado no `SCREEN` para um endereço estável

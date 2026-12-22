@@ -149,6 +149,17 @@ rendering/gesture layer. No remote-desktop framework (VNC, RDP, WebRTC) is used.
 - **Macros**: a named sequence of keys, text and pauses that runs on the PC with
   one tap. Saved on the phone and sent as a single `INPUT` message, so the PC
   executes the steps in order without the network delay between them.
+- **Favorite macros bar**: star macros in **⋯ → Macros** or tick **Favorite on
+  the fixed bar** in the editor; favorites appear as borderless buttons in list
+  order, scroll horizontally and run with one tap. The bar sits above the bottom
+  bar (or at the bottom edge when the bottom bar is hidden) and hides when there
+  are no favorites, in PiP, in touchpad-only mode, with the keyboard or gamepad
+  on, or during UAC.
+- **PiP (Picture-in-Picture)**: the **PiP** button at the top or Home/Recent
+  Apps opens the video in a small window to keep watching the PC while using
+  another app. PiP keeps only video and PC sound (if on), without controls or
+  macros; reconnect and UAC requests show a compact notice and the UAC decision
+  happens when expanding. PiP is not available in touchpad-only mode.
 - **Multi-monitor** support.
 - **Automatic discovery** of the PC on the local network (UDP broadcast).
 - **Web client in the browser**: open `https://PC-IP:8765/` on the phone or
@@ -835,6 +846,26 @@ between steps. Limits: **24 steps** and **2 s** per macro, so a macro never hold
 input. During UAC (secure desktop) the macro is refused like any other input; an
 old app never sends this type and keeps working.
 
+Each macro can be marked as a favorite with the star in the list or the
+**Favorite on the fixed bar** checkbox in the editor (flag `f` in the saved
+JSON). Favorites become buttons on the fixed bar in list order, with no limit
+and horizontal scrolling; one tap runs it and repeated taps within 300 ms are
+ignored. The bar has no background strip and sits right above the bottom bar;
+when the bottom bar is hidden, the buttons move to the bottom edge.
+
+### PiP (watch the PC)
+
+The **PiP** button at the top (or Home/Recent Apps) opens the session in a
+view-only window: video and, if enabled, PC sound continue; touch, buttons,
+keyboard, gamepad and macros stay out. On Android 12+ PiP enters automatically
+when leaving the app; on Android 10/11 the app uses `onUserLeaveHint`. The
+window shows "Reconnecting… (n/10)" when the network drops and "Admin request
+on the PC — tap to open" during UAC (with a notification); expanding brings
+back the UAC card, banners and controls. Opening the file picker, QR scanner,
+update link or Downloads does not enter PiP. Touchpad-only mode has no PiP. If
+the connection fails for good or the server refuses, PiP closes and the app
+returns to the connect screen.
+
 ### Recent PCs and Tailscale name (MagicDNS)
 
 The app keeps the last PCs (up to 8, no repeated address+port) in **⋯ → Recent
@@ -964,7 +995,9 @@ cd server
 ```
 
 CI (`.github/workflows/ci.yml`) runs every suite above plus `ruff` on each PR
-and push to `main`. To run the lint locally (`ruff.toml` at the repo root):
+and push to `main`. The Android JVM tests (`testDebugUnitTest`) also run in CI:
+`UacFrameGateTest` (3), `PipRulesTest` (4) and `MacroFavoritesTest` (4), 11 in
+total. To run the lint locally (`ruff.toml` at the repo root):
 
 ```powershell
 .venv\Scripts\python.exe -m pip install -r requirements-dev.txt
@@ -1101,6 +1134,9 @@ cannot turn it back on.
 - [x] Clipboard sync (copy and paste between PC and phone)
 - [x] Special-keys bar (Esc, Tab, Win, F1–F12)
 - [x] Custom shortcuts and macros
+- [x] Phase 1 — Touchpad-only mode (video off on the PC; relative tap, scroll,
+      right click and drag)
+- [x] Phase 2 — Watch-only PiP (with PC sound) and fixed favorite-macros bar
 - [x] Automatic reconnect in the app when the network drops
 - [x] Phase 6 - Latency and fluidity: minimum latency profile, VBV/CBR with
       intra-refresh, optional HEVC, faster color conversion, coalesced input,

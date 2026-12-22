@@ -42,6 +42,38 @@ O histórico detalhado de cada mudança fica no `git log`.
     `testDebugUnitTest`; README/README.en atualizados para 646 verificações sem
     celular; medições locais no `docs/andamento.md`.
 
+- **PiP e barra fixa de macros favoritas (Fase 2)**:
+  - **PiP só para acompanhar**: botão **PiP** no topo e entrada automática ao
+    apertar Home/Apps recentes (`setAutoEnterEnabled` no Android 12+,
+    `onUserLeaveHint` no Android 10/11); no PiP ficam só o vídeo e o som do PC
+    (se ligado), sem controles, teclado, gamepad, macros ou cartão de UAC. A
+    janelinha mostra "Reconectando… (n/10)" ou "Pedido de administrador no PC
+    — toque para abrir" (com notificação de UAC) e, ao expandir, o cartão de
+    UAC, o banner e os controles voltam. Abrir seletor de arquivos, QR,
+    atualização ou Downloads não abre o PiP; falha, desconexão ou chave errada
+    fecham o PiP. O modo só touchpad não tem PiP. Manifest com
+    `supportsPictureInPicture` e `smallestScreenSize` (`resizeableActivity` já
+    validado em tela dividida/rotação no commit `ba12dc1`).
+  - **Barra fixa de macros favoritas**: estrela em cada macro no diálogo **⋯ →
+    Macros** e checkbox **Favorita na barra fixa** no editor (flag `f` no JSON
+    `macros`, sem migração). As favoritas aparecem como botões sem faixa de
+    fundo, na ordem da lista, sem limite, com rolagem horizontal; um toque
+    executa direto e toques repetidos em até 300 ms são ignorados. A barra
+    fica acima da barra inferior (ou no rodapé com ela oculta) e some sem
+    favoritas, no PiP, no modo só touchpad, com teclado aberto (acompanha as
+    insets do IME), com gamepad ligado e durante UAC, empurrando teclas, menus,
+    cartão de UAC e botão mostrar para não sobrepor.
+  - **Testes e documentação**: `PipRulesTest` (4 testes) e
+    `MacroFavoritesTest` (4) somam-se ao `UacFrameGateTest` (3) = 11 testes
+    JVM no `testDebugUnitTest` do CI; validação real no SM-A225M (PiP em H.264
+    e JPEG, áudio do PC no PiP, reconexão e esgotamento de tentativas no PiP,
+    barra/favoritas/rolagem/gamepad/teclado, tela dividida/rotação e UAC
+    simulado no PiP; UAC real com `consent.exe` no PiP fica pendente de uma
+    aprovação física no PC). Verificação curta confirmou o codec esperado
+    recebendo vídeo no PiP em H.264 e JPEG; as medições longas de 10 min da
+    Fase 2 não foram feitas a pedido do usuário. Sem mudança no servidor nem
+    no protocolo; README/README.en e `docs/andamento.md` atualizados.
+
 ## [2.7.0] - 2026-12-18
 
 Primeira versão publicada depois da 2.5.5. Reúne o lote da Fase 6 (2.6.0

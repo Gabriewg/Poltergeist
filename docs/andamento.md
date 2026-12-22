@@ -3,6 +3,141 @@
 Registro de trabalho para retomar o contexto depois. Não contém PIN, chaves
 privadas, senhas nem credenciais; ao atualizar, mantenha essa regra.
 
+## Estado atual — 2026-12-22 (Fase 2 PiP + favoritas, local)
+
+- Branch `main` com commits locais ainda não enviados: `ba12dc1` (manifest
+  `resizeableActivity` para o PiP, validado em tela dividida/rotação antes de
+  continuar), `344ceb1` (PiP e barra fixa de macros favoritas no app Android) e
+  o commit de documentação/CI. Nada publicado (sem tag/release); versão segue
+  2.7.0 (`versionCode` 28).
+- Fase 2 implementada e validada no SM-A225M via USB: PiP só para acompanhar
+  (vídeo + áudio do PC) pelo botão do topo e pelo Home/Apps recentes em H.264 e
+  JPEG, reconexão e esgotamento de tentativas dentro do PiP, barra fixa de
+  favoritas (fundo transparente, ordem da lista, rolagem horizontal, um toque
+  executa, estrela no diálogo e checkbox no editor, teclado/gamepad/UAC
+  escondendo a barra sem sobreposição), tela dividida/rotação e UAC simulado no
+  PiP. A pedido do usuário, as medições longas de 10 min da Fase 2 **não**
+  foram feitas; só houve uma verificação curta de codec no PiP (H.264 e JPEG).
+- PC instalado: `Poltergeist.exe` SHA-256
+  `ce656fc7be748afd882551d41856b664f2070d98956a71cbc1325445f0e648d4` e
+  `PoltergeistService.exe` SHA-256
+  `1c203deec701bde1c67673cf5a8ae7d0f820cc08206d4fe3c01c0e25ed6a1582` (os
+  mesmos da Fase 1); serviço `Poltergeist` **Stopped**; GUI instalada restaurada
+  em H.264 normal e escutando na 8765.
+- Celular: preferências originais restauradas (host `127.0.0.1`, sem macros de
+  teste, gamepad desligado), `adb reverse tcp:8765 tcp:8765` ativo, app aberto e
+  conectado em H.264 normal com o `Poltergeist.exe` instalado; botão **PiP**
+  visível e barra de favoritas oculta (sem favoritas). Arquivos temporários do
+  celular removidos.
+- Próximo passo: aguardar confirmação explícita do usuário antes da Fase 3
+  (microfone do celular no PC por canal Opus reverso, desligado por padrão, com
+  indicador visível e botão de desligar).
+
+## Rodada — Fase 2: PiP e barra fixa de macros favoritas (2026-12-22)
+
+- **Escopo aprovado**: PiP automático ao apertar Home/Apps recentes **e** pelo
+  botão no topo; PiP só para acompanhar (sem controle, toque ou macros) e sem
+  PiP no modo só touchpad; áudio do PC continua tocando no PiP; barra fixa
+  visível mesmo com a barra inferior oculta e escondida sem favoritas, com
+  gamepad ligado, teclado aberto, no PiP, no modo só touchpad e durante UAC;
+  estrela em cada macro e checkbox no editor, ordem da lista, sem limite,
+  rolagem horizontal e um toque executa direto. O `resizeableActivity` foi
+  habilitado e validado em tela dividida (retrato e paisagem), rotação,
+  zoom/pan e modo normal antes de continuar (`ba12dc1`).
+- **App Android** (commit `344ceb1`):
+  - `AndroidManifest.xml`: `supportsPictureInPicture="true"` e
+    `smallestScreenSize` nas `configChanges`.
+  - `PipRules.kt`/`PipRulesTest.kt`: proporção reduzida e limitada a
+    0,418–2,39 (16:9 padrão), quando o PiP pode abrir (sessão ativa, vídeo
+    normal, aparelho com suporte, fora do PiP), fallback `onUserLeaveHint` só
+    antes do Android 12 e prioridade do aviso de UAC sobre "Reconectando".
+  - `MainActivity.kt`: botão **PiP** no topo; `setAutoEnterEnabled` no Android
+    12+ e `onUserLeaveHint` no Android 10/11; no PiP somem barras, teclado,
+    gamepad, painéis, cartão/banner de UAC e barra de favoritas, ficando só o
+    vídeo e o `pipOverlay` compacto ("Reconectando… (n/10)" ou "Pedido de
+    administrador no PC — toque para abrir"); ao expandir, a UI volta com o
+    cartão de UAC e o banner restaurados; abrir seletor de arquivos, QR,
+    atualização ou Downloads suprime o auto-PiP por 4 s; falha, desconexão ou
+    chave errada fecham o PiP; modo só touchpad desabilita o PiP e o
+    auto-enter; `applyPipUi` mantém o layout coerente em tela dividida.
+  - Barra de favoritas: `MacroFavorites.kt`/`MacroFavoritesTest.kt` (favoritas
+    na ordem da lista sem limite, proteção de 300 ms contra toque duplo,
+    matriz de visibilidade e chips apagados sem conexão/bloqueados pelo UAC);
+    flag `f` no JSON `macros`; estrela na lista do diálogo **⋯ → Macros** e
+    checkbox "Favorita na barra fixa" no editor; `macroBar`/`macroRow` com
+    fundo transparente (só os botões, sem faixa preta), rolagem horizontal e
+    `bg_macro_chip.xml`; `updateMacroBarOffsets` reposiciona barra, teclas,
+    menus, cartão de UAC e botão mostrar para não sobrepor; acompanhamento das
+    insets do IME (`setupImeTracking`) para a barra voltar quando o teclado
+    fecha pelo Voltar do sistema.
+  - Sem mudança no servidor nem no protocolo: o PiP usa o mesmo vídeo/áudio da
+    sessão e os avisos já existentes (`INFO`, `0x1B` UAC, `STATS`).
+- **Testes JVM**: `PipRulesTest` (4 testes), `MacroFavoritesTest` (4) e
+  `UacFrameGateTest` (3) = **11 testes** passando; `:app:assembleDebug` OK.
+- **Validação real no SM-A225M (Android 13, USB, `adb reverse`)**:
+  - PiP pelo botão do topo e pelo Home (auto-enter) em H.264 e JPEG; ao
+    expandir, a UI e a sessão continuam; no PiP o vídeo aparece na janelinha
+    sobre o launcher e o foco fica no launcher; som do PC no PiP: log do
+    servidor `audio do PC ligado (Opus 48 kHz estéreo)` e `audio: 250 pacotes
+    (55–68 kbps)` e `dumpsys audio` com o app em `USAGE_MEDIA /
+    CONTENT_TYPE_MOVIE` reproduzindo enquanto o PiP está aberto; desligar o som
+    para a captura.
+  - Reconexão no PiP: servidor parado → overlay "Reconectando… (3/10)" na
+    janelinha; servidor reiniciado → reconectou dentro do PiP, expandiu em
+    H.264 sem "Reconectando"; com o servidor parado até o fim das 10
+    tentativas, o app foi encerrado pelo sistema, o PiP fechou e o launcher
+    ficou; reabrir o app e religar o servidor reconectou normalmente.
+  - Barra de favoritas: chips só das favoritas, na ordem da lista, fundo
+    transparente; rolagem horizontal mostra Macro 09–12 e volta; um toque em
+    Macro 01 gerou exatamente 1 `resposta a entrada: 67 ms (dxgi)` no log do
+    servidor; favoritar "Comum 03" pelo diálogo insere o chip entre Macro 03 e
+    Macro 04 e desfavoritar remove; barra acima da barra inferior, vai para o
+    rodapé com a barra inferior oculta ("▾"/"▴"), some com teclado aberto e
+    volta ao fechar pelo Voltar do sistema, some com gamepad ligado (controles
+    do gamepad visíveis sem sobrepor a barra inferior/status) e volta ao
+    desligar; sem sobreposição com teclas, arquivos, menu `⋯`, cartão de UAC
+    ou botão mostrar; persiste após force-stop + reabrir + Conectar; no modo só
+    touchpad somem barra e botão PiP e o Home não abre PiP.
+  - Tela dividida/rotação (commit `ba12dc1`): retrato (Configurações em cima,
+    Poltergeist embaixo) e paisagem lado a lado com vídeo, botões PiP/Sair,
+    barra de favoritas e status visíveis; pinça/pan/voltar ao ajuste
+    funcionaram; toque e chip de macro geraram `resposta a entrada` em H.264;
+    reconexão dentro da tela dividida funcionou; sair da tela dividida e voltar
+    à rotação retrato restaurou a tela cheia.
+  - **UAC no PiP (simulado)**: o serviço `Poltergeist` estava **Stopped** e o
+    broker recusava o servidor Python (`bad_image`), então não houve
+    `consent.exe` real durante o PiP; o teste usou um wrapper local de teste
+    (`phase2_uac_server.py`, fora do repositório) que troca o `SecureManager`
+    por um falso e liga `_warning="secure_desktop"` com
+    `{"name":"Winlogon","uac":true,"elevated":true}`, `uac_info()` com
+    "Teste UAC (simulado)" e `input_allowed()=false`. No PiP apareceu o
+    overlay "Pedido de administrador no PC — toque para abrir" e a notificação
+    de UAC (`channel=uac`, id 7); a barra de favoritas não apareceu; ao
+    expandir, voltaram o banner "UAC: confira o programa abaixo. Aprovar:
+    segure.", o cartão "PEDIDO DE ADMINISTRADOR" com programa/editor/caminho e
+    "Negar"/"Segure p/ aprovar", com a barra de favoritas escondida; ao
+    desligar o aviso simulado, banner e cartão sumiram e a barra voltou.
+    Limitação registrada: o caminho real de UAC semântico no PiP ainda precisa
+    de uma aprovação física de UAC no PC para subir o serviço/agente
+    instalado.
+  - **Verificação curta de codec no PiP** (sem as rodadas de 10 min): com o
+    launcher em primeiro plano e o PiP aberto, o log do servidor recebeu
+    `video H.264: ... fps | 1280x720 | dxgi ...` e `video: ... fps | dxgi ...`
+    (JPEG), sem nenhuma desconexão, e o diagnóstico confirmou
+    `Codec no PC (stats): h264` e `jpeg` antes e depois de expandir; em PiP
+    ficaram ~12–22 s por codec (o script completo levou ~2,5–3 min por causa
+    dos dumps de UI e da troca de codec). Capturas: `p2_quick_h264_pip.jpg`,
+    `p2_quick_jpeg_pip.jpg`, `p2_pip_uac_sim.jpg`, `p2_pip_reconn.jpg`,
+    `p2_gp_on.jpg`.
+- **Medições longas**: puladas a pedido do usuário ("não faça as medições
+  longas de bateria, dados e CPU da Fase 2"); não há tabela comparativa da
+  Fase 2 neste documento.
+- **Limpeza**: servidor de teste e janela de animação parados; preferências
+  originais restauradas (as 12 macros de teste e as duas "Comum" removidas);
+  `/data/local/tmp/round_*.log`, prefs temporárias e `touchinject.dex`
+  removidos; `screen_off_timeout` de volta a 300000 ms; `Poltergeist.exe`
+  instalado restaurado na 8765 e app reconectado nele em H.264 normal.
+
 ## Estado atual — 2026-12-21 (Fase 1 só touchpad, local)
 
 - Branch `main` com commits locais ainda não enviados: `7ca401d` (supervisor
