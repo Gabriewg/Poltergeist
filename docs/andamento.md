@@ -5,18 +5,26 @@ privadas, senhas nem credenciais; ao atualizar, mantenha essa regra.
 
 ## Estado atual — 2026-12-22 (versão 2.8.0 local, sem release)
 
-- Branch `main` com commits locais ainda não enviados: `e0657f7` (manifest
-  `resizeableActivity` para o PiP, validado em tela dividida/rotação antes de
-  continuar), `09e3323` (PiP e barra fixa de macros favoritas no app Android),
-  o commit de documentação/CI e o commit de preparação da **2.8.0**
-  (`versionCode` 29; `VERSION`, `version_info.txt`, `service_version_info.txt`
-  e `build.gradle.kts` atualizados). Nada publicado (sem tag/release); o
-  CHANGELOG segue em `[Não lançado]` até o dia da release, e o site
-  `docs/index.html` foi atualizado para a 2.8.0.
-- Preparação da 2.8.0 validada: `ruff check .`, `test_version.py`, os 13
-  scripts de teste do servidor do CI (todos com exit 0), `testDebugUnitTest`
-  (11 testes, 0 falhas) e `assembleDebug` passaram. O CHANGELOG segue em
-  `[Não lançado]` até o dia da release; sem tag/release.
+- **2.8.0 publicada em 2026-12-22** (tag `v2.8.0` no commit `50a1bef`,
+  release https://github.com/Gabriewg/Poltergeist/releases/tag/v2.8.0), depois
+  de o usuário testar tudo (inclusive UAC real no PiP) e autorizar
+  explicitamente a publicação. Assets: `Poltergeist.exe`
+  (`f74ba4943b7fe6d240350062bf51be19dd2b295a5500628dfc5cbdbed581b0a7`),
+  `PoltergeistService.exe`
+  (`19608d66504349b1624f142e513e8b7bbb48c1549b768b5e15ba3bf1d216b068`),
+  `Poltergeist-2.8.0.apk`
+  (`0f094128bf2ee7337e778fbd3ac01cbc54faa094ceaa3b47058e7db47db427a0`) e os
+  `.sha256`. Workflows de release (`51067985052`), CI (`51067961108`) e Pages
+  (`51067959325`) passaram; `CHANGELOG.md` em `## [2.8.0] - 2026-12-22` e site
+  `docs/index.html` na 2.8.0.
+- Histórico de commits da 2.8.0: `e0657f7` (manifest `resizeableActivity` para
+  o PiP), `09e3323` (PiP e barra fixa de favoritas), `b53e8e5` (hashes),
+  `8a0ab3e` (correção do cursor no só touchpad) e `50a1bef` (CHANGELOG 2.8.0).
+- Validação final: `ruff check` limpo, os 20 scripts de teste do servidor
+  passaram (incluindo `test_gamepad.py`, `test_touchpad_only.py`,
+  `test_service.py`, `test_stats.py`, `test_cursor.py`), `test_version.py` ok,
+  `testDebugUnitTest` (14 testes JVM, com `MoveQueueTest`) e `assembleDebug`
+  ok.
 - Fase 2 implementada e validada no SM-A225M via USB: PiP só para acompanhar
   (vídeo + áudio do PC) pelo botão do topo e pelo Home/Apps recentes em H.264 e
   JPEG, reconexão e esgotamento de tentativas dentro do PiP, barra fixa de
@@ -25,16 +33,17 @@ privadas, senhas nem credenciais; ao atualizar, mantenha essa regra.
   escondendo a barra sem sobreposição), tela dividida/rotação e UAC simulado no
   PiP. A pedido do usuário, as medições longas de 10 min da Fase 2 **não**
   foram feitas; só houve uma verificação curta de codec no PiP (H.264 e JPEG).
-- PC instalado: `Poltergeist.exe` SHA-256
-  `7bb12c7e10bf4217a8cbcf5454556580ae3b6fd198f7fefee8504bad10738871` e
+- PC instalado: build local da correção do cursor com `Poltergeist.exe`
+  SHA-256 `7bb12c7e10bf4217a8cbcf5454556580ae3b6fd198f7fefee8504bad10738871` e
   `PoltergeistService.exe` SHA-256
   `b5408bf23da12fa5a6064474d111be350e675a8dbdb994159b50d0732d65fdf2`;
   `manifest.json` atualizado, serviço `Poltergeist` **Running** e GUI
-  reinstalada escutando na 8765 (build de 2026-12-22 com a correção do cursor
-  do modo só touchpad).
+  reinstalada escutando na 8765. A release publicada traz os binários gerados
+  pelo CI (`f74ba494…`, `19608d66…`), com o mesmo código-fonte.
 - Celular: SM-A225M com APK debug 2.8.0 (`versionCode` 29) reinstalado em
-  2026-12-22 10:02 (build com `MoveQueue`); app aberto sem crash, aguardando o
-  teste do usuário no modo só touchpad.
+  2026-12-22 10:02 (build com `MoveQueue`); modo só touchpad validado pelo
+  usuário. A release publicada traz o `Poltergeist-2.8.0.apk` assinado com a
+  chave de release.
 - Celular: preferências originais restauradas (host `127.0.0.1`, sem macros de
   teste, gamepad desligado), `adb reverse tcp:8765 tcp:8765` ativo, app aberto e
   conectado em H.264 normal com o `Poltergeist.exe` instalado; botão **PiP**
