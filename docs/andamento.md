@@ -29,9 +29,11 @@ privadas, senhas nem credenciais; ao atualizar, mantenha essa regra.
   conectado em H.264 normal com o `Poltergeist.exe` instalado; botão **PiP**
   visível e barra de favoritas oculta (sem favoritas). Arquivos temporários do
   celular removidos.
-- Próximo passo: aguardar confirmação explícita do usuário antes da Fase 3
-  (microfone do celular no PC por canal Opus reverso, desligado por padrão, com
-  indicador visível e botão de desligar).
+- **Fase 3 cancelada pelo usuário em 2026-12-22** (microfone do celular para o
+  PC): não implementar canais de áudio reversos, `server/mic.py` nem a permissão
+  `RECORD_AUDIO`. O uso é só ditar texto, e o ditado por voz do teclado do
+  Android já atende. Nada da Fase 3 foi escrito; o código segue no commit
+  `0122906`.
 
 ## Rodada — Fase 2: PiP e barra fixa de macros favoritas (2026-12-22)
 
