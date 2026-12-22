@@ -53,7 +53,7 @@ O histórico detalhado de cada mudança fica no `git log`.
     atualização ou Downloads não abre o PiP; falha, desconexão ou chave errada
     fecham o PiP. O modo só touchpad não tem PiP. Manifest com
     `supportsPictureInPicture` e `smallestScreenSize` (`resizeableActivity` já
-    validado em tela dividida/rotação no commit `ba12dc1`).
+    validado em tela dividida/rotação no commit `e0657f7`).
   - **Barra fixa de macros favoritas**: estrela em cada macro no diálogo **⋯ →
     Macros** e checkbox **Favorita na barra fixa** no editor (flag `f` no JSON
     `macros`, sem migração). As favoritas aparecem como botões sem faixa de

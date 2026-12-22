@@ -5,9 +5,9 @@ privadas, senhas nem credenciais; ao atualizar, mantenha essa regra.
 
 ## Estado atual — 2026-12-22 (versão 2.8.0 local, sem release)
 
-- Branch `main` com commits locais ainda não enviados: `ba12dc1` (manifest
+- Branch `main` com commits locais ainda não enviados: `e0657f7` (manifest
   `resizeableActivity` para o PiP, validado em tela dividida/rotação antes de
-  continuar), `344ceb1` (PiP e barra fixa de macros favoritas no app Android),
+  continuar), `09e3323` (PiP e barra fixa de macros favoritas no app Android),
   o commit de documentação/CI e o commit de preparação da **2.8.0**
   (`versionCode` 29; `VERSION`, `version_info.txt`, `service_version_info.txt`
   e `build.gradle.kts` atualizados). Nada publicado (sem tag/release); o
@@ -40,7 +40,7 @@ privadas, senhas nem credenciais; ao atualizar, mantenha essa regra.
   PC): não implementar canais de áudio reversos, `server/mic.py` nem a permissão
   `RECORD_AUDIO`. O uso é só ditar texto, e o ditado por voz do teclado do
   Android já atende. Nada da Fase 3 foi escrito; o código segue no commit
-  `0122906`.
+  `788bd87`.
 
 ## Rodada — Fase 2: PiP e barra fixa de macros favoritas (2026-12-22)
 
@@ -52,8 +52,8 @@ privadas, senhas nem credenciais; ao atualizar, mantenha essa regra.
   estrela em cada macro e checkbox no editor, ordem da lista, sem limite,
   rolagem horizontal e um toque executa direto. O `resizeableActivity` foi
   habilitado e validado em tela dividida (retrato e paisagem), rotação,
-  zoom/pan e modo normal antes de continuar (`ba12dc1`).
-- **App Android** (commit `344ceb1`):
+  zoom/pan e modo normal antes de continuar (`e0657f7`).
+- **App Android** (commit `09e3323`):
   - `AndroidManifest.xml`: `supportsPictureInPicture="true"` e
     `smallestScreenSize` nas `configChanges`.
   - `PipRules.kt`/`PipRulesTest.kt`: proporção reduzida e limitada a
@@ -107,7 +107,7 @@ privadas, senhas nem credenciais; ao atualizar, mantenha essa regra.
     desligar; sem sobreposição com teclas, arquivos, menu `⋯`, cartão de UAC
     ou botão mostrar; persiste após force-stop + reabrir + Conectar; no modo só
     touchpad somem barra e botão PiP e o Home não abre PiP.
-  - Tela dividida/rotação (commit `ba12dc1`): retrato (Configurações em cima,
+  - Tela dividida/rotação (commit `e0657f7`): retrato (Configurações em cima,
     Poltergeist embaixo) e paisagem lado a lado com vídeo, botões PiP/Sair,
     barra de favoritas e status visíveis; pinça/pan/voltar ao ajuste
     funcionaram; toque e chip de macro geraram `resposta a entrada` em H.264;
