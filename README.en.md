@@ -128,7 +128,7 @@ rendering/gesture layer. No remote-desktop framework (VNC, RDP, WebRTC) is used.
 | **Protocol design** | Length-prefixed binary framing with a type byte, JSON control messages, binary video payloads, strict 64 KB inbound limit, 5 s handshake timeout, forward-compatible optional fields |
 | **Android / Kotlin** | Custom `View` for video rendering and gestures (pinch zoom, pan, absolute/touchpad modes), `SSLSocket` with a custom `X509TrustManager` that pins the SPKI, hand-written PBKDF2 for API 24 compatibility, QR scanning with ZXing |
 | **Reliability** | Automatic GPU→GDI fallback and DXGI re-creation, capture paused on secure screens, watchdog that restarts a stuck capture in a new generation, connection survival through UAC/lock/login, hysteresis-based state detection, graceful degradation on capture failure |
-| **Testing** | 565 automated checks without a phone: pairing, files, clipboard, audio, H.264 pipeline, encoder (H.264/HEVC, latency profile, color conversion), cursor, stats, reconnect, power, macros, MagicDNS, trusted HTTPS and the 157 Windows service checks — plus an integration suite (TLS, replay, oversized frames, handshake timeout, persistent IP blocking, no-TLS policy) and a headless client that exercises the full pipeline without a phone |
+| **Testing** | 646 automated checks without a phone: pairing, files, clipboard, audio, H.264 pipeline, encoder (H.264/HEVC, latency profile, color conversion), cursor, stats, reconnect, touchpad-only mode (video off, UAC frame tag), power, macros, MagicDNS, trusted HTTPS and the 157 Windows service checks - plus an integration suite (TLS, replay, oversized frames, handshake timeout, persistent IP blocking, no-TLS policy) and a headless client that exercises the full pipeline without a phone |
 
 ## Features
 
@@ -949,6 +949,7 @@ cd server
 .venv\Scripts\python.exe test_cursor.py                    # cursor independent of video
 .venv\Scripts\python.exe test_stats.py                     # diagnostics (STATS and INPUT_ACK)
 .venv\Scripts\python.exe test_reconnect.py                 # instant reconnect and IDR cache
+.venv\Scripts\python.exe test_touchpad_only.py             # touchpad-only mode and UAC frame tag (69 checks)
 .venv\Scripts\python.exe test_macro.py                     # macros (steps, limits)
 .venv\Scripts\python.exe test_magicdns.py                  # Tailscale name parsing
 .venv\Scripts\python.exe test_trust.py                     # trust controls (114 checks)

@@ -80,6 +80,10 @@ jobs:
         working-directory: server
         run: python test_pipeline.py
 
+      - name: Testes do modo so touchpad (video desligado e tag do UAC)
+        working-directory: server
+        run: python test_touchpad_only.py
+
       - name: Testes das macros (atalhos personalizados)
         working-directory: server
         run: python test_macro.py
@@ -136,3 +140,11 @@ jobs:
           chmod +x gradlew
           if [ -n "$ANDROID_HOME" ]; then echo "sdk.dir=$ANDROID_HOME" > local.properties; fi
           ./gradlew assembleDebug --no-daemon --console=plain
+
+      - name: Testes locais (tag do quadro seguro do UAC)
+        working-directory: android
+        shell: bash
+        run: |
+          chmod +x gradlew
+          if [ -n "$ANDROID_HOME" ]; then echo "sdk.dir=$ANDROID_HOME" > local.properties; fi
+          ./gradlew testDebugUnitTest --no-daemon --console=plain

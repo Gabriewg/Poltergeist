@@ -3,6 +3,45 @@
 Formato baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.0.0/).
 O histórico detalhado de cada mudança fica no `git log`.
 
+## [Não lançado]
+
+### Adicionado
+
+- **Modo só touchpad (Fase 1)**: o celular vira touchpad relativo (toque,
+  rolagem com dois dedos, clique direito e arrastar) e o PC para de
+  capturar, codificar e enviar vídeo, voltando ao codec anterior sem
+  reconectar.
+  - **Servidor**: `{"t":"r","video":"off"}` guarda o codec preferido e entra em
+    `_stream_off` (sem captura, encoder nem quadros; ping, cursor, entrada,
+    áudio e UAC continuam). O `SCREEN` confirma `codec:"off"` e
+    `video_off_ok:true`; `STATS` zera fps/bitrate/custos; `HELLO` aceita
+    `video_off:true` para reconexões no modo. Voltar ao codec anterior reusa a
+    mesma conexão. O ciclo da captura H.264 foi centralizado em um supervisor
+    (commit `7ca401d`): o último pedido vence, timeout não cria segundo feeder
+    e os objetos de captura/JPEG só são liberados quando nenhuma sessão usa
+    vídeo (`test_touchpad_only.py`, 69 verificações; `test_pipeline.py` foi a
+    38).
+  - **UAC**: cada quadro da tela segura leva um tag de 64 bits derivado do token
+    do pedido atual (`protocol.uac_frame_tag` no campo `ts` do `FRAME` e em
+    `MSG_VIDEO_SECURE`, tipo `0x29`). `view_secure` só vale no modo desligado e
+    manda apenas quadros seguros, nunca o desktop normal; o aviso inclui
+    `uac_req`. App antigo (sem `secure_frame_tag`) continua recebendo
+    `MSG_VIDEO` durante o UAC. No app, "Aprovar" só habilita depois de um
+    quadro do pedido atual ter sido visto; "Ver tela" mostra a tela segura em
+    tela cheia e "Voltar ao pedido" restaura o cartão; sair do app/segundo
+    plano limpa o quadro e volta a bloquear até pedir de novo. Testes JVM em
+    `UacFrameGateTest`.
+  - **App Android**: linha única **Só touchpad: desligado/ligado** no menu `⋯`
+    (não persiste ao reabrir o app; sobrevive a queda de conexão enquanto o app
+    está aberto), fundo escuro estático com o fantasma azul, gamepad desligado
+    e liberado com aviso "precisa do vídeo", botão de som do PC visível no
+    modo, aviso "Atualize o Poltergeist no PC para usar o modo só touchpad" em
+    servidor antigo, diagnóstico com "Só touchpad (vídeo desligado)" e "Codec
+    no PC (stats)", e estado "Só touchpad" com latência no lugar de fps.
+  - **CI e documentação**: o CI roda `test_touchpad_only.py` e
+    `testDebugUnitTest`; README/README.en atualizados para 646 verificações sem
+    celular; medições locais no `docs/andamento.md`.
+
 ## [2.7.0] - 2026-12-18
 
 Primeira versão publicada depois da 2.5.5. Reúne o lote da Fase 6 (2.6.0

@@ -1232,6 +1232,16 @@ por codec e primeiro quadro saindo do cache):
 .venv\Scripts\python.exe test_reconnect.py
 ```
 
+Testes do modo só touchpad (vídeo desligado sem capturar nem codificar, volta ao
+codec anterior sem reconectar, trocas rápidas liga/desliga, liberação dos
+objetos de captura só quando nenhuma sessão usa vídeo, supervisor da captura
+H.264, tag do quadro seguro do UAC amarrado ao pedido atual, "Ver tela" sem
+ligar o vídeo normal e app antigo sem tag; 69 verificações):
+
+```powershell
+.venv\Scripts\python.exe test_touchpad_only.py
+```
+
 Testes do serviço (Fases 1 a 4: enquadramento, protocolo, SDDL, identidade,
 configuração, máquina de estados, gate do `consent.exe` com backend falso,
 interruptor em tempo real, conversão do quadro, hash da imagem, decisão
@@ -1250,13 +1260,13 @@ Lint (as mesmas regras que rodam no CI):
 ```
 
 O CI (`.github/workflows/ci.yml`) roda o lint, a checagem de sintaxe, os
-imports, o `test_version.py` e os demais conjuntos: os **565** sem celular
+imports, o `test_version.py` e os demais conjuntos: os **646** sem celular
 (28 do pareamento, 22 do canal de arquivos, 5 da área de transferência,
-14 do áudio, 27 do pipeline H.264, 97 do encoder H.264/HEVC e conversão,
+14 do áudio, 38 do pipeline H.264, 97 do encoder H.264/HEVC e conversão,
 21 das macros, 38 do MagicDNS, 72 do HTTPS confiável, 114 dos controles de
-confiança, 38 do cliente web, 27 do Wake-on-LAN, 12 de energia, 4 do cursor,
-22 do diagnóstico e 24 da reconexão) e os **157** testes do serviço (Fases 1-4),
-em cada PR e push na `main`.
+confiança, 38 do cliente web, 27 do Wake-on-LAN, 12 de energia, 5 do cursor,
+22 do diagnóstico, 24 da reconexão e 69 do modo só touchpad) e os **157**
+testes do serviço (Fases 1-4), em cada PR e push na `main`.
 
 Validação em aparelho real (Moto G86 5G, Android 16) por USB com `adb reverse`:
 envio e recebimento de pastas com subpastas nos dois sentidos, SHA-256 dos

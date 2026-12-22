@@ -3,6 +3,118 @@
 Registro de trabalho para retomar o contexto depois. Não contém PIN, chaves
 privadas, senhas nem credenciais; ao atualizar, mantenha essa regra.
 
+## Estado atual — 2026-12-21 (Fase 1 só touchpad, local)
+
+- Branch `main` com commits locais ainda não enviados: `7ca401d` (supervisor
+  da captura H.264), `17716f2` (servidor: modo só touchpad e tag do UAC),
+  `9652d9b` (app Android) e o commit de documentação/CI. Nada publicado (sem
+  tag/release); versão segue 2.7.0 (`versionCode` 28).
+- Fase 1 implementada e validada no SM-A225M: modo só touchpad (vídeo
+  desligado sem reconectar), gamepad bloqueado, som do PC, reconexão mantendo o
+  modo, UAC com "Ver tela"/"Voltar ao pedido" e Aprovar só após quadro do
+  pedido atual, e aviso de servidor antigo. Medições de 10 min em H.264/JPEG
+  normal e só touchpad na rodada abaixo.
+- PC instalado: `Poltergeist.exe` SHA-256
+  `ce656fc7be748afd882551d41856b664f2070d98956a71cbc1325445f0e648d4` e
+  `PoltergeistService.exe` SHA-256
+  `1c203deec701bde1c67673cf5a8ae7d0f820cc08206d4fe3c01c0e25ed6a1582`;
+  `manifest.json` sem BOM, serviço `Poltergeist` Running e GUI restaurada em
+  H.264 normal.
+- Celular: preferências originais restauradas (host `127.0.0.1`, modo Toque,
+  sem persistir só touchpad), Wi-Fi de casa reconectado (a
+  rede de teste foi esquecida) e arquivos temporários do logger removidos. Com o
+  cabo USB reconectado, `adb reverse tcp:8765 tcp:8765` refeito e app aberto
+  pelo cartão "Conectar": sessão em H.264 normal (`h264_qsv`) pelo
+  `Poltergeist.exe` instalado, menu com "Só touchpad: desligado" e diagnóstico
+  `Codec no PC (stats): h264`.
+- Próximo passo: aguardar confirmação explícita do usuário antes da Fase 2
+  (PiP + barra fixa de atalhos) ou da Fase 3 (microfone do celular no PC).
+
+## Rodada — Fase 1: modo só touchpad (2026-12-21)
+
+- **Servidor**: `{"t":"r","video":"off"}` guarda o codec preferido em
+  `Session.video_pref` e entra em `_stream_off` (loop de 50 ms sem captura,
+  encoder nem quadros; mantém aviso, UAC, cursor, entrada, áudio e ping). O
+  `SCREEN` confirma `codec:"off"` e `video_off_ok:true`; `STATS` zera
+  fps/bitrate/custos e informa `codec:"off"`; `HELLO` aceita `video_off:true`
+  para reconectar no modo. Voltar ao codec anterior (`h264`/`hevc`/`jpeg`)
+  reusa a mesma conexão e invalida o encoder. O ciclo da captura H.264 foi
+  centralizado em um supervisor (commit `7ca401d`): o último pedido vence,
+  timeout não cria segundo feeder e os objetos de captura/JPEG só são liberados
+  quando nenhuma sessão usa vídeo. `test_pipeline.py` passou a 38 verificações
+  e `test_touchpad_only.py` cobre 69 (modo off, trocas rápidas liga/desliga,
+  liberação de objetos, H.264, UAC com tag, app antigo e `rel`/watchdog).
+- **UAC**: `protocol.uac_frame_tag(token)` deriva um tag de 64 bits do token do
+  pedido atual, levado no campo `ts` do `FRAME` e em `MSG_VIDEO_SECURE` (tipo
+  `0x29`, cursor + tag + JPEG). `view_secure` só vale com o vídeo desligado e
+  manda apenas quadros seguros, nunca o desktop normal; o aviso inclui
+  `uac_req`. App antigo (sem `secure_frame_tag`) continua recebendo
+  `MSG_VIDEO` durante o UAC. No app, `UacFrameGate` rejeita tag 0, token vazio
+  ou pedido antigo; "Aprovar" só habilita depois de um quadro do pedido atual
+  ter sido visto. "Ver tela" mostra a tela segura em tela cheia e "Voltar ao
+  pedido" restaura o cartão; segundo plano/`onPause` limpa o quadro e volta a
+  bloquear até pedir de novo. Testes JVM em `UacFrameGateTest` (3 testes).
+- **App Android** (commit `9652d9b`): linha única **Só touchpad:
+  desligado/ligado** no menu `⋯`, fundo escuro estático com o fantasma azul e
+  estrelas (desenhado no app, sem asset novo), `RemoteView` relativo sem vídeo,
+  gamepad desligado/liberado com "precisa do vídeo", botão de som do PC no
+  modo, aviso "Atualize o Poltergeist no PC para usar o modo só touchpad" em
+  servidor antigo, diagnóstico com "Só touchpad (vídeo desligado)" e "Codec no
+  PC (stats)", e estado "Só touchpad" com latência no lugar de fps. O modo não
+  persiste ao reabrir o app, mas sobrevive a queda de conexão enquanto o app
+  está aberto.
+- **Validação real no SM-A225M**: toque/rolagem/clique direito/arrastar
+  relativos movendo o cursor do PC (672,443 → 1325,624 no teste de swipe);
+  gamepad com linha "Gamepad: precisa do vídeo" e aviso ao tocar; botão de som
+  do PC ligando/desligando o áudio no servidor; botão Touchpad com aviso "No
+  modo só touchpad, a tela já é um touchpad"; saída do modo restaurando H.264
+  sem reconectar; queda/retomada do servidor reconectando com `video_off` e
+  mantendo o fundo; force-stop + reabertura voltando ao modo normal; UAC com
+  agente novo (cartão com Aprovar bloqueado → "Ver tela" → quadro seguro em
+  tela cheia → "Voltar ao pedido" → Aprovar habilitado → Negar ok; Aprovar já
+  validado antes), agente antigo (quadros `ts=0` ignorados e aviso de timeout
+  após 6 s) e `onPause` limpando o portão; servidor antigo (extraído de
+  `7ca401d`) recebendo o app em H.264 normal, exibindo a bolha "Atualize o
+  Poltergeist no PC para usar o modo só touchpad" e mantendo o modo desligado.
+- **Testes automatizados**: `test_touchpad_only.py` (69 verificações),
+  `test_pipeline.py` (38), `ruff check .` limpo, `:app:testDebugUnitTest`
+  (`UacFrameGateTest`, 3 testes) e `:app:assembleDebug` OK. CI atualizado para
+  rodar `test_touchpad_only.py` e `testDebugUnitTest`; README/README.en com
+  **646** verificações sem celular.
+
+### Medições (celular sem cabo, Wi-Fi de teste, 10 min 20 s por rodada)
+
+Metodologia: mesmo servidor fonte Python (`phase1_server.py --video
+jpeg|h264`), janela animada em tela cheia (1366x768, saída 1280x720) e
+estímulo de toque/rolagem a cada ~20 s; celular SM-A225M com tela ligada e
+brilho manual 87, `USB powered:false` e `status:3` em todas as rodadas. CPU do
+celular pelo `/proc/<pid>/stat` do app (HZ=100, % de um núcleo); CPU do PC pelo
+`GetProcessTimes` do processo filho do servidor (8 CPUs lógicas, % de um
+núcleo); dados pelo `/proc/net/dev` da `wlan0`; bateria pelo `dumpsys battery`
+a cada ~20 s (31 amostras) e pelo contador de carga. Codec confirmado no
+diagnóstico do app ("Codec no PC (stats)") no início e no fim de cada rodada.
+
+| Rodada (620 s) | Codec stats início/fim | Celular CPU (% 1 núcleo) | PC servidor CPU (% 1 núcleo) | wlan0 total (MB) | wlan0 rx (Mbps) | Bateria `current now` média (mA) | Contador de carga | Nível | Temp máx |
+|---|---|---|---|---|---|---|---|---|---|
+| R1 H.264 normal | h264 / h264 | 95,6 | 115,2 (14,4% dos 8) | 276,84 | 3,51 | −211,2 (min −423, max −136) | 0 (preso em 100%) | 100→100 | 32,8 °C |
+| R2 H.264 só touchpad | off / off | 4,0 | 0,05 | 0,55 | 0,004 | −120,1 (min −311, max −84) | 0 (preso em 100%) | 100→100 | 32,8 °C |
+| R3 JPEG normal | jpeg / jpeg | 99,7 | 119,5 (14,9% dos 8) | 634,33 | 8,07 | −189,2 (min −257, max −114) | 35,0 mAh (203,9 mA) | 100→99 | 33,0 °C |
+| R4 JPEG só touchpad | off / off | 4,8 | 0,06 | 0,78 | 0,005 | −128,6 (min −265, max −86) | 15,0 mAh (87,5 mA) | 99→98 | 33,0 °C |
+
+- Log do servidor: R1 **25,0 fps** e 16,3 KB/bloco; R3 **26,2 fps** e
+  36,2 KB/frame; R2/R4 sem nenhuma linha de vídeo. O "FPS no app" dos
+  diagnósticos (4–10) foi capturado com a animação pausada para o
+  `uiautomator`; a taxa média acima é a do log durante a rodada.
+- Reduções H.264 normal → só touchpad: CPU do celular −95,8%, CPU do PC
+  −99,96%, dados −99,8%, corrente média −43,1%. Em JPEG: −95,2%, −99,95%,
+  −99,9% e −32,0%.
+- O contador de carga do Samsung não se move enquanto o nível está em 100%
+  (R1/R2); em R3/R4 ele dá 203,9 e 87,5 mA, na mesma ordem do `current now`
+  (−189 e −129 mA). A corrente residual no modo só touchpad (~120–130 mA) é
+  dominada pela tela ligada, que continua acesa de propósito no modo.
+- O PC no modo só touchpad não captura nem codifica: 0,05–0,06% de um núcleo
+  no processo servidor, contra 115–120% no modo normal.
+
 ## Estado atual — 2026-12-18
 
 - Branch `main` sincronizada com `origin/main` em `c4bfe32` (site e CHANGELOG
