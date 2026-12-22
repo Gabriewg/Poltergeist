@@ -38,7 +38,7 @@
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|navigation|uiMode"
             android:exported="true"
             android:launchMode="singleTop"
-            android:resizeableActivity="false"
+            android:resizeableActivity="true"
             android:theme="@style/AppTheme"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
