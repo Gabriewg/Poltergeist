@@ -13,6 +13,7 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.app.PictureInPictureParams
 import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
@@ -20,9 +21,11 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Matrix
+import android.graphics.Rect
 import android.graphics.SurfaceTexture
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
@@ -40,7 +43,9 @@ import android.os.Vibrator
 import android.os.VibratorManager
 import android.text.Editable
 import android.text.InputType
+import android.text.TextUtils
 import android.text.TextWatcher
+import android.util.Rational
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.TextureView
@@ -51,7 +56,9 @@ import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
 import android.view.animation.AnimationUtils
 import android.view.animation.DecelerateInterpolator
+import android.widget.CheckBox
 import android.widget.EditText
+import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
@@ -61,6 +68,8 @@ import android.widget.FrameLayout
 import android.widget.TextView
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.fragment.app.FragmentActivity
 import com.google.zxing.integration.android.IntentIntegrator
 import org.json.JSONArray
@@ -96,6 +105,10 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
         const val TOUCHPAD_EXIT_TIMEOUT_MS = 2500L
         // Macros: mesmo teto do servidor (passos por atalho).
         const val MACRO_MAX_STEPS = 24
+        // Barra fixa de favoritas (Fase 2): 44dp da barra + 4dp de respiro.
+        const val MACRO_BAR_TOTAL_DP = 48
+        // Janela para nao entrar em PiP ao abrir um seletor/leitor externo.
+        const val PIP_SUPPRESS_MS = 4000L
         // Historico de PCs recentes (um toque para reconectar).
         const val RECENTES_MAX = 8
     }
@@ -192,6 +205,10 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
     private lateinit var topBar: View
     private lateinit var bottomBar: View
     private lateinit var showBtn: TextView
+    private lateinit var pipBtn: TextView
+    private lateinit var pipOverlay: TextView
+    private lateinit var macroBar: HorizontalScrollView
+    private lateinit var macroRow: LinearLayout
     private lateinit var statusText: TextView
     private lateinit var warningBanner: TextView
     private lateinit var uacModeBanner: TextView
@@ -244,6 +261,18 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
     private lateinit var uacRefreshBtn: TextView
     private lateinit var uacViewBtn: TextView
     private lateinit var uacSecureBackBtn: TextView
+
+    // Fase 2: PiP (so' para acompanhar o video) e barra de macros favoritas.
+    private var pipSupported = false
+    private var inPip = false
+    private var barsVisible = true
+    private var barsBeforePip = true
+    private var suppressPipUntil = 0L
+    private var lastMacroTapAt = 0L
+    private var lastWarningKind = ""
+    private var lastWarningOn = false
+    private var lastWarningControl = ""
+    private var lastWarningUac = false
 
     // Fase 1: modo so' touchpad. Nao persiste entre aberturas do app (o app
     // abre sempre em modo normal); sobrevive a quedas de conexao enquanto a
@@ -495,6 +524,11 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
         prefs = getSharedPreferences("poltergeist", MODE_PRIVATE)
 
         bindViews()
+        setupPip()
+        setupImeTracking()
+        bottomBar.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            updateMacroBarOffsets()
+        }
         checkForUpdates()
         // Fantasminha flutuando na tela de conexao (como no site).
         ghost.startAnimation(AnimationUtils.loadAnimation(this, R.anim.flutuar))
@@ -701,6 +735,10 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
         topBar = findViewById(R.id.topBar)
         bottomBar = findViewById(R.id.bottomBar)
         showBtn = findViewById(R.id.showBtn)
+        pipBtn = findViewById(R.id.pipBtn)
+        pipOverlay = findViewById(R.id.pipOverlay)
+        macroBar = findViewById(R.id.macroBar)
+        macroRow = findViewById(R.id.macroRow)
         statusText = findViewById(R.id.statusText)
         warningBanner = findViewById(R.id.warningBanner)
         uacModeBanner = findViewById(R.id.uacModeBanner)
@@ -833,6 +871,7 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
         updateBanner.visibility = View.VISIBLE
         updateBanner.setOnClickListener {
             try {
+                suppressPipBriefly()
                 startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(RELEASES_URL)))
             } catch (_: Exception) {
                 // Sem navegador: o aviso continua visivel.
@@ -929,17 +968,179 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
         if (uacPromptActive && !uacAsked && uacControl == "input" && !touchpadOnly) {
             askUacPermission()
         }
+        if (!inPip) {
+            updatePipParams()
+            refreshMacroBar()
+            updatePipOverlay()
+        }
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) {
-            hideSystemBars()
+            if (!inPip) hideSystemBars()
             // Texto copiado em outro app enquanto o Poltergeist estava atras.
-            if (connected && clipSupported && clipAuto) {
+            if (connected && clipSupported && clipAuto && !inPip) {
                 clipHandler.removeCallbacks(clipPoll)
                 clipHandler.postDelayed(clipPoll, 600)
             }
+        }
+    }
+
+    /** Android 10/11: Home/Recent Apps chamam onUserLeaveHint; o 12+ usa auto-enter. */
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (!PipRules.useUserLeaveHintFallback(Build.VERSION.SDK_INT)) return
+        if (SystemClock.uptimeMillis() < suppressPipUntil) return
+        enterPip()
+    }
+
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        val entrando = isInPictureInPictureMode && !inPip
+        val saindo = !isInPictureInPictureMode && inPip
+        inPip = isInPictureInPictureMode
+        if (entrando) {
+            barsBeforePip = barsVisible
+            closeMenus()
+            closeKeyboard()
+            releaseGamepadInputs()
+            applyPipUi()
+        } else if (saindo) {
+            applyPipUi()
+            if (connected) {
+                setBarsVisible(barsBeforePip)
+                if (uacPromptActive && uacSemantic) {
+                    uacPanel.visibility = if (uacViewingSecure) View.GONE else View.VISIBLE
+                    updateUacCountdown()
+                }
+                if (lastWarningOn) {
+                    showWarning(lastWarningKind, true, lastWarningControl, lastWarningUac)
+                } else {
+                    warningBanner.visibility = View.GONE
+                }
+                updateUacModeBanner()
+                updateAudioLabel()
+                refreshMacroBar()
+            }
+            if (resumed) hideSystemBars()
+        } else {
+            applyPipUi()
+        }
+        updatePipParams()
+    }
+
+    // ------------------------------------------------------------ PiP (Fase 2)
+
+    private fun setupPip() {
+        pipSupported = packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
+        pipBtn.setOnClickListener { enterPip() }
+        pipBtn.visibility = View.GONE
+    }
+
+    private fun pipAllowed(): Boolean =
+        connected && !touchpadOnly && !touchpadPending && pipSupported
+
+    private fun buildPipParams(autoEnter: Boolean): PictureInPictureParams {
+        val largura = if (videoWidth > 0) videoWidth else serverVw
+        val altura = if (videoHeight > 0) videoHeight else serverVh
+        val (w, h) = PipRules.aspectRatio(largura, altura)
+        val builder = PictureInPictureParams.Builder().setAspectRatio(Rational(w, h))
+        val rect = Rect()
+        if (::remoteRoot.isInitialized && remoteRoot.getGlobalVisibleRect(rect) &&
+            rect.width() > 0 && rect.height() > 0
+        ) {
+            builder.setSourceRectHint(rect)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            builder.setAutoEnterEnabled(autoEnter && pipAllowed() && !inPip)
+        }
+        return builder.build()
+    }
+
+    /** Atualiza o botao do topo e o auto-enter (Home/Recent Apps no Android 12+). */
+    private fun updatePipParams() {
+        if (!pipSupported || !::remoteRoot.isInitialized) return
+        if (::pipBtn.isInitialized) {
+            pipBtn.visibility = if (pipAllowed() && !inPip) View.VISIBLE else View.GONE
+        }
+        try {
+            setPictureInPictureParams(buildPipParams(autoEnter = true))
+        } catch (_: Exception) {
+            // OEM sem PiP efetivo: segue sem, sem derrubar a sessao.
+        }
+    }
+
+    private fun enterPip() {
+        if (!pipAllowed() || inPip) return
+        try {
+            if (!enterPictureInPictureMode(buildPipParams(autoEnter = false))) {
+                toast(getString(R.string.pip_unavailable))
+            }
+        } catch (_: Exception) {
+            toast(getString(R.string.pip_unavailable))
+        }
+    }
+
+    /** Abrir seletor/leitor externo nao pode virar PiP no Android 10/11. */
+    private fun suppressPipBriefly() {
+        suppressPipUntil = SystemClock.uptimeMillis() + PIP_SUPPRESS_MS
+    }
+
+    /** No PiP so' fica o video e o aviso compacto; ao sair, a UI volta. */
+    private fun applyPipUi() {
+        if (!::remoteRoot.isInitialized) return
+        if (inPip) {
+            topBar.visibility = View.GONE
+            bottomBar.visibility = View.GONE
+            showBtn.visibility = View.GONE
+            keysPanel.visibility = View.GONE
+            filesPanel.visibility = View.GONE
+            warningBanner.visibility = View.GONE
+            uacModeBanner.visibility = View.GONE
+            uacPanel.visibility = View.GONE
+            uacSecureBackBtn.visibility = View.GONE
+            audioPill.visibility = View.GONE
+            if (::gamepadView.isInitialized) gamepadView.visibility = View.GONE
+            if (::pipBtn.isInitialized) pipBtn.visibility = View.GONE
+            if (::macroBar.isInitialized) {
+                macroBar.visibility = View.GONE
+                updateMacroBarOffsets()
+            }
+        } else if (connected) {
+            topBar.visibility = View.VISIBLE
+            if (::pipBtn.isInitialized) {
+                pipBtn.visibility = if (pipAllowed()) View.VISIBLE else View.GONE
+            }
+            if (::gamepadView.isInitialized) {
+                gamepadView.visibility =
+                    if (gamepadOn && !touchpadOnly) View.VISIBLE else View.GONE
+            }
+            updateAudioLabel()
+            updateUacModeBanner()
+            refreshMacroBar()
+        }
+        updatePipOverlay()
+    }
+
+    private fun updatePipOverlay() {
+        if (!::pipOverlay.isInitialized) return
+        val reconnecting = connected && retryAttempt > 0
+        when (PipRules.overlay(inPip, reconnecting, uacPromptActive)) {
+            PipRules.Overlay.RECONNECTING -> {
+                pipOverlay.text = getString(
+                    R.string.pip_reconnecting, retryAttempt.coerceAtLeast(1), MAX_RETRIES
+                )
+                pipOverlay.visibility = View.VISIBLE
+            }
+            PipRules.Overlay.UAC -> {
+                pipOverlay.text = getString(R.string.pip_uac)
+                pipOverlay.visibility = View.VISIBLE
+            }
+            PipRules.Overlay.NONE -> pipOverlay.visibility = View.GONE
         }
     }
 
@@ -987,6 +1188,7 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
 
     private fun launchScanner() {
         try {
+            suppressPipBriefly()
             IntentIntegrator(this)
                 .setDesiredBarcodeFormats(IntentIntegrator.QR_CODE)
                 .setPrompt("Aponte para o QR exibido no PC")
@@ -2201,6 +2403,7 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
                 serverVw = info.optInt("vw", serverVw)
                 serverVh = info.optInt("vh", serverVh)
                 serverBitrate = info.optInt("bitrate", serverBitrate)
+                updatePipParams()
 
                 filesSupported = info.optBoolean("files_ok", false)
                 filesBtn.alpha = if (filesSupported) 1f else 0.45f
@@ -2425,6 +2628,8 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
                 }
                 showWarning(kind, on, control, uac)
                 updateUacModeBanner()
+                refreshMacroBar()
+                updatePipOverlay()
             }
 
             override fun onUacInfo(info: JSONObject) {
@@ -2555,6 +2760,7 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
                 starfield.visibility = View.VISIBLE
                 connectStatus.text = "Conexão bloqueada: a chave do PC não confere"
                 showMitmDialog(expected, actual, allowRepair = !eraPareamento)
+                if (inPip) finish()
             }
 
             override fun onClosed() {
@@ -2582,6 +2788,10 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
         touchpadBg.visibility = if (touchpadOnly) View.VISIBLE else View.GONE
         updateTouchpadMenuLabel()
         setBarsVisible(true)
+        updatePipParams()
+        refreshMacroBar()
+        updatePipOverlay()
+        if (inPip) applyPipUi()
         updateStatus()
     }
 
@@ -2638,6 +2848,7 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
         }
         videoSurface.visibility = View.VISIBLE
         attachSurfaceSink()
+        updatePipParams()
     }
 
     /** Cria/reaproveita o decoder e liga o sink assim que o Surface existe. */
@@ -2677,6 +2888,7 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
             remoteView.clearExternalVideo()
         }
         if (notifyServer && estava) client?.requestJpeg()
+        updatePipParams()
     }
 
     /**
@@ -2738,10 +2950,15 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
         if (::gamepadView.isInitialized) {
             gamepadView.resetUi()
             gamepadView.visibility =
-                if (gamepadOn && connected && !touchpadOnly) View.VISIBLE else View.GONE
+                if (gamepadOn && connected && !touchpadOnly && !inPip) View.VISIBLE else View.GONE
         }
         updateGamepadLabel()
         updateTouchpadMenuLabel()
+        lastWarningOn = false
+        lastWarningKind = ""
+        refreshMacroBar()
+        updatePipParams()
+        updatePipOverlay()
     }
 
     // ------------------------------------------------------- modo so' touchpad
@@ -2782,6 +2999,7 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
         c.videoOff = true
         c.requestVideoOff()
         updateTouchpadMenuLabel()
+        updatePipParams()
         touchpadHandler.removeCallbacks(touchpadEnterTimeout)
         touchpadHandler.postDelayed(touchpadEnterTimeout, TOUCHPAD_ENTER_TIMEOUT_MS)
     }
@@ -2840,6 +3058,8 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
         }
         refreshUacActionState()
         updateStatus()
+        updatePipParams()
+        refreshMacroBar()
     }
 
     /** Sai do modo: restaura gesto/gamepad e pede o video de volta sem reconectar. */
@@ -2890,6 +3110,8 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
             refreshUacActionState()
             updateStatus()
         }
+        updatePipParams()
+        refreshMacroBar()
     }
 
     /** Fim da sessao (desconectar, falha, chave errada): esquece o modo. */
@@ -2916,6 +3138,10 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
         updateTouchpadMenuLabel()
         if (::gamepadBtn.isInitialized) updateGamepadLabel()
         if (::modeBtn.isInitialized) updateModeLabel()
+        if (::macroBar.isInitialized) {
+            refreshMacroBar()
+            updatePipParams()
+        }
     }
 
     /** Solta tudo o que o gamepad segurou (teclas/botoes) antes de pausar ou cair. */
@@ -2933,8 +3159,9 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
         GamepadStore.setEnabled(prefs, gamepadOn)
         gamepadView.releaseAllInputs()
         gamepadView.visibility =
-            if (gamepadOn && connected && !touchpadOnly) View.VISIBLE else View.GONE
+            if (gamepadOn && connected && !touchpadOnly && !inPip) View.VISIBLE else View.GONE
         updateGamepadLabel()
+        refreshMacroBar()
     }
 
     private fun updateGamepadLabel() {
@@ -2979,7 +3206,7 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
         val delay = minOf(1000L shl retryAttempt, 15000L)
         retryAttempt++
         warningBanner.text = "Reconectando… ($retryAttempt/$MAX_RETRIES)"
-        warningBanner.visibility = View.VISIBLE
+        warningBanner.visibility = if (inPip) View.GONE else View.VISIBLE
         val action = Runnable {
             retryAction = null
             if (connected && client == null) {
@@ -2988,6 +3215,7 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
         }
         retryAction = action
         ui.postDelayed(action, delay)
+        updatePipOverlay()
     }
 
     private fun cancelRetry() {
@@ -3018,6 +3246,8 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
         starfield.visibility = View.VISIBLE
         val dica = hintForFailure(message)
         connectStatus.text = if (dica != null) "Falha: $message\n$dica" else "Falha: $message"
+        // Numa janelinha PiP nao da' para reconectar: fecha o PiP e volta.
+        if (inPip) finish()
     }
 
     /** Dica curta baseada no erro real e no endereco — so cita Tailscale quando faz sentido. */
@@ -3127,6 +3357,7 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
         connectStatus.text = "Desconectado"
         syncLinkChips()
         updateLastPcCard()
+        if (inPip) finish()
     }
 
     /** Caixa de diagnostico: numeros reais do PC + RTT de entrada medido no app. */
@@ -3207,7 +3438,11 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
     /** Banner sobre o video: avisa sem bloquear gestos nem derrubar a sessao. */
     private fun showWarning(kind: String, on: Boolean, control: String, uac: Boolean) {
         if (!on) {
+            lastWarningOn = false
             warningBanner.visibility = View.GONE
+            updateUacModeBanner()
+            updatePipOverlay()
+            refreshMacroBar()
             return
         }
         val texto = when (kind) {
@@ -3238,6 +3473,10 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
                     "Janela de administrador: cliques ignorados."
             else -> return
         }
+        lastWarningKind = kind
+        lastWarningOn = true
+        lastWarningControl = control
+        lastWarningUac = uac
         warningBanner.text = texto
         warningBanner.setBackgroundResource(
             if (kind == "secure_desktop" && uac &&
@@ -3247,7 +3486,11 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
             else
                 R.drawable.bg_warning
         )
-        warningBanner.visibility = View.VISIBLE
+        // No PiP o banner nao cabe: o aviso vira o overlay compacto.
+        warningBanner.visibility = if (inPip) View.GONE else View.VISIBLE
+        updateUacModeBanner()
+        updatePipOverlay()
+        refreshMacroBar()
     }
 
     // ------------------------------------------------------ UAC semantico
@@ -3335,7 +3578,9 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
         }
         uacSemantic = pode
         uacToken = if (pode) token else ""
-        uacPanel.visibility = View.VISIBLE
+        // No PiP o cartao nao cabe: fica so' o indicador compacto/notificacao
+        // e a decisao acontece ao expandir a janelinha.
+        uacPanel.visibility = if (inPip) View.GONE else View.VISIBLE
         if (pode) {
             val tokenMudou = uacGate.setToken(token)
             if (tokenMudou) {
@@ -3369,6 +3614,8 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
         }
         showWarning("secure_desktop", true, uacControl, true)
         updateUacModeBanner()
+        refreshMacroBar()
+        updatePipOverlay()
     }
 
     private fun hideUacPanel() {
@@ -3388,6 +3635,8 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
         // Sem cartao de UAC, o quadro seguro nao fica pendurado no fundo.
         if (touchpadOnly && ::remoteView.isInitialized) remoteView.clearFrame()
         if (uacPromptActive) showWarning("secure_desktop", true, uacControl, true)
+        refreshMacroBar()
+        updatePipOverlay()
     }
 
     private fun setUacActions(pode: Boolean) {
@@ -3601,13 +3850,15 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
         hideUacPanel()
         cancelUacNotification()
         updateUacModeBanner()
+        refreshMacroBar()
+        updatePipOverlay()
     }
 
     /** Banner permanente enquanto a aprovacao remota de UAC esta' ligada no PC. */
     private fun updateUacModeBanner() {
         // Fica no mesmo lugar do aviso de tela protegida: quando ha' um aviso
         // mais especifico na tela, o aviso tem prioridade (sem sobreposicao).
-        val mostrar = connected && uacSwitchOn && !uacPromptActive &&
+        val mostrar = connected && !inPip && uacSwitchOn && !uacPromptActive &&
             !uacBannerHidden && warningBanner.visibility != View.VISIBLE
         uacModeBanner.text = if (uacIdleMinutes > 0)
             "⚠ UAC remoto · desliga em $uacIdleMinutes min  ✕"
@@ -3947,6 +4198,7 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
                 putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
             }
             @Suppress("DEPRECATION")
+            suppressPipBriefly()
             startActivityForResult(intent, REQ_FILES)
         } catch (_: Exception) {
             toast("Nenhum seletor de arquivos disponível")
@@ -3962,6 +4214,7 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
                 )
             }
             @Suppress("DEPRECATION")
+            suppressPipBriefly()
             startActivityForResult(intent, REQ_FOLDER)
         } catch (_: Exception) {
             toast("Nenhum seletor de pastas disponível")
@@ -4216,6 +4469,7 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
 
     private fun openDownloads() {
         try {
+            suppressPipBriefly()
             startActivity(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS))
         } catch (_: Exception) {
             toast("Não foi possível abrir a pasta Downloads")
@@ -4413,11 +4667,16 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
     }
 
     private fun setBarsVisible(visible: Boolean) {
+        barsVisible = visible
         closeMenus()
         bottomBar.visibility = if (visible) View.VISIBLE else View.GONE
         showBtn.visibility = if (visible) View.GONE else View.VISIBLE
         if (!visible) keysPanel.visibility = View.GONE
         keysBtn.setBackgroundResource(if (keysPanel.visibility == View.VISIBLE) R.drawable.bg_btn_on else R.drawable.bg_btn)
+        if (::macroBar.isInitialized) {
+            updateMacroBarOffsets()
+            macroBar.post { updateMacroBarOffsets() }
+        }
     }
 
     private fun toggleKeysPanel() {
@@ -4522,6 +4781,26 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
         imm.showSoftInput(kbInput, InputMethodManager.SHOW_IMPLICIT)
         keyboardVisible = true
         kbBtn.setBackgroundResource(R.drawable.bg_btn_on)
+        refreshMacroBar()
+    }
+
+    /**
+     * O teclado do sistema pode fechar pelo Voltar/botao do proprio teclado
+     * sem passar por toggleKeyboard(); sem isso `keyboardVisible` ficava preso
+     * em true e a barra de favoritas continuava escondida. As insets do IME
+     * avisam quando ele some de verdade.
+     */
+    private fun setupImeTracking() {
+        ViewCompat.setOnApplyWindowInsetsListener(remoteRoot) { v, insets ->
+            val imeVisivel = insets.isVisible(WindowInsetsCompat.Type.ime())
+            if (keyboardVisible && !imeVisivel) {
+                keyboardVisible = false
+                kbBtn.setBackgroundResource(R.drawable.bg_btn)
+                refreshMacroBar()
+            }
+            v.onApplyWindowInsets(insets.toWindowInsets())
+            insets
+        }
     }
 
     private fun closeKeyboard() {
@@ -4531,6 +4810,134 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
         kbInput.clearFocus()
         keyboardVisible = false
         kbBtn.setBackgroundResource(R.drawable.bg_btn)
+        refreshMacroBar()
+    }
+
+    // ------------------------------------------- barra de macros favoritas
+
+    /**
+     * Monta a barra fixa com as macros marcadas com "f" na ordem da lista.
+     * Fica visivel mesmo com a barra inferior oculta, mas some no PiP, no
+     * modo so' touchpad, com teclado aberto, com gamepad ligado, durante UAC
+     * e quando nao ha' favoritas.
+     */
+    private fun refreshMacroBar() {
+        if (!::macroBar.isInitialized) return
+        val macros = loadMacros()
+        val flags = (0 until macros.length()).map { i ->
+            macros.optJSONObject(i)?.optBoolean("f", false) == true
+        }
+        val indices = MacroFavorites.favoriteIndices(flags)
+        val mostrar = remoteRoot.visibility == View.VISIBLE &&
+            MacroFavorites.barVisible(
+                connected = connected,
+                inPip = inPip,
+                touchpadOnly = touchpadOnly,
+                keyboardVisible = keyboardVisible,
+                gamepadOn = gamepadOn,
+                uacPromptActive = uacPromptActive,
+                favoriteCount = indices.size
+            )
+        macroRow.removeAllViews()
+        if (!mostrar) {
+            macroBar.visibility = View.GONE
+            updateMacroBarOffsets()
+            return
+        }
+        val bloqueado = MacroFavorites.barBlocked(connected, uacInputBlocked())
+        val fonte = try {
+            resources.getFont(R.font.pixelify_sans)
+        } catch (_: Exception) {
+            Typeface.DEFAULT_BOLD
+        }
+        for (i in indices) {
+            val item = macros.optJSONObject(i) ?: continue
+            val nome = item.optString("n", "").trim().ifEmpty { getString(R.string.macros) }
+            val chip = TextView(this).apply {
+                text = nome
+                textSize = 12f
+                setTypeface(fonte, Typeface.BOLD)
+                setTextColor(getColor(if (bloqueado) R.color.muted else R.color.fantasma_forte))
+                background = getDrawable(
+                    if (bloqueado) R.drawable.bg_btn else R.drawable.bg_macro_chip
+                )
+                isClickable = true
+                isFocusable = true
+                gravity = Gravity.CENTER
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                maxWidth = dp(220)
+                minHeight = dp(36)
+                setPadding(dp(10), 0, dp(12), 0)
+                alpha = if (bloqueado) 0.55f else 1f
+                // Fantasminha do app como marca da barra (identidade visual).
+                val fantasma = getDrawable(R.drawable.fantasma)?.mutate()
+                fantasma?.setBounds(0, 0, dp(18), dp(18))
+                fantasma?.setTint(getColor(if (bloqueado) R.color.muted else R.color.accent))
+                setCompoundDrawablesRelative(fantasma, null, null, null)
+                compoundDrawablePadding = dp(5)
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, dp(36)
+                ).apply { marginEnd = dp(4) }
+                setOnClickListener { onMacroBarTap(item) }
+            }
+            macroRow.addView(chip)
+        }
+        macroBar.visibility = View.VISIBLE
+        updateMacroBarOffsets()
+        macroBar.post { updateMacroBarOffsets() }
+    }
+
+    /** Um toque executa direto; toque duplo acidental nao dispara duas vezes. */
+    private fun onMacroBarTap(item: JSONObject) {
+        val agora = SystemClock.uptimeMillis()
+        if (MacroFavorites.isDuplicateTap(agora, lastMacroTapAt)) return
+        lastMacroTapAt = agora
+        runMacro(item)
+    }
+
+    /**
+     * A barra fica logo acima da barra inferior (ou no rodape, se ela estiver
+     * oculta) e empurra para cima teclas, menus, cartao de UAC e botao mostrar.
+     */
+    private fun updateMacroBarOffsets() {
+        if (!::macroBar.isInitialized) return
+        val barraVisivel = macroBar.visibility == View.VISIBLE
+        val extra = if (barraVisivel) MACRO_BAR_TOTAL_DP else 0
+        val inferiorVisivel = ::bottomBar.isInitialized && bottomBar.visibility == View.VISIBLE
+        val alturaInferior = if (inferiorVisivel) {
+            bottomBar.height.takeIf { it > 0 } ?: dp(66)
+        } else {
+            dp(8)
+        }
+        (macroBar.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
+            val alvo = if (inferiorVisivel) alturaInferior + dp(2) else dp(8)
+            if (lp.bottomMargin != alvo) {
+                lp.bottomMargin = alvo
+                macroBar.layoutParams = lp
+            }
+        }
+        setBottomMargin(keysPanel, 72 + extra)
+        setBottomMargin(filesMenu, 74 + extra)
+        setBottomMargin(moreMenu, 74 + extra)
+        setBottomMargin(uacPanel, 88 + extra)
+        setBottomMargin(uacSecureBackBtn, 88 + extra)
+        (showBtn.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
+            val alvo = dp(8) + dp(extra)
+            if (lp.bottomMargin != alvo) {
+                lp.bottomMargin = alvo
+                showBtn.layoutParams = lp
+            }
+        }
+    }
+
+    private fun setBottomMargin(view: View, dpValue: Int) {
+        val lp = view.layoutParams as? ViewGroup.MarginLayoutParams ?: return
+        val px = dp(dpValue)
+        if (lp.bottomMargin != px) {
+            lp.bottomMargin = px
+            view.layoutParams = lp
+        }
     }
 
     // ------------------------------------------------------------ macros
@@ -4578,6 +4985,22 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
                 }
+                val favorito = item.optBoolean("f", false)
+                val estrela = plainButton(if (favorito) "★" else "☆")
+                estrela.textSize = 20f
+                estrela.setTextColor(getColor(if (favorito) R.color.accent else R.color.muted))
+                estrela.contentDescription = getString(
+                    if (favorito) R.string.macro_favorite_remove else R.string.macro_favorite_add
+                )
+                estrela.setOnClickListener {
+                    val lista = loadMacros()
+                    val atual = lista.optJSONObject(i) ?: return@setOnClickListener
+                    if (atual.optBoolean("f", false)) atual.remove("f") else atual.put("f", true)
+                    lista.put(i, atual)
+                    saveMacros(lista)
+                    refreshMacroBar()
+                    showMacrosDialog()
+                }
                 val executar = plainButton(nome)
                 executar.layoutParams = LinearLayout.LayoutParams(
                     0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
@@ -4590,9 +5013,11 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
                     val lista = loadMacros()
                     if (i in 0 until lista.length()) lista.remove(i)
                     saveMacros(lista)
+                    refreshMacroBar()
                     toast(getString(R.string.macro_deleted))
                     showMacrosDialog()
                 }
+                linha.addView(estrela)
                 linha.addView(executar)
                 linha.addView(editar)
                 linha.addView(excluir)
@@ -4647,8 +5072,16 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
             minLines = 5
             setText(stepsToText(atual?.optJSONArray("s")))
         }
+        val favorita = CheckBox(this).apply {
+            text = getString(R.string.macro_favorite)
+            isChecked = atual?.optBoolean("f", false) == true
+            setTextColor(getColor(R.color.text))
+            textSize = 14f
+            setPadding(0, dp(8), 0, dp(2))
+        }
         box.addView(nome)
         box.addView(passos)
+        box.addView(favorita)
         macroDialog = AlertDialog.Builder(this)
             .setTitle(if (atual == null) getString(R.string.macro_new) else getString(R.string.macro_edit))
             .setView(box)
@@ -4665,12 +5098,14 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
                     return@setPositiveButton
                 }
                 val novo = JSONObject().put("n", titulo).put("s", sequencia)
+                if (favorita.isChecked) novo.put("f", true)
                 if (index in 0 until lista.length()) {
                     lista.put(index, novo)
                 } else {
                     lista.put(novo)
                 }
                 saveMacros(lista)
+                refreshMacroBar()
                 toast(getString(R.string.macro_saved))
                 showMacrosDialog()
             }

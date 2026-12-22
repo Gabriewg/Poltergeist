@@ -493,11 +493,41 @@
             android:paddingBottom="6dp">
 
             <TextView
+                android:id="@+id/pipBtn"
+                style="@style/RemoteButton"
+                android:layout_marginEnd="4dp"
+                android:paddingStart="12dp"
+                android:paddingEnd="12dp"
+                android:text="@string/pip_button"
+                android:textColor="@color/accent"
+                android:visibility="gone" />
+
+            <TextView
                 android:id="@+id/closeBtn"
                 style="@style/RemoteButton"
                 android:text="@string/exit"
                 android:textColor="@color/danger" />
         </LinearLayout>
+
+        <!-- PiP (Fase 2): aviso compacto dentro da janelinha (reconexao/UAC). -->
+        <TextView
+            android:id="@+id/pipOverlay"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center"
+            android:layout_marginStart="8dp"
+            android:layout_marginEnd="8dp"
+            android:background="@drawable/bg_pill"
+            android:gravity="center"
+            android:maxLines="2"
+            android:paddingStart="10dp"
+            android:paddingTop="6dp"
+            android:paddingEnd="10dp"
+            android:paddingBottom="6dp"
+            android:textColor="@color/text"
+            android:textSize="12sp"
+            android:textStyle="bold"
+            android:visibility="gone" />
 
         <TextView
             android:id="@+id/warningBanner"
@@ -858,6 +888,34 @@
             android:layout_margin="8dp"
             android:text="@string/show_symbol"
             android:visibility="gone" />
+
+        <!-- Barra fixa de macros favoritas (Fase 2): so' os botoes, sem faixa
+             de fundo, logo acima da barra inferior (ou sozinhos no rodape
+             quando ela esta oculta). Os chips sao montados no codigo; o
+             deslocamento vertical e' ajustado para nao sobrepor teclas,
+             menus e o cartao de UAC. -->
+        <HorizontalScrollView
+            android:id="@+id/macroBar"
+            android:layout_width="match_parent"
+            android:layout_height="44dp"
+            android:layout_gravity="bottom"
+            android:layout_marginBottom="68dp"
+            android:background="@android:color/transparent"
+            android:clipToPadding="false"
+            android:contentDescription="@string/macro_bar_desc"
+            android:fillViewport="false"
+            android:paddingStart="4dp"
+            android:paddingEnd="4dp"
+            android:scrollbars="none"
+            android:visibility="gone">
+
+            <LinearLayout
+                android:id="@+id/macroRow"
+                android:layout_width="wrap_content"
+                android:layout_height="match_parent"
+                android:gravity="center_vertical"
+                android:orientation="horizontal" />
+        </HorizontalScrollView>
 
         <HorizontalScrollView
             android:id="@+id/keysPanel"
