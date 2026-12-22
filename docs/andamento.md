@@ -26,11 +26,15 @@ privadas, senhas nem credenciais; ao atualizar, mantenha essa regra.
   PiP. A pedido do usuário, as medições longas de 10 min da Fase 2 **não**
   foram feitas; só houve uma verificação curta de codec no PiP (H.264 e JPEG).
 - PC instalado: `Poltergeist.exe` SHA-256
-  `ce656fc7be748afd882551d41856b664f2070d98956a71cbc1325445f0e648d4` e
+  `7bb12c7e10bf4217a8cbcf5454556580ae3b6fd198f7fefee8504bad10738871` e
   `PoltergeistService.exe` SHA-256
-  `1c203deec701bde1c67673cf5a8ae7d0f820cc08206d4fe3c01c0e25ed6a1582` (os
-  mesmos da Fase 1); serviço `Poltergeist` **Stopped**; GUI instalada restaurada
-  em H.264 normal e escutando na 8765.
+  `b5408bf23da12fa5a6064474d111be350e675a8dbdb994159b50d0732d65fdf2`;
+  `manifest.json` atualizado, serviço `Poltergeist` **Running** e GUI
+  reinstalada escutando na 8765 (build de 2026-12-22 com a correção do cursor
+  do modo só touchpad).
+- Celular: SM-A225M com APK debug 2.8.0 (`versionCode` 29) reinstalado em
+  2026-12-22 10:02 (build com `MoveQueue`); app aberto sem crash, aguardando o
+  teste do usuário no modo só touchpad.
 - Celular: preferências originais restauradas (host `127.0.0.1`, sem macros de
   teste, gamepad desligado), `adb reverse tcp:8765 tcp:8765` ativo, app aberto e
   conectado em H.264 normal com o `Poltergeist.exe` instalado; botão **PiP**
@@ -41,6 +45,32 @@ privadas, senhas nem credenciais; ao atualizar, mantenha essa regra.
   `RECORD_AUDIO`. O uso é só ditar texto, e o ditado por voz do teclado do
   Android já atende. Nada da Fase 3 foi escrito; o código segue no commit
   `788bd87`.
+
+## Rodada — cursor lento no modo só touchpad (2026-12-22)
+
+- **Causa**: no app, `RemoteClient.pendingMove` guardava só o último evento
+  relativo e descartava o deslocamento dos eventos que chegavam entre os
+  flushes de ~8 ms da thread `lc-move`; no servidor, `Mouse.move_rel`
+  arredondava `dx/dy` para inteiro (perdendo passos pequenos) e usava
+  `SendInput` relativo, que o Windows ainda escalava pela velocidade do
+  ponteiro (8/20 no PC de teste, ~0,74×), diferente do modo Toque absoluto.
+- **Correção**: `MoveQueue` (app) soma deltas relativos e mantém o último ponto
+  absoluto; `RemoteClient` usa a fila sob `inputLock`. No servidor,
+  `wininput.Mouse.move_rel` acumula o resto fracionário e move por posição
+  absoluta no desktop virtual com a conversão exata de pixel
+  (`(p * 65536 + v - 1) // v`, sem o erro de 1 px do arredondamento antigo);
+  `server.py` atualiza o bbox também no caminho `mr` e `desktop.py` reusa um
+  único `Mouse` no agente para preservar o resto fracionário.
+  `RemoteView.setCursor` só invalida quando há conteúdo na tela.
+- **Validação**: `test_gamepad.py` (movimento relativo fracionário/negativo e
+  pixel exato), `test_touchpad_only.py`, `test_service.py`, `test_stats.py`,
+  `test_cursor.py`, `ruff check` nos arquivos alterados e
+  `testDebugUnitTest` + `assembleDebug` (`MoveQueueTest`, 3 testes) passaram.
+  Binários e APK reinstalados no PC e no SM-A225M; aguardando teste do usuário
+  no aparelho.
+- O log `captura via GPU` logo após `modo so' touchpad: video desligado` é a
+  última volta da thread de captura antes de encerrar; não há mais
+  estatísticas de vídeo durante o modo (não é captura contínua).
 
 ## Rodada — Fase 2: PiP e barra fixa de macros favoritas (2026-12-22)
 

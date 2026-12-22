@@ -289,29 +289,61 @@ class Mouse:
         self.bbox = (0, 0, 1920, 1080)
         self._virtual = virtual_bounds()
         self._buttons = set()
+        # Resto fracionario do movimento relativo: o touchpad manda deltas
+        # pequenos (ex.: 0,4 px a cada ~8 ms); sem guardar o resto o servidor
+        # arredondava tudo para zero e o cursor ficava travado em movimento
+        # lento.
+        self._rel_x = 0.0
+        self._rel_y = 0.0
 
     def set_bbox(self, bbox: tuple[int, int, int, int]) -> None:
         self.bbox = bbox
         self._virtual = virtual_bounds()
 
+    def _move_to_px(self, x: float, y: float) -> None:
+        # O SendInput absoluto usa 0..65535 sobre o desktop virtual e o
+        # Windows converte de volta com piso (ax * largura / 65536). O
+        # arredondamento comum errava 1 px para menos em quase todo ponto;
+        # no movimento relativo isso virava deriva (o cursor andava menos
+        # que o dedo). O teto garante o pixel exato pedido.
+        vx, vy, vw, vh = self._virtual
+        vw = max(1, vw)
+        vh = max(1, vh)
+        rx = min(max(0.0, x - vx), vw - 1.0)
+        ry = min(max(0.0, y - vy), vh - 1.0)
+        ax = min(65535, int((rx * 65536 + vw - 1) // vw))
+        ay = min(65535, int((ry * 65536 + vh - 1) // vh))
+        _send([_mouse(MOUSE_MOVE | MOUSE_ABSOLUTE | MOUSE_VIRTUAL_DESK, ax, ay)])
+
     def move_abs(self, nx: float, ny: float) -> None:
         """Move para posicao normalizada (0..1) dentro da tela capturada."""
         bx, by, bw, bh = self.bbox
-        vx, vy, vw, vh = self._virtual
         x = bx + max(0.0, min(1.0, nx)) * bw
         y = by + max(0.0, min(1.0, ny)) * bh
-        ax = int(round((x - vx) / max(1, vw) * 65535))
-        ay = int(round((y - vy) / max(1, vh) * 65535))
-        ax = max(0, min(65535, ax))
-        ay = max(0, min(65535, ay))
-        _send([_mouse(MOUSE_MOVE | MOUSE_ABSOLUTE | MOUSE_VIRTUAL_DESK, ax, ay)])
+        self._move_to_px(x, y)
 
     def move_rel(self, dx: float, dy: float) -> None:
-        dx = int(round(dx))
-        dy = int(round(dy))
-        if dx == 0 and dy == 0:
+        """Movimento relativo (touchpad) em pixels exatos da tela.
+
+        Soma os deltas fracionarios e posiciona o cursor de forma absoluta
+        (GetCursorPos + MOUSE_ABSOLUTE). O SendInput relativo puro ficava preso
+        na "velocidade do ponteiro" do Windows (no PC de teste, 100 px viraram
+        74 px com velocidade 8/20) e na aceleracao, enquanto o modo Toque e'
+        absoluto e sempre foi rapido.
+        """
+        self._rel_x += dx
+        self._rel_y += dy
+        ix = int(self._rel_x)
+        iy = int(self._rel_y)
+        if ix == 0 and iy == 0:
             return
-        _send([_mouse(MOUSE_MOVE, dx, dy)])
+        self._rel_x -= ix
+        self._rel_y -= iy
+        vx, vy, vw, vh = self._virtual
+        cx, cy = cursor_pos()
+        tx = min(max(cx + ix, vx), vx + max(1, vw) - 1)
+        ty = min(max(cy + iy, vy), vy + max(1, vh) - 1)
+        self._move_to_px(tx, ty)
 
     def button(self, btn: str, down: bool) -> None:
         flags = {

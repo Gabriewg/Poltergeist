@@ -3781,6 +3781,9 @@ class Server:
                 _float_field(msg.get("y"), low=0.0, high=1.0),
             )
         elif kind == "mr":  # movimento relativo (touchpad)
+            # Atualiza o retangulo virtual (troca de monitor/DPI) antes de
+            # converter o delta em pixel exato.
+            self.mouse.set_bbox(self.grabber.bbox)
             self.mouse.move_rel(
                 _float_field(msg.get("dx"), low=-100_000.0, high=100_000.0),
                 _float_field(msg.get("dy"), low=-100_000.0, high=100_000.0),

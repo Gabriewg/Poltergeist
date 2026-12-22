@@ -585,7 +585,13 @@ class AgentDesktop:
             )
         tipo = evento.get("t")
         if tipo in ("m", "mr", "b", "c", "s"):
-            mouse = wininput.Mouse()
+            # Reusa o mesmo Mouse para o resto fracionario do movimento
+            # relativo sobreviver entre eventos (o agente chama inject() a cada
+            # mensagem).
+            mouse = getattr(self, "_mouse", None)
+            if mouse is None:
+                mouse = wininput.Mouse()
+                self._mouse = mouse
             mouse.set_bbox(caixa)  # type: ignore[arg-type]
             if tipo == "m":
                 mouse.move_abs(float(evento["x"]), float(evento["y"]))

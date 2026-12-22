@@ -277,7 +277,9 @@ class RemoteView @JvmOverloads constructor(
     fun setCursor(nx: Float, ny: Float) {
         cursorNx = nx
         cursorNy = ny
-        postInvalidateOnAnimation()
+        // No modo so' touchpad sem quadro seguro nao ha' cursor desenhado no
+        // celular; nao adianta invalidar a tela 60 vezes por segundo.
+        if (hasContent) postInvalidateOnAnimation()
     }
 
     /** Volta para 1x (imagem inteira ajustada a tela). */

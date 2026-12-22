@@ -74,6 +74,19 @@ O histórico detalhado de cada mudança fica no `git log`.
     Fase 2 não foram feitas a pedido do usuário. Sem mudança no servidor nem
     no protocolo; README/README.en e `docs/andamento.md` atualizados.
 
+### Corrigido
+
+- **Cursor lento/travado no modo só touchpad**: o app agora soma os deltas
+  relativos pendentes entre os flushes de ~8 ms (`MoveQueue`), em vez de guardar
+  só o último evento e descartar o deslocamento intermediário; o servidor
+  aplica o movimento relativo em pixels exatos sobre o desktop virtual
+  (`wininput.Mouse.move_rel` com resto fracionário e posição absoluta convertida
+  para o pixel certo), sem depender da velocidade do ponteiro do Windows.
+  `RemoteView.setCursor` só redesenha a view quando há conteúdo (quadro ou
+  vídeo), sem invalidar 60 vezes por segundo no modo só touchpad.
+  `MoveQueueTest` (3 testes JVM) e casos de movimento relativo em
+  `test_gamepad.py` cobrem o comportamento.
+
 ## [2.7.0] - 2026-12-18
 
 Primeira versão publicada depois da 2.5.5. Reúne o lote da Fase 6 (2.6.0

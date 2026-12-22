@@ -329,6 +329,45 @@ def teste_wininput() -> None:
             "mouse release_all solta os botoes",
             mouse._buttons == set() and len(enviados) == 2,
         )
+
+        # Touchpad relativo: guarda a fracao e move em pixels absolutos (nao
+        # depende da velocidade do ponteiro do Windows).
+        original_cursor = wininput.cursor_pos
+        wininput.cursor_pos = lambda: (100, 100)  # type: ignore[assignment]
+        try:
+            rel = wininput.Mouse()
+            rel._virtual = (0, 0, 1000, 1000)
+            enviados.clear()
+            rel.move_rel(0.4, 0.4)
+            rel.move_rel(0.4, 0.4)
+            check("relativo fracionario ainda nao envia", enviados == [])
+            rel.move_rel(0.4, 0.4)
+            check("relativo acumula ate 1 px", len(enviados) == 1)
+            ev = enviados[0][0]
+            esperado = (101 * 65536 + 1000 - 1) // 1000
+            check(
+                "relativo vira movimento absoluto no pixel seguinte",
+                (ev.mi.dwFlags & wininput.MOUSE_ABSOLUTE) != 0
+                and ev.mi.dx == esperado
+                and ev.mi.dy == esperado
+                and (ev.mi.dx * 1000) // 65536 == 101
+                and (ev.mi.dy * 1000) // 65536 == 101,
+            )
+            rel = wininput.Mouse()
+            rel._virtual = (0, 0, 1000, 1000)
+            enviados.clear()
+            rel.move_rel(-0.6, 0.0)
+            check("relativo negativo fracionario ainda nao envia", enviados == [])
+            rel.move_rel(-0.6, 0.0)
+            ev = enviados[0][0]
+            check(
+                "relativo negativo move 1 px para tras",
+                (ev.mi.dwFlags & wininput.MOUSE_ABSOLUTE) != 0
+                and ev.mi.dx == (99 * 65536 + 1000 - 1) // 1000
+                and (ev.mi.dx * 1000) // 65536 == 99,
+            )
+        finally:
+            wininput.cursor_pos = original_cursor  # type: ignore[assignment]
     finally:
         wininput._send = original  # type: ignore[assignment]
 

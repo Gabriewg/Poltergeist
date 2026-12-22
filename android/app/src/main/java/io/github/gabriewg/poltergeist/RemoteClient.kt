@@ -22,7 +22,6 @@ import java.security.cert.X509Certificate
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocket
 
@@ -223,12 +222,13 @@ class RemoteClient(
     private var pinger: Thread? = null
     private var mover: Thread? = null
 
-    // Movimento coalescido: o dedo gera muitos eventos por segundo e so' a
-    // posicao mais nova importa. A thread `lc-move` drena o pendente a cada
-    // ~8 ms; cliques/teclas/roleta fazem flush antes de sair para preservar a
-    // ordem (mover -> clicar).
+    // Movimento agrupado por ~8 ms na thread `lc-move`. O movimento relativo
+    // (touchpad) SOMA os deltas: guardar so' o ultimo evento descartava o
+    // deslocamento dos eventos que chegavam entre dois flushes e o cursor
+    // parecia lento/travado. Cliques/teclas/roleta fazem flush antes de sair
+    // para preservar a ordem (mover -> clicar).
     private val inputLock = Any()
-    private val pendingMove = AtomicReference<String?>(null)
+    private val pendingMove = MoveQueue()
 
     // Audio do PC (Opus -> PCM no AudioTrack). Ligado por pedido do usuario.
     private val audioLock = Any()
@@ -276,7 +276,9 @@ class RemoteClient(
         writer?.interrupt()
         pinger?.interrupt()
         mover?.interrupt()
-        pendingMove.set(null)
+        synchronized(inputLock) {
+            pendingMove.clear()
+        }
     }
 
     private fun runLoop() {
@@ -954,7 +956,7 @@ class RemoteClient(
     private fun sendInput(json: String) {
         synchronized(inputLock) {
             // Ordem: o movimento pendente sai antes de um clique/tecla/roleta.
-            pendingMove.getAndSet(null)?.let { sendInputNow(it) }
+            flushMoveLocked()
             sendInputNow(json)
         }
     }
@@ -965,15 +967,16 @@ class RemoteClient(
 
     private fun flushMove() {
         synchronized(inputLock) {
-            val json = pendingMove.getAndSet(null) ?: return
-            sendInputNow(json)
+            flushMoveLocked()
         }
     }
 
-    private fun queueMove(json: String) {
-        synchronized(inputLock) {
-            pendingMove.set(json)
-        }
+    /** Chamado com `inputLock` preso. */
+    private fun flushMoveLocked() {
+        pendingMove.drain(
+            onAbs = { x, y -> sendInputNow("{\"t\":\"m\",\"x\":$x,\"y\":$y}") },
+            onRel = { dx, dy -> sendInputNow("{\"t\":\"mr\",\"dx\":$dx,\"dy\":$dy}") }
+        )
     }
 
     private fun sendJson(type: Int, obj: JSONObject) {
@@ -993,11 +996,15 @@ class RemoteClient(
     }
 
     fun moveAbs(nx: Float, ny: Float) {
-        queueMove("{\"t\":\"m\",\"x\":$nx,\"y\":$ny}")
+        synchronized(inputLock) {
+            pendingMove.addAbs(nx, ny)
+        }
     }
 
     fun moveRel(dx: Float, dy: Float) {
-        queueMove("{\"t\":\"mr\",\"dx\":$dx,\"dy\":$dy}")
+        synchronized(inputLock) {
+            pendingMove.addRel(dx, dy)
+        }
     }
 
     fun button(btn: String, down: Boolean) {
