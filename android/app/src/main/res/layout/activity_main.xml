@@ -431,6 +431,13 @@
         android:layout_height="match_parent"
         android:visibility="gone">
 
+        <io.github.gabriewg.poltergeist.TouchpadBackgroundView
+            android:id="@+id/touchpadBg"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:importantForAccessibility="no"
+            android:visibility="gone" />
+
         <TextureView
             android:id="@+id/videoSurface"
             android:layout_width="match_parent"
@@ -448,6 +455,29 @@
             android:id="@+id/gamepadView"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
+            android:visibility="gone" />
+
+        <TextView
+            android:id="@+id/audioPill"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="top|start"
+            android:layout_marginStart="10dp"
+            android:layout_marginTop="8dp"
+            android:background="@drawable/bg_pill"
+            android:clickable="true"
+            android:focusable="true"
+            android:foreground="?android:attr/selectableItemBackground"
+            android:gravity="center"
+            android:minHeight="36dp"
+            android:paddingStart="14dp"
+            android:paddingTop="7dp"
+            android:paddingEnd="14dp"
+            android:paddingBottom="7dp"
+            android:text="@string/audio_pill_off"
+            android:textColor="@color/accent"
+            android:textSize="12sp"
+            android:textStyle="bold"
             android:visibility="gone" />
 
         <LinearLayout
@@ -601,6 +631,20 @@
                 android:progressTint="@color/accent"
                 android:visibility="gone" />
 
+            <TextView
+                android:id="@+id/uacViewBtn"
+                style="@style/RemoteButton"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:background="@drawable/bg_btn"
+                android:minHeight="42dp"
+                android:paddingTop="8dp"
+                android:paddingBottom="8dp"
+                android:text="@string/uac_view_screen"
+                android:textColor="@color/accent"
+                android:visibility="gone" />
+
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -647,6 +691,30 @@
                     android:textColor="@color/accent_text" />
             </LinearLayout>
         </LinearLayout>
+
+        <!-- Modo so' touchpad: "Ver tela" esconde o cartao para o usuario ver
+             de fato a tela segura do UAC; este botao volta para decidir. -->
+        <TextView
+            android:id="@+id/uacSecureBackBtn"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="bottom|end"
+            android:layout_marginEnd="20dp"
+            android:layout_marginBottom="88dp"
+            android:background="@drawable/bg_btn"
+            android:clickable="true"
+            android:elevation="9dp"
+            android:focusable="true"
+            android:gravity="center"
+            android:minHeight="44dp"
+            android:paddingStart="20dp"
+            android:paddingTop="10dp"
+            android:paddingEnd="20dp"
+            android:paddingBottom="10dp"
+            android:text="@string/uac_view_back"
+            android:textColor="@color/accent"
+            android:textSize="14sp"
+            android:visibility="gone" />
 
         <LinearLayout
             android:id="@+id/bottomBar"
@@ -896,6 +964,11 @@
                 android:id="@+id/gamepadBtn"
                 style="@style/MenuRow"
                 android:text="@string/gamepad_on" />
+
+            <TextView
+                android:id="@+id/touchpadBtn"
+                style="@style/MenuRow"
+                android:text="@string/touchpad_only_off" />
 
             <TextView
                 android:id="@+id/clipBtn"

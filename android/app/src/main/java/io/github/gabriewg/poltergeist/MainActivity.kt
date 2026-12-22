@@ -87,6 +87,13 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
         const val UAC_HOLD_MS = 1000L
         // Se o PC nao responder em 9 s, o cartao volta a aceitar decisao.
         const val UAC_RESULT_TIMEOUT_MS = 9000L
+        // "Ver tela" do UAC no modo so' touchpad: se o espelho nao responder,
+        // explica que Aprovar fica bloqueado.
+        const val UAC_VIEW_TIMEOUT_MS = 6000L
+        // Confirmacao do modo so' touchpad (servidor novo responde no SCREEN).
+        const val TOUCHPAD_ENTER_TIMEOUT_MS = 3000L
+        // Volta do video ao sair do modo (se o SCREEN nao chegar, libera o menu).
+        const val TOUCHPAD_EXIT_TIMEOUT_MS = 2500L
         // Macros: mesmo teto do servidor (passos por atalho).
         const val MACRO_MAX_STEPS = 24
         // Historico de PCs recentes (um toque para reconectar).
@@ -176,8 +183,11 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
 
     private lateinit var gamepadView: GamepadView
     private lateinit var gamepadBtn: TextView
+    private lateinit var touchpadBtn: TextView
     private var gamepadOn = true
     private lateinit var remoteView: RemoteView
+    private lateinit var touchpadBg: TouchpadBackgroundView
+    private lateinit var audioPill: TextView
     private lateinit var videoSurface: TextureView
     private lateinit var topBar: View
     private lateinit var bottomBar: View
@@ -232,6 +242,48 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
     private lateinit var uacDenyBtn: TextView
     private lateinit var uacApproveBtn: TextView
     private lateinit var uacRefreshBtn: TextView
+    private lateinit var uacViewBtn: TextView
+    private lateinit var uacSecureBackBtn: TextView
+
+    // Fase 1: modo so' touchpad. Nao persiste entre aberturas do app (o app
+    // abre sempre em modo normal); sobrevive a quedas de conexao enquanto a
+    // Activity continua aberta.
+    private var touchpadOnly = false
+    private var touchpadPending = false
+    private var touchpadExitPending = false
+    private var touchpadUiApplied = false
+    private var touchpadPrevMode = RemoteView.MODE_ABS
+    private var touchpadHadPrevMode = false
+    private var touchpadReturnCodec = "h264"
+    private var serverSupportsTouchpad = false
+    private val touchpadHandler = Handler(Looper.getMainLooper())
+    private val touchpadEnterTimeout = Runnable {
+        if (!touchpadPending || touchpadOnly) return@Runnable
+        touchpadPending = false
+        client?.videoOff = false
+        updateTouchpadMenuLabel()
+        showTouchpadOldServerNotice()
+    }
+    private val touchpadExitTimeout = Runnable {
+        touchpadExitPending = false
+    }
+
+    // UAC: o quadro seguro precisa pertencer ao token do pedido atual.
+    private val uacGate = UacFrameGate()
+    private var uacActionsAllowed = false
+    private var uacViewFailed = false
+    private var uacViewingSecure = false
+    private var uacViewWantsShow = false
+    private var secureViewRequested = false
+    private val uacViewTimeout = Runnable {
+        if (!uacPromptActive || !approveRequiresSecureFrame() || uacGate.hasSeenCurrent()) {
+            return@Runnable
+        }
+        if (!secureViewRequested) return@Runnable
+        uacViewFailed = true
+        updateUacCountdown()
+        refreshUacActionState()
+    }
 
     private var client: RemoteClient? = null
     private var presetIndex = 1
@@ -275,9 +327,7 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
     private val uacWatchdog = Runnable {
         if (!uacBusy) return@Runnable
         uacBusy = false
-        uacDenyBtn.isEnabled = true
-        uacApproveBtn.isEnabled = true
-        uacApproveBtn.text = getString(R.string.uac_approve)
+        refreshUacActionState()
         uacStatus.text = "O PC não respondeu. Tente de novo."
     }
     private var resumed = false
@@ -478,13 +528,13 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
         gamepadView.profile = GamepadStore.active(prefs)
         gamepadView.keySink = { key, down ->
             val c = client
-            if (c != null && (!down || !uacInputBlocked())) c.keyHold(key, down)
+            if (c != null && !touchpadOnly && (!down || !uacInputBlocked())) c.keyHold(key, down)
         }
         gamepadView.buttonSink = { btn, down ->
             val c = client
-            if (c != null && (!down || !uacInputBlocked())) c.button(btn, down)
+            if (c != null && !touchpadOnly && (!down || !uacInputBlocked())) c.button(btn, down)
         }
-        gamepadView.aimSink = { ux, uy -> aimAt(ux, uy) }
+        gamepadView.aimSink = { ux, uy -> if (!touchpadOnly) aimAt(ux, uy) }
         // Fase 3: o editor do overlay grava no mesmo JSON do perfil do jogo.
         gamepadView.saveSink = { edited ->
             GamepadStore.save(prefs, edited, activate = true)
@@ -545,6 +595,11 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
             closeMenus()
             toggleGamepad()
         }
+        touchpadBtn.setOnClickListener {
+            closeMenus()
+            toggleTouchpadOnly()
+        }
+        audioPill.setOnClickListener { toggleAudio() }
         qualityBtn.setOnClickListener { cycleQuality() }
         latencyBtn.setOnClickListener { toggleLowLatency() }
         dataSaverBtn.setOnClickListener { toggleDataSaver() }
@@ -640,6 +695,8 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
         profileAwayBtn = findViewById(R.id.profileAwayBtn)
 
         remoteView = findViewById(R.id.remoteView)
+        touchpadBg = findViewById(R.id.touchpadBg)
+        audioPill = findViewById(R.id.audioPill)
         videoSurface = findViewById(R.id.videoSurface)
         topBar = findViewById(R.id.topBar)
         bottomBar = findViewById(R.id.bottomBar)
@@ -653,7 +710,9 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
             toast("Aviso do UAC oculto ate' a proxima conexao")
         }
         warningBanner.setOnClickListener {
-            if (uacPromptActive && uacControl == "input" && !uacGranted) {
+            if (touchpadOnly && uacPromptActive) {
+                if (uacSemantic && uacToken.isNotEmpty()) requestSecureView() else requestUacInfo()
+            } else if (uacPromptActive && uacControl == "input" && !uacGranted) {
                 askUacPermission()
             }
         }
@@ -670,6 +729,7 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
         keysRow = findViewById(R.id.keysRow)
         gamepadView = findViewById(R.id.gamepadView)
         gamepadBtn = findViewById(R.id.gamepadBtn)
+        touchpadBtn = findViewById(R.id.touchpadBtn)
         kbInput = findViewById(R.id.kbInput)
         filesBtn = findViewById(R.id.filesBtn)
         pastaBtn = findViewById(R.id.pastaBtn)
@@ -702,6 +762,8 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
         uacDenyBtn = findViewById(R.id.uacDenyBtn)
         uacApproveBtn = findViewById(R.id.uacApproveBtn)
         uacRefreshBtn = findViewById(R.id.uacRefreshBtn)
+        uacViewBtn = findViewById(R.id.uacViewBtn)
+        uacSecureBackBtn = findViewById(R.id.uacSecureBackBtn)
         setupUacPanel()
     }
 
@@ -813,6 +875,11 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
         recentesDialog = null
         stopApprovalCountdown()
         stopNetworkWatch()
+        touchpadHandler.removeCallbacks(touchpadEnterTimeout)
+        touchpadHandler.removeCallbacks(touchpadExitTimeout)
+        uacHandler.removeCallbacks(uacTick)
+        uacHandler.removeCallbacks(uacWatchdog)
+        uacHandler.removeCallbacks(uacViewTimeout)
         bioGen++
         bioPrompt?.cancelAuthentication()
         bioPrompt = null
@@ -828,8 +895,19 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
     override fun onPause() {
         saveProfile()
         resumed = false
-        // Minimizou/saiu do app: nada do gamepad pode ficar preso no PC.
+        // Minimizou/saiu do app: nada do gamepad ou do touchpad pode ficar
+        // preso no PC, e o "Ver tela" do UAC e' desligado ate' voltar.
         releaseGamepadInputs()
+        if (touchpadOnly) {
+            stopSecureView(notifyServer = true)
+            uacGate.clearSeen()
+            uacViewFailed = false
+            remoteView.clearFrame()
+            if (uacPromptActive && uacSemantic) {
+                updateUacCountdown()
+                refreshUacActionState()
+            }
+        }
         // Fora da tela, o pedido de UAC tambem vira notificacao: ele expira
         // sozinho em cerca de dois minutos.
         if (uacPromptActive) notifyUac(uacControl)
@@ -842,9 +920,13 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
         refreshBioButton()
         // De volta ao app: a confirmacao e o banner ja' mostram o pedido.
         cancelUacNotification()
+        if (touchpadOnly && uacPromptActive && uacSemantic) {
+            updateUacCountdown()
+            refreshUacActionState()
+        }
         // Veio pela notificacao (ou voltou com o pedido aberto e ainda sem
         // decisao): abre a confirmacao de uma vez.
-        if (uacPromptActive && !uacAsked && uacControl == "input") {
+        if (uacPromptActive && !uacAsked && uacControl == "input" && !touchpadOnly) {
             askUacPermission()
         }
     }
@@ -2028,6 +2110,7 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
         c.dataSaver = dataSaverOn
         c.clipAuto = clipAuto
         c.lowLatency = lowLatency
+        c.videoOff = touchpadOnly
         c.listener = object : RemoteClient.Listener {
 
             override fun onConnected() {
@@ -2147,6 +2230,8 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
                 updateUacModeBanner()
 
                 val codec = info.optString("codec", "jpeg")
+                val videoOffOk = info.optBoolean("video_off_ok", false)
+                serverSupportsTouchpad = videoOffOk
                 // "Economia de dados" so' com HEVC por hardware no PC e
                 // decoder HEVC no aparelho. Servidor antigo nao manda a chave;
                 // se ele ja' estiver entregando HEVC, permite desligar.
@@ -2163,14 +2248,45 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
                     prefs.edit().putBoolean("data_saver", false).apply()
                 }
                 updateDataSaverLabel()
-                if (codec == "h264" || codec == "hevc") {
-                    enterVideo(
-                        info.optInt("vw", info.optInt("w", 0)),
-                        info.optInt("vh", info.optInt("h", 0)),
-                        codec
-                    )
+                if (codec == "off" && videoOffOk) {
+                    if (touchpadExitPending) {
+                        // SCREEN "off" veio da resposta ao view_secure:false na
+                        // saida do modo; espera o SCREEN do codec escolhido.
+                    } else {
+                        // Fase 1: servidor confirmou o modo so' touchpad.
+                        enterTouchpadOnlyState()
+                    }
                 } else {
-                    enterJpegMode(false)
+                    touchpadExitPending = false
+                    touchpadHandler.removeCallbacks(touchpadExitTimeout)
+                    if (codec == "h264" || codec == "hevc" || codec == "jpeg") {
+                        touchpadReturnCodec = codec
+                    }
+                    var avisarAntigo = false
+                    if (touchpadOnly) {
+                        // Reconectou no modo so' touchpad, mas o PC mandou video:
+                        // servidor antigo (ignorou video_off) ou sem suporte.
+                        leaveTouchpadOnlyState(notifyServer = false)
+                        avisarAntigo = true
+                    } else if (touchpadPending && !videoOffOk) {
+                        // Pedido de entrar no modo nao foi confirmado: servidor
+                        // antigo nao conhece video_off_ok.
+                        touchpadPending = false
+                        touchpadHandler.removeCallbacks(touchpadEnterTimeout)
+                        client?.videoOff = false
+                        updateTouchpadMenuLabel()
+                        avisarAntigo = true
+                    }
+                    if (codec == "h264" || codec == "hevc") {
+                        enterVideo(
+                            info.optInt("vw", info.optInt("w", 0)),
+                            info.optInt("vh", info.optInt("h", 0)),
+                            codec
+                        )
+                    } else {
+                        enterJpegMode(false)
+                    }
+                    if (avisarAntigo) showTouchpadOldServerNotice()
                 }
 
                 updateStatus()
@@ -2178,7 +2294,42 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
 
             override fun onFrame(bitmap: Bitmap, cursorNx: Float, cursorNy: Float) {
                 if (client !== c) return
+                if (touchpadOnly) return
                 remoteView.setFrame(bitmap, cursorNx, cursorNy)
+            }
+
+            override fun onSecureFrame(
+                bitmap: Bitmap,
+                cursorNx: Float,
+                cursorNy: Float,
+                tag: Long
+            ) {
+                if (client !== c) return
+                // So' vale se o tag pertence ao pedido de UAC atual; quadro
+                // velho/sem tag nunca libera "Aprovar".
+                val atual = uacGate.accept(tag)
+                if (touchpadOnly) {
+                    if (!atual) return
+                    uacHandler.removeCallbacks(uacViewTimeout)
+                    uacViewFailed = false
+                    remoteView.setFrame(bitmap, cursorNx, cursorNy)
+                    if (uacPromptActive) {
+                        if (uacSemantic && uacViewWantsShow) {
+                            // O cartao cobria o centro da tela segura: esconde
+                            // para o usuario conferir o pedido de verdade. So'
+                            // na primeira vez que ele pediu "Ver tela"; os
+                            // quadros seguintes (keepalive) nao roubam o cartao.
+                            uacViewWantsShow = false
+                            setUacSecureViewing(true)
+                            uacPanel.visibility = View.GONE
+                        }
+                        showWarning("secure_desktop", true, uacControl, true)
+                        if (!uacBusy) updateUacCountdown()
+                    }
+                    refreshUacActionState()
+                } else {
+                    remoteView.setFrame(bitmap, cursorNx, cursorNy)
+                }
             }
 
             override fun onCursor(cursorNx: Float, cursorNy: Float) {
@@ -2239,6 +2390,9 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
                             // UAC, o consentimento anterior nao vale.
                             uacGranted = false
                             uacAsked = false
+                            uacGate.clear()
+                            stopSecureView(notifyServer = false)
+                            if (touchpadOnly) remoteView.clearFrame()
                             // O cartao semantico, se vier, substitui a pergunta
                             // generica; por isso a pergunta e' adiada um tico.
                             hideUacPanel()
@@ -2252,9 +2406,10 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
                             uacAsked = false
                             uacDialog?.dismiss()
                             uacDialog = null
-                        } else if (!uacGranted && !uacAsked) {
+                        } else if (!uacGranted && !uacAsked && !touchpadOnly) {
                             // Pode chegar depois do aviso (CAPS/link demora um
-                            // pouco): pede a confirmacao assim que liberar.
+                            // pouco): pede a confirmacao assim que liberar. No
+                            // modo so' touchpad a aprovacao e' pelo cartao.
                             askUacPermissionSoon()
                         }
                     } else {
@@ -2287,9 +2442,7 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
                     hideUacPanel()
                     return
                 }
-                uacDenyBtn.isEnabled = true
-                uacApproveBtn.isEnabled = true
-                uacApproveBtn.text = getString(R.string.uac_approve)
+                refreshUacActionState()
                 when (code) {
                     "rate_limited" ->
                         uacStatus.text = "Aguarde um instante antes de decidir de novo."
@@ -2393,6 +2546,7 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
                 connecting = false
                 connectBtn.isEnabled = true
                 pairBtn.isEnabled = true
+                resetTouchpadOnlyState()
                 resetTransientUi()
                 resetVideo()
                 requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
@@ -2422,6 +2576,11 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
         remoteView.resetZoom()
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         resetTransientUi()
+        // Reconexao no modo so' touchpad: mantem o fundo estatico ate' o
+        // SCREEN confirmar (ou ate' o aviso de servidor antigo).
+        remoteView.setTouchpadOnly(touchpadOnly)
+        touchpadBg.visibility = if (touchpadOnly) View.VISIBLE else View.GONE
+        updateTouchpadMenuLabel()
         setBarsVisible(true)
         updateStatus()
     }
@@ -2450,6 +2609,10 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
      * ainda valida o pedido e mantem H.264 se algo faltar.
      */
     private fun toggleDataSaver() {
+        if (touchpadOnly) {
+            toast(getString(R.string.touchpad_only_codec_blocked))
+            return
+        }
         if (!dataSaverSupported) {
             toast(getString(R.string.data_saver_unavailable_hint))
             return
@@ -2559,6 +2722,11 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
         uacBannerHidden = false
         resetUacPrompt()
         uacModeBanner.visibility = View.GONE
+        touchpadPending = false
+        touchpadExitPending = false
+        touchpadHandler.removeCallbacks(touchpadEnterTimeout)
+        touchpadHandler.removeCallbacks(touchpadExitTimeout)
+        serverSupportsTouchpad = false
         audioOn = false
         audioStarting = false
         audioLegacyServer = false
@@ -2569,9 +2737,185 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
         hideFilesPanel()
         if (::gamepadView.isInitialized) {
             gamepadView.resetUi()
-            gamepadView.visibility = if (gamepadOn && connected) View.VISIBLE else View.GONE
+            gamepadView.visibility =
+                if (gamepadOn && connected && !touchpadOnly) View.VISIBLE else View.GONE
         }
         updateGamepadLabel()
+        updateTouchpadMenuLabel()
+    }
+
+    // ------------------------------------------------------- modo so' touchpad
+    //
+    // Fase 1: o celular vira touchpad e o PC para de capturar/codificar/enviar
+    // video. O estado nao e' persistido: o app abre sempre em modo normal. Ele
+    // sobrevive a uma queda de conexao enquanto a Activity continua aberta
+    // (o cliente novo reconecta com `video_off` no HELLO).
+
+    private fun updateTouchpadMenuLabel() {
+        if (!::touchpadBtn.isInitialized) return
+        touchpadBtn.text = getString(
+            if (touchpadOnly) R.string.touchpad_only_on else R.string.touchpad_only_off
+        )
+        touchpadBtn.alpha = if (touchpadPending) 0.55f else 1f
+    }
+
+    private fun showTouchpadOldServerNotice() {
+        toast(getString(R.string.touchpad_only_old_server))
+    }
+
+    private fun toggleTouchpadOnly() {
+        if (!connected) return
+        if (touchpadPending) return
+        if (touchpadExitPending) return
+        if (touchpadOnly) {
+            leaveTouchpadOnlyState(notifyServer = true)
+            return
+        }
+        if (!serverSupportsTouchpad) {
+            showTouchpadOldServerNotice()
+            return
+        }
+        val c = client ?: return
+        // Guarda o codec que estava valendo para voltar nele sem reconectar.
+        touchpadReturnCodec = if (videoMode) videoCodec else "jpeg"
+        touchpadPending = true
+        c.videoOff = true
+        c.requestVideoOff()
+        updateTouchpadMenuLabel()
+        touchpadHandler.removeCallbacks(touchpadEnterTimeout)
+        touchpadHandler.postDelayed(touchpadEnterTimeout, TOUCHPAD_ENTER_TIMEOUT_MS)
+    }
+
+    /** SCREEN confirmou `codec: "off"`: apaga video, mostra fundo e forca touchpad. */
+    private fun enterTouchpadOnlyState() {
+        val entrando = !touchpadOnly
+        touchpadPending = false
+        touchpadHandler.removeCallbacks(touchpadEnterTimeout)
+        if (entrando) {
+            // Solta o que o gamepad segurava antes de desligar os sinks.
+            gamepadView.releaseAllInputs()
+            touchpadPrevMode = remoteView.mode
+            touchpadHadPrevMode = true
+            // O servidor zera `secure_view` ao desligar o video; o quadro
+            // seguro antigo (se houver) nao vale como "visto" neste modo.
+            resetSecureViewState()
+            uacGate.clearSeen()
+            if (uacPromptActive) remoteView.clearFrame()
+        }
+        touchpadOnly = true
+        client?.videoOff = true
+        // Para e destroi o decoder H.264/HEVC; limpa o ultimo quadro JPEG.
+        videoMode = false
+        videoWidth = 0
+        videoHeight = 0
+        client?.detachVideoSink()
+        decoder?.stop()
+        decoder = null
+        videoSurface.visibility = View.GONE
+        videoSurface.setTransform(Matrix())
+        if (entrando) {
+            remoteView.clearExternalVideo()
+            remoteView.setTouchpadOnly(true)
+            remoteView.clearFrame()
+            fpsNow = 0
+        } else {
+            remoteView.setTouchpadOnly(true)
+        }
+        remoteView.mode = RemoteView.MODE_TOUCHPAD
+        touchpadBg.visibility = View.VISIBLE
+        touchpadUiApplied = true
+        // Gamepad nao opera sem video: solta, esconde e avisa no menu.
+        gamepadView.releaseAllInputs()
+        gamepadView.visibility = View.GONE
+        updateGamepadLabel()
+        updateTouchpadMenuLabel()
+        updateModeLabel()
+        updateAudioLabel()
+        if (::audioPill.isInitialized) audioPill.visibility = View.VISIBLE
+        if (uacPromptActive) {
+            showWarning("secure_desktop", true, uacControl, true)
+            if (uacSemantic) {
+                updateUacCountdown()
+            }
+        }
+        refreshUacActionState()
+        updateStatus()
+    }
+
+    /** Sai do modo: restaura gesto/gamepad e pede o video de volta sem reconectar. */
+    private fun leaveTouchpadOnlyState(notifyServer: Boolean) {
+        val era = touchpadOnly
+        touchpadOnly = false
+        touchpadPending = false
+        touchpadHandler.removeCallbacks(touchpadEnterTimeout)
+        if (era) {
+            if (touchpadHadPrevMode) {
+                remoteView.mode = touchpadPrevMode
+                touchpadHadPrevMode = false
+            }
+            stopSecureView(notifyServer = notifyServer && connected)
+            uacGate.clearSeen()
+            uacViewFailed = false
+            remoteView.clearFrame()
+            fpsNow = 0
+        }
+        remoteView.setTouchpadOnly(false)
+        touchpadBg.visibility = View.GONE
+        touchpadUiApplied = false
+        if (::audioPill.isInitialized) audioPill.visibility = View.GONE
+        if (::gamepadView.isInitialized) {
+            gamepadView.visibility =
+                if (gamepadOn && connected) View.VISIBLE else View.GONE
+        }
+        updateGamepadLabel()
+        updateTouchpadMenuLabel()
+        updateModeLabel()
+        val c = client
+        if (c != null) {
+            c.videoOff = false
+            if (notifyServer) {
+                // Evita que o SCREEN "off" (resposta ao view_secure:false)
+                // seja confundido com uma confirmacao de entrada no modo.
+                touchpadExitPending = true
+                touchpadHandler.removeCallbacks(touchpadExitTimeout)
+                touchpadHandler.postDelayed(touchpadExitTimeout, TOUCHPAD_EXIT_TIMEOUT_MS)
+                c.requestVideoOn(touchpadReturnCodec)
+            }
+        }
+        if (connected) {
+            if (uacPromptActive) {
+                if (uacSemantic) uacPanel.visibility = View.VISIBLE
+                updateUacCountdown()
+            }
+            refreshUacActionState()
+            updateStatus()
+        }
+    }
+
+    /** Fim da sessao (desconectar, falha, chave errada): esquece o modo. */
+    private fun resetTouchpadOnlyState() {
+        val era = touchpadOnly
+        touchpadOnly = false
+        touchpadPending = false
+        touchpadExitPending = false
+        touchpadHandler.removeCallbacks(touchpadEnterTimeout)
+        touchpadHandler.removeCallbacks(touchpadExitTimeout)
+        resetSecureViewState()
+        uacGate.clear()
+        if (era && touchpadHadPrevMode) {
+            remoteView.mode = touchpadPrevMode
+        }
+        touchpadHadPrevMode = false
+        touchpadUiApplied = false
+        if (::remoteView.isInitialized) {
+            remoteView.setTouchpadOnly(false)
+            remoteView.clearFrame()
+        }
+        if (::touchpadBg.isInitialized) touchpadBg.visibility = View.GONE
+        if (::audioPill.isInitialized) audioPill.visibility = View.GONE
+        updateTouchpadMenuLabel()
+        if (::gamepadBtn.isInitialized) updateGamepadLabel()
+        if (::modeBtn.isInitialized) updateModeLabel()
     }
 
     /** Solta tudo o que o gamepad segurou (teclas/botoes) antes de pausar ou cair. */
@@ -2581,16 +2925,26 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
     }
 
     private fun toggleGamepad() {
+        if (touchpadOnly) {
+            toast(getString(R.string.touchpad_only_gamepad_blocked))
+            return
+        }
         gamepadOn = !gamepadOn
         GamepadStore.setEnabled(prefs, gamepadOn)
         gamepadView.releaseAllInputs()
-        gamepadView.visibility = if (gamepadOn && connected) View.VISIBLE else View.GONE
+        gamepadView.visibility =
+            if (gamepadOn && connected && !touchpadOnly) View.VISIBLE else View.GONE
         updateGamepadLabel()
     }
 
     private fun updateGamepadLabel() {
-        if (::gamepadBtn.isInitialized) {
+        if (!::gamepadBtn.isInitialized) return
+        if (touchpadOnly) {
+            gamepadBtn.text = getString(R.string.touchpad_only_gamepad_needs_video)
+            gamepadBtn.alpha = 0.45f
+        } else {
             gamepadBtn.text = getString(if (gamepadOn) R.string.gamepad_on else R.string.gamepad_off)
+            gamepadBtn.alpha = 1f
         }
     }
 
@@ -2611,6 +2965,17 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
         }
         client?.stop()
         client = null
+        // Queda de rede: o modo so' touchpad continua ligado para a reconexao
+        // (o novo cliente manda `video_off` no HELLO), mas nada de pedido
+        // pendente ou "Ver tela" da conexao antiga fica valendo.
+        touchpadPending = false
+        touchpadExitPending = false
+        touchpadHandler.removeCallbacks(touchpadEnterTimeout)
+        touchpadHandler.removeCallbacks(touchpadExitTimeout)
+        stopSecureView(notifyServer = false)
+        uacGate.clearSeen()
+        if (touchpadOnly) remoteView.clearFrame()
+        updateTouchpadMenuLabel()
         val delay = minOf(1000L shl retryAttempt, 15000L)
         retryAttempt++
         warningBanner.text = "Reconectando… ($retryAttempt/$MAX_RETRIES)"
@@ -2644,6 +3009,7 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
         pendingPair = null
         connectBtn.isEnabled = true
         pairBtn.isEnabled = true
+        resetTouchpadOnlyState()
         resetTransientUi()
         resetVideo()
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
@@ -2751,6 +3117,7 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
         resetPcMonitor()
         diagInfo = null
         inputLatencyMs = 0
+        resetTouchpadOnlyState()
         resetTransientUi()
         resetVideo()
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
@@ -2767,8 +3134,12 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
         if (!connected) return
         val d = diagInfo
         val sb = StringBuilder()
-        val codec = if (videoMode) codecLabel() else "JPEG"
-        val enc = serverEncoder.ifEmpty { "?" }
+        val codec = when {
+            touchpadOnly -> "Só touchpad (vídeo desligado)"
+            videoMode -> codecLabel()
+            else -> "JPEG"
+        }
+        val enc = if (touchpadOnly) "-" else serverEncoder.ifEmpty { "?" }
         sb.appendLine("Video: $codec ($enc) ${serverVw}x${serverVh}")
         sb.appendLine(
             "Economia de dados (HEVC): " + when {
@@ -2778,6 +3149,8 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
             }
         )
         if (d != null) {
+            // Confirma qual codec o PC realmente esta usando (inclusive "off").
+            sb.appendLine("Codec no PC (stats): ${d.optString("codec", "?")}")
             sb.appendLine(
                 "FPS: ${d.optString("fps", "?")} (alvo ${d.optInt("target", requestedFps)})"
             )
@@ -2814,6 +3187,12 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
         if (!connected) return
         val parts = ArrayList<String>(4)
         if (deviceName.isNotEmpty()) parts.add(deviceName)
+        if (touchpadOnly) {
+            parts.add("Só touchpad")
+            parts.add("$latencyMs ms")
+            statusText.text = parts.joinToString("  •  ")
+            return
+        }
         parts.add(if (videoMode) codecLabel() else "JPEG")
         if (videoMode && requestedFps > 0) {
             // fps real / fps pedido: deixa claro quando o PC nao acompanha.
@@ -2833,6 +3212,14 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
         }
         val texto = when (kind) {
             "secure_desktop" -> when {
+                touchpadOnly && uac && uacSemantic && uacViewingSecure ->
+                    "UAC: tela segura do pedido atual. Toque em Voltar ao pedido."
+                touchpadOnly && uac && uacSemantic && uacGate.hasSeenCurrent() ->
+                    "UAC: confira o pedido e segure Aprovar, ou Negue."
+                touchpadOnly && uac && uacSemantic ->
+                    "UAC: toque em Ver tela para conferir o pedido."
+                touchpadOnly && uac ->
+                    "UAC: pedido de administrador no PC."
                 uac && uacSemantic ->
                     "UAC: confira o programa abaixo. Aprovar: segure."
                 uac && control == "input" && uacGranted ->
@@ -2879,7 +3266,9 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
         uacApproveBtn.setOnTouchListener { _, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    if (uacSemantic && !uacBusy && uacToken.isNotEmpty()) {
+                    if (uacActionsAllowed && uacSemantic && !uacBusy &&
+                        uacToken.isNotEmpty() && canApproveNow()
+                    ) {
                         startUacHold()
                         true
                     } else {
@@ -2888,7 +3277,8 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
                 }
 
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    val ativo = uacSemantic && !uacBusy && uacToken.isNotEmpty()
+                    val ativo = uacActionsAllowed && uacSemantic && !uacBusy &&
+                        uacToken.isNotEmpty() && canApproveNow()
                     cancelUacHold()
                     ativo
                 }
@@ -2897,6 +3287,17 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
             }
         }
         uacRefreshBtn.setOnClickListener { requestUacInfo() }
+        uacViewBtn.setOnClickListener { requestSecureView() }
+        uacSecureBackBtn.setOnClickListener {
+            // Volta da tela segura para o cartao; "Aprovar" so' continua
+            // liberado porque o quadro do pedido atual ja' foi visto.
+            setUacSecureViewing(false)
+            uacPanel.visibility = if (uacSemantic) View.VISIBLE else View.GONE
+            if (uacPromptActive && uacSemantic) {
+                updateUacCountdown()
+            }
+            refreshUacActionState()
+        }
     }
 
     private fun applyUacInfo(info: JSONObject) {
@@ -2934,13 +3335,34 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
         }
         uacSemantic = pode
         uacToken = if (pode) token else ""
-        setUacActions(pode)
         uacPanel.visibility = View.VISIBLE
+        if (pode) {
+            val tokenMudou = uacGate.setToken(token)
+            if (tokenMudou) {
+                uacHandler.removeCallbacks(uacViewTimeout)
+                uacViewFailed = false
+                if (touchpadOnly) {
+                    // Quadro do pedido anterior nao vale para o pedido novo.
+                    setUacSecureViewing(false)
+                    remoteView.clearFrame()
+                    if (secureViewRequested) requestSecureView()
+                }
+            }
+        } else {
+            uacGate.clear()
+            setUacSecureViewing(false)
+            stopSecureView(notifyServer = touchpadOnly && connected)
+        }
+        setUacActions(pode)
         if (pode) {
             // O cartao e' a propria confirmacao: dispensa a pergunta antiga.
             uacDialog?.dismiss()
             uacDialog = null
             uacAsked = true
+            if (touchpadOnly && uacViewingSecure) {
+                // Atualizacao do mesmo pedido enquanto a tela segura esta' aberta.
+                uacPanel.visibility = View.GONE
+            }
             updateUacCountdown()
         } else {
             uacHandler.removeCallbacks(uacTick)
@@ -2952,21 +3374,25 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
     private fun hideUacPanel() {
         uacHandler.removeCallbacks(uacTick)
         uacHandler.removeCallbacks(uacWatchdog)
+        uacHandler.removeCallbacks(uacViewTimeout)
         cancelUacHold()
         uacPanel.visibility = View.GONE
         uacSemantic = false
         uacToken = ""
+        uacActionsAllowed = false
         uacBusy = false
         uacExpiresAt = 0
+        uacGate.clear()
+        setUacSecureViewing(false)
+        stopSecureView(notifyServer = touchpadOnly && connected)
+        // Sem cartao de UAC, o quadro seguro nao fica pendurado no fundo.
+        if (touchpadOnly && ::remoteView.isInitialized) remoteView.clearFrame()
         if (uacPromptActive) showWarning("secure_desktop", true, uacControl, true)
     }
 
     private fun setUacActions(pode: Boolean) {
-        uacDenyBtn.visibility = if (pode) View.VISIBLE else View.GONE
-        uacApproveBtn.visibility = if (pode) View.VISIBLE else View.GONE
-        uacRefreshBtn.visibility = if (pode) View.GONE else View.VISIBLE
-        uacDenyBtn.isEnabled = pode
-        uacApproveBtn.isEnabled = pode
+        uacActionsAllowed = pode
+        refreshUacActionState()
     }
 
     /** Contagem regressiva do pedido: o PC tambem expira o pedido sozinho. */
@@ -2980,7 +3406,12 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
             return
         }
         if (!uacBusy) {
-            uacStatus.text = "Expira em ${restante}s."
+            val dica = uacViewStatusText()
+            uacStatus.text = if (dica != null) {
+                "$dica Expira em ${restante}s."
+            } else {
+                "Expira em ${restante}s."
+            }
         }
         uacHandler.postDelayed(uacTick, 1000)
     }
@@ -3025,10 +3456,16 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
             toast("Sem conexão com o PC")
             return
         }
+        if (approve && approveRequiresSecureFrame() && !uacGate.hasSeenCurrent()) {
+            // Modo so' touchpad: sem ver a tela segura do pedido atual, nao
+            // aprova (quadro velho/sem tag nao libera).
+            uacStatus.text = getString(R.string.uac_view_needed)
+            refreshUacActionState()
+            return
+        }
         uacBusy = true
         cancelUacHold()
-        uacDenyBtn.isEnabled = false
-        uacApproveBtn.isEnabled = false
+        refreshUacActionState()
         uacApproveBtn.text = if (approve) getString(R.string.uac_approving) else getString(R.string.uac_approve)
         uacStatus.text = if (approve) getString(R.string.uac_approving_pc) else getString(R.string.uac_denying)
         vibrateUac()
@@ -3044,6 +3481,79 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
         c.requestUac()
     }
 
+    // ---------------------------------------------- UAC no modo so' touchpad
+    //
+    // Sem video, "Aprovar" so' libera depois que o quadro seguro do pedido
+    // atual (tag ligado ao token) apareceu na tela via "Ver tela". Um quadro
+    // antigo, sem tag ou de outro pedido nunca conta.
+
+    private fun approveRequiresSecureFrame(): Boolean = touchpadOnly && uacSemantic
+
+    private fun canApproveNow(): Boolean =
+        !approveRequiresSecureFrame() || uacGate.hasSeenCurrent()
+
+    private fun resetSecureViewState() {
+        uacHandler.removeCallbacks(uacViewTimeout)
+        secureViewRequested = false
+        uacViewFailed = false
+        uacViewWantsShow = false
+        setUacSecureViewing(false)
+    }
+
+    /** Enquanto o usuario olha a tela segura, o cartao sai da frente. */
+    private fun setUacSecureViewing(on: Boolean) {
+        uacViewingSecure = on
+        if (::uacSecureBackBtn.isInitialized) {
+            uacSecureBackBtn.visibility =
+                if (on && touchpadOnly && uacPromptActive) View.VISIBLE else View.GONE
+        }
+    }
+
+    private fun stopSecureView(notifyServer: Boolean) {
+        val era = secureViewRequested
+        resetSecureViewState()
+        if (notifyServer && era && connected) client?.setViewSecure(false)
+    }
+
+    private fun requestSecureView() {
+        if (!connected || !touchpadOnly) return
+        val c = client ?: return
+        if (!uacPromptActive || !uacSemantic || uacToken.isEmpty() || uacBusy) return
+        secureViewRequested = true
+        uacViewWantsShow = true
+        uacViewFailed = false
+        c.setViewSecure(true)
+        uacHandler.removeCallbacks(uacViewTimeout)
+        uacHandler.postDelayed(uacViewTimeout, UAC_VIEW_TIMEOUT_MS)
+        updateUacCountdown()
+        refreshUacActionState()
+    }
+
+    private fun uacViewStatusText(): String? {
+        if (!approveRequiresSecureFrame()) return null
+        return when {
+            uacGate.hasSeenCurrent() -> getString(R.string.uac_view_seen)
+            uacViewFailed -> getString(R.string.uac_view_unavailable)
+            secureViewRequested -> getString(R.string.uac_view_waiting)
+            else -> getString(R.string.uac_view_needed)
+        }
+    }
+
+    private fun refreshUacActionState() {
+        if (!::uacDenyBtn.isInitialized) return
+        val pode = uacActionsAllowed && uacSemantic && uacToken.isNotEmpty()
+        uacDenyBtn.visibility = if (pode) View.VISIBLE else View.GONE
+        uacApproveBtn.visibility = if (pode) View.VISIBLE else View.GONE
+        uacRefreshBtn.visibility = if (pode) View.GONE else View.VISIBLE
+        uacViewBtn.visibility = if (pode && touchpadOnly) View.VISIBLE else View.GONE
+        uacDenyBtn.isEnabled = pode && !uacBusy
+        val libera = canApproveNow()
+        uacApproveBtn.isEnabled = pode && !uacBusy && libera
+        uacApproveBtn.alpha = if (pode && libera) 1f else 0.45f
+        uacViewBtn.isEnabled = pode && !uacBusy
+        if (!uacBusy) uacApproveBtn.text = getString(R.string.uac_approve)
+    }
+
     /** Adia a pergunta generica: o cartao semantico pode chegar no mesmo tick. */
     private fun askUacPermissionSoon() {
         ui.postDelayed({ if (!uacSemantic) askUacPermission() }, 350)
@@ -3055,6 +3565,7 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
         // Com o cartao semantico na tela, decidir pelos botoes reais e' a
         // confirmacao: nao ha' motivo para a pergunta generica.
         if (uacSemantic) return
+        if (touchpadOnly) return
         if (uacDialog?.isShowing == true) return
         uacAsked = true
         uacDialog = AlertDialog.Builder(this)
@@ -3923,6 +4434,10 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
     }
 
     private fun toggleMode() {
+        if (touchpadOnly) {
+            toast(getString(R.string.touchpad_only_mode_blocked))
+            return
+        }
         val newMode = if (remoteView.mode == RemoteView.MODE_ABS) {
             RemoteView.MODE_TOUCHPAD
         } else {
@@ -4510,6 +5025,17 @@ class MainActivity : FragmentActivity(), RemoteView.Listener {
             else -> getString(R.string.audio_off)
         }
         audioBtn.alpha = if (audioSupported) 1f else 0.45f
+        if (::audioPill.isInitialized) {
+            // Fase 1: no modo so' touchpad o botao fica visivel na tela para
+            // desligar o som do PC (que continua opt-in) sem abrir o menu.
+            audioPill.visibility = if (touchpadOnly) View.VISIBLE else View.GONE
+            audioPill.text = when {
+                audioOn -> getString(R.string.audio_pill_on)
+                audioStarting -> getString(R.string.audio_starting)
+                else -> getString(R.string.audio_pill_off)
+            }
+            audioPill.alpha = if (audioSupported) 1f else 0.45f
+        }
     }
 
     private val audioHandler = Handler(Looper.getMainLooper())

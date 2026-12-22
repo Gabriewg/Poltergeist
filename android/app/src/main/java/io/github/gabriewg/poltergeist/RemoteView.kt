@@ -73,6 +73,7 @@ class RemoteView @JvmOverloads constructor(
 
     private var bitmap: Bitmap? = null
     private var externalVideo = false
+    private var touchpadOnly = false
     private var videoWidth = 0
     private var videoHeight = 0
     private var cursorNx = 0.5f
@@ -245,6 +246,34 @@ class RemoteView @JvmOverloads constructor(
         resetZoom()
     }
 
+    /** Apaga o ultimo quadro JPEG (ex.: ao entrar no modo so' touchpad). */
+    fun clearFrame() {
+        if (bitmap == null) return
+        bitmap = null
+        dst.setEmpty()
+        lastDst.setEmpty()
+        invalidate()
+    }
+
+    /**
+     * Modo so' touchpad: sem video, o fundo estatico (TouchpadBackgroundView)
+     * aparece atraves desta view. Um quadro seguro do UAC, quando chega, ainda
+     * e' desenhado por cima ate' ser limpo.
+     */
+    fun setTouchpadOnly(on: Boolean) {
+        if (touchpadOnly == on) return
+        touchpadOnly = on
+        if (on) {
+            bitmap = null
+            externalVideo = false
+            videoWidth = 0
+            videoHeight = 0
+            lastDst.setEmpty()
+            resetZoom()
+        }
+        invalidate()
+    }
+
     fun setCursor(nx: Float, ny: Float) {
         cursorNx = nx
         cursorNy = ny
@@ -354,7 +383,15 @@ class RemoteView @JvmOverloads constructor(
     }
 
     override fun onDraw(canvas: Canvas) {
-        if (externalVideo) {
+        if (touchpadOnly) {
+            // Fundo estatico fica atras desta view. So' desenha o quadro seguro
+            // do UAC, se houver; sem ele, fica transparente.
+            val bmp = bitmap
+            if (bmp != null && !bmp.isRecycled) {
+                recomputeDst()
+                canvas.drawBitmap(bmp, null, dst, bmpPaint)
+            }
+        } else if (externalVideo) {
             // O video e' desenhado pelo TextureView atras: nada de fundo opaco.
             recomputeDst()
             applyVideoTransform()

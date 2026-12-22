@@ -65,6 +65,15 @@ class RemoteClient(
         fun onConnected()
         fun onScreenInfo(info: JSONObject)
         fun onFrame(bitmap: Bitmap, cursorNx: Float, cursorNy: Float)
+
+        /**
+         * Quadro JPEG da tela segura do UAC (MSG_VIDEO_SECURE, 0x29), com o tag
+         * de 64 bits do pedido atual. Servidor antigo nao manda esse tipo; o
+         * app so' libera "Aprovar" quando o tag bate com o token do pedido.
+         */
+        fun onSecureFrame(bitmap: Bitmap, cursorNx: Float, cursorNy: Float, tag: Long) {
+            onFrame(bitmap, cursorNx, cursorNy)
+        }
         fun onCursor(cursorNx: Float, cursorNy: Float)
         fun onStats(fps: Int, latencyMs: Int)
 
@@ -180,6 +189,14 @@ class RemoteClient(
      */
     @Volatile
     var lowLatency = false
+
+    /**
+     * Fase 1 (so' touchpad): reconectar com o video ja' desligado. Vai no HELLO
+     * como `video_off`; servidor antigo ignora e manda video normal (o app
+     * detecta pelo SCREEN e desliga o modo com o aviso de atualizacao).
+     */
+    @Volatile
+    var videoOff = false
 
     private data class PendingVideoConfig(
         val width: Int,
@@ -309,6 +326,10 @@ class RemoteClient(
                 .put("clip", true)
                 .put("clip_auto", clipAuto)
                 .put("latency", if (lowLatency) "min" else "normal")
+                // Fase 1: quadros do UAC com tag do pedido atual. Servidor
+                // antigo ignora; app antigo nao anuncia e segue no formato velho.
+                .put("secure_frame_tag", true)
+            if (videoOff) hello.put("video_off", true)
 
             val token = pairToken
             val savedId = deviceId
@@ -430,6 +451,8 @@ class RemoteClient(
                     }
 
                     TYPE_VIDEO -> handleVideo(payload)
+
+                    TYPE_VIDEO_SECURE -> handleVideoSecure(payload)
 
                     TYPE_UAC -> {
                         val msg = try {
@@ -710,6 +733,29 @@ class RemoteClient(
         countStats()
     }
 
+    /** Quadro seguro do UAC: 2 bytes cursorX + 2 cursorY + 8 bytes tag + JPEG. */
+    private fun handleVideoSecure(payload: ByteArray) {
+        if (payload.size <= 12) return
+        val cx = (((payload[0].toInt() and 0xFF) shl 8) or (payload[1].toInt() and 0xFF)) / 65535f
+        val cy = (((payload[2].toInt() and 0xFF) shl 8) or (payload[3].toInt() and 0xFF)) / 65535f
+        var tag = 0L
+        for (i in 4 until 12) {
+            tag = (tag shl 8) or (payload[i].toLong() and 0xFFL)
+        }
+
+        if (framePending.get()) return
+
+        val bmp = decode(payload, 12, payload.size - 12) ?: return
+        if (framePending.compareAndSet(false, true)) {
+            post {
+                listener?.onSecureFrame(bmp, cx, cy, tag)
+                framePending.set(false)
+            }
+        }
+
+        if (!videoOff) countStats()
+    }
+
     private fun handleVideoConfig(payload: ByteArray) {
         if (payload.size < 5) return
         val w = (((payload[0].toInt() and 0xFF) shl 8) or (payload[1].toInt() and 0xFF))
@@ -795,17 +841,44 @@ class RemoteClient(
 
     /** Pede ao servidor para voltar ao JPEG (decoder recusou o stream). */
     fun requestJpeg() {
+        videoOff = false
         sendInput("{\"t\":\"r\",\"video\":\"jpeg\"}")
     }
 
     /** Pede ao servidor para voltar ao H.264 (padrao, sem "Economia de dados"). */
     fun requestH264() {
+        videoOff = false
         sendInput("{\"t\":\"r\",\"video\":\"h264\"}")
     }
 
     /** Pede ao servidor HEVC ("Economia de dados"); o servidor valida hardware/app. */
     fun requestHevc() {
+        videoOff = false
         sendInput("{\"t\":\"r\",\"video\":\"hevc\"}")
+    }
+
+    /**
+     * Fase 1: modo so' touchpad. O servidor para de capturar/codificar/enviar
+     * video e confirma no SCREEN (`codec:"off"` + `video_off_ok:true`).
+     */
+    fun requestVideoOff() {
+        videoOff = true
+        sendInput("{\"t\":\"r\",\"video\":\"off\"}")
+    }
+
+    /** Sai do modo so' touchpad voltando ao codec escolhido (sem reconectar). */
+    fun requestVideoOn(codec: String) {
+        val escolha = when (codec) {
+            "hevc", "jpeg" -> codec
+            else -> "h264"
+        }
+        videoOff = false
+        sendInput("{\"t\":\"r\",\"video\":\"$escolha\"}")
+    }
+
+    /** "Ver tela" do UAC no modo so' touchpad (servidor manda so' tela segura). */
+    fun setViewSecure(on: Boolean) {
+        sendInput("{\"t\":\"r\",\"view_secure\":${if (on) "true" else "false"}}")
     }
 
     /**
@@ -1053,6 +1126,7 @@ class RemoteClient(
         const val TYPE_STATS = 0x1E
         const val TYPE_INPUT_ACK = 0x1F
         const val TYPE_FILES_AVAILABLE = 0x28
+        const val TYPE_VIDEO_SECURE = 0x29
 
         private const val MAX_INCOMING = 16 * 1024 * 1024
         private const val MAX_CLIP_BYTES = 16 * 1024

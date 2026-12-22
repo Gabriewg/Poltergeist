@@ -87,4 +87,6 @@ dependencies {
     // Fase 7: BiometricPrompt/BiometricManager oficiais (compativel com
     // Android 10+, inclusive biometria fraca como reconhecimento facial).
     implementation("androidx.biometric:biometric:1.1.0")
+    // Testes locais (JVM): tag do quadro seguro do UAC e portao de aprovacao.
+    testImplementation("junit:junit:4.13.2")
 }
