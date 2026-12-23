@@ -47,6 +47,41 @@ class FakeGrabber(server.Grabber):
         self.soltou += 1
 
 
+class FakeMss:
+    """mss falso: `monitors` congela por instancia, como no mss real."""
+
+    layout: list[dict] = []
+    created: list["FakeMss"] = []
+    fail_monitors = False
+
+    def __init__(self) -> None:
+        self._monitors: list[dict] | None = None
+        self.closed = False
+        self.grabs = 0
+        FakeMss.created.append(self)
+
+    @property
+    def monitors(self) -> list[dict]:
+        if FakeMss.fail_monitors:
+            raise RuntimeError("falha ao enumerar monitores")
+        if self._monitors is None:
+            self._monitors = [dict(m) for m in FakeMss.layout]
+        return self._monitors
+
+    def __enter__(self) -> "FakeMss":
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+    def close(self) -> None:
+        self.closed = True
+
+    def grab(self, mon: dict):
+        self.grabs += 1
+        return np.zeros((mon["height"], mon["width"], 4), dtype=np.uint8)
+
+
 async def exercita() -> None:
     g = FakeGrabber()
     try:
@@ -322,6 +357,291 @@ async def exercita() -> None:
         server.dxcam = original_dxcam
         gpu._monitors_cached = server.Grabber._monitors_cached.__get__(gpu)  # type: ignore[method-assign]
         gpu.close()
+
+    print("11) monitores: reenumeracao, descartavel, reset e troca de resolucao")
+    original_new_mss = server._new_mss
+    FakeMss.created = []
+    FakeMss.fail_monitors = False
+
+    def layout_1366() -> list[dict]:
+        return [
+            {"left": 0, "top": 0, "width": 2732, "height": 771},
+            {
+                "left": 1366,
+                "top": 3,
+                "width": 1366,
+                "height": 768,
+                "is_primary": False,
+            },
+            {"left": 0, "top": 0, "width": 1366, "height": 768, "is_primary": True},
+        ]
+
+    def layout_1280() -> list[dict]:
+        return [
+            {"left": 0, "top": 0, "width": 2646, "height": 771},
+            {
+                "left": 1280,
+                "top": 3,
+                "width": 1366,
+                "height": 768,
+                "is_primary": False,
+            },
+            {"left": 0, "top": 0, "width": 1280, "height": 720, "is_primary": True},
+        ]
+
+    server._new_mss = FakeMss
+    FakeMss.layout = layout_1366()
+    mon_g = server.Grabber(use_gpu=False)
+    try:
+        mon_g._acquire()
+        check("bbox inicial do primario", mon_g.bbox == (0, 0, 1366, 768))
+        check(
+            "captura GDI usa a instancia fixa",
+            mon_g._mss is not None and mon_g._mss.grabs == 1,
+        )
+        lista = mon_g._monitors_cached()
+        check(
+            "ordem: virtual, primario, secundario",
+            [m["width"] for m in lista] == [2732, 1366, 1366]
+            and lista[1]["is_primary"] is True,
+        )
+
+        fixa = mon_g._mss
+        velha_lista = fixa.monitors
+        FakeMss.layout = layout_1280()
+        mon_g._mons_at = 0.0
+        mon_g._acquire()
+        check("bbox acompanha 1280x720", mon_g.bbox == (0, 0, 1280, 720))
+        nova = mon_g._monitors_cached()
+        check(
+            "primario continua primeiro e secundario anda para left=1280",
+            [m["width"] for m in nova] == [2646, 1280, 1366]
+            and nova[1]["is_primary"] is True
+            and nova[2]["left"] == 1280,
+        )
+        check(
+            "instancia antiga continua com o cache velho (como no mss real)",
+            fixa.monitors is velha_lista
+            and velha_lista[2]["width"] == 1366
+            and velha_lista[1]["left"] == 1366,
+        )
+        check(
+            "self._mss da captura nao foi trocado",
+            mon_g._mss is fixa and not fixa.closed,
+        )
+        check(
+            "instancias descartaveis fechadas",
+            all(x.closed for x in FakeMss.created if x is not fixa),
+        )
+
+        FakeMss.layout = layout_1366()
+        marca = time.monotonic()
+        mon_g._mons_at = marca
+        mon_g._cache = b"x"
+        mon_g._cache_kw = (1, 2)
+        mon_g.reset_cache()
+        check(
+            "reset_cache limpa JPEG e nao mexe em _mons_at",
+            mon_g._cache is None
+            and mon_g._cache_kw == (0, 0)
+            and mon_g._mons_at == marca,
+        )
+        mon_g._acquire()
+        check(
+            "reset_cache nao forca reenumerar monitores",
+            mon_g.bbox == (0, 0, 1280, 720),
+        )
+        reset_monitors = getattr(mon_g, "reset_monitors", None)
+        if reset_monitors is None:
+            check("reset_monitors zera _mons_at", False)
+        else:
+            reset_monitors()
+            check("reset_monitors zera _mons_at", mon_g._mons_at == 0.0)
+        mon_g._acquire()
+        check(
+            "reset_monitors forca a volta para 1366x768",
+            mon_g.bbox == (0, 0, 1366, 768),
+        )
+
+        FakeMss.layout = layout_1280()
+        lista_pool = mon_g.monitors()
+        check(
+            "monitors() pelo pool ve a lista nova",
+            [m["width"] for m in lista_pool] == [2646, 1280, 1366]
+            and lista_pool[2]["left"] == 1280,
+        )
+
+        antes = len(FakeMss.created)
+        FakeMss.fail_monitors = True
+        falhou = False
+        try:
+            mon_g._ordered_monitors()
+        except RuntimeError:
+            falhou = True
+        check(
+            "falha na enumeracao propaga e fecha a descartavel",
+            falhou
+            and len(FakeMss.created) == antes + 1
+            and FakeMss.created[-1].closed,
+        )
+        FakeMss.fail_monitors = False
+
+        FakeMss.layout = layout_1366()
+        resultado: list[list[dict]] = []
+        erro: list[Exception] = []
+
+        def enumerar_em_outra_thread() -> None:
+            try:
+                resultado.append(mon_g._ordered_monitors())
+            except Exception as exc:  # noqa: BLE001
+                erro.append(exc)
+
+        t = threading.Thread(target=enumerar_em_outra_thread)
+        t.start()
+        t.join(5.0)
+        check(
+            "outra thread enumera sem fechar/trocar self._mss",
+            not erro
+            and bool(resultado)
+            and [m["width"] for m in resultado[0]] == [2732, 1366, 1366]
+            and mon_g._mss is fixa
+            and not fixa.closed,
+        )
+
+        FakeMss.layout = layout_1366()
+        mon_g._mons_at = 0.0
+        mon_g._acquire()
+        check(
+            "preparo: bbox e lista em 1366x768",
+            mon_g.bbox == (0, 0, 1366, 768)
+            and mon_g._mons is not None
+            and mon_g._mons[1]["width"] == 1366,
+        )
+        lista_boa = mon_g._mons
+        FakeMss.layout = layout_1280()
+        FakeMss.fail_monitors = True
+        mon_g._mons_at = 0.0
+        erro_falha: list[Exception] = []
+        try:
+            mon_g._acquire()
+        except Exception as exc:  # noqa: BLE001
+            erro_falha.append(exc)
+        check(
+            "falha ao reenumerar mantem captura, lista e bbox antigos",
+            not erro_falha
+            and mon_g._mons is lista_boa
+            and mon_g.bbox == (0, 0, 1366, 768)
+            and mon_g._mons_at > 0.0,
+        )
+        antes_falha = len(FakeMss.created)
+        erro_falha2: list[Exception] = []
+        try:
+            mon_g._acquire()
+        except Exception as exc:  # noqa: BLE001
+            erro_falha2.append(exc)
+        check(
+            "falha recente nao reenumera a cada quadro",
+            not erro_falha2
+            and len(FakeMss.created) == antes_falha
+            and mon_g.bbox == (0, 0, 1366, 768),
+        )
+        FakeMss.fail_monitors = False
+    finally:
+        mon_g.close()
+
+    class FakeDxOutput:
+        def __init__(self, rect: tuple[int, int, int, int]) -> None:
+            left, top, width, height = rect
+            self.desc = type(
+                "Desc",
+                (),
+                {
+                    "DesktopCoordinates": type(
+                        "Rect",
+                        (),
+                        {
+                            "left": left,
+                            "top": top,
+                            "right": left + width,
+                            "bottom": top + height,
+                        },
+                    )()
+                },
+            )()
+
+    class FakeDxCam:
+        def __init__(self, rect: tuple[int, int, int, int]) -> None:
+            self._output = FakeDxOutput(rect)
+            self.released = False
+            self._frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+
+        def release(self) -> None:
+            self.released = True
+
+        def grab(self):
+            # Entrega a resolucao nova mesmo antes de a lista atualizar.
+            return self._frame
+
+    class FakeDxcam2:
+        rect = (0, 0, 1366, 768)
+
+        @staticmethod
+        def create(output_idx: int = 0, output_color: str = "BGR"):
+            return FakeDxCam(FakeDxcam2.rect)
+
+    gpu2 = server.Grabber(use_gpu=True)
+    FakeMss.layout = layout_1366()
+    FakeDxcam2.rect = (0, 0, 1366, 768)
+    server.dxcam = FakeDxcam2
+    try:
+        gpu2._acquire()
+        check(
+            "DXGI: bbox inicial 1366x768",
+            gpu2.bbox == (0, 0, 1366, 768) and gpu2.backend == "dxgi",
+        )
+        check(
+            "quadro DXGI divergente do bbox zera _mons_at",
+            gpu2._mons_at == 0.0,
+        )
+        FakeMss.layout = layout_1280()
+        gpu2._acquire()
+        check(
+            "proxima captura reenumera e atualiza o bbox",
+            gpu2.bbox == (0, 0, 1280, 720) and gpu2._mons_at > 0.0,
+        )
+        check(
+            "lista do primario atualizada",
+            gpu2._monitors_cached()[1]["width"] == 1280,
+        )
+
+        FakeMss.layout = layout_1366()
+        FakeDxcam2.rect = (0, 0, 1366, 768)
+        gpu2._mons_at = 0.0
+        gpu2._mons_force_at = 0.0
+        gpu2._acquire()
+        check(
+            "divergencia persistente: primeira troca ainda forca refresh",
+            gpu2.bbox == (0, 0, 1366, 768) and gpu2._mons_at == 0.0,
+        )
+        antes_laco = len(FakeMss.created)
+        chamadas = 120
+        for _ in range(chamadas):
+            gpu2._acquire()
+        criadas = len(FakeMss.created) - antes_laco
+        check(
+            "divergencia persistente: enumeracao limitada "
+            f"({criadas} instancias em {chamadas} chamadas)",
+            1 <= criadas <= 5,
+        )
+        check(
+            "divergencia persistente: bbox antigo mantido",
+            gpu2.bbox == (0, 0, 1366, 768),
+        )
+    finally:
+        server.dxcam = original_dxcam
+        server._new_mss = original_new_mss
+        FakeMss.fail_monitors = False
+        gpu2.close()
 
 
 def main() -> int:
