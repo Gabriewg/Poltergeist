@@ -5,39 +5,41 @@
 #    pip-compile --output-file='server\requirements.txt' 'server\requirements.in'
 #
 av==19.1.0
-    # via -r server/requirements.in
+    # via -r requirements.in
 cffi==2.1.1
     # via cryptography
-colorama==0.4.6
-    # via qrcode
 comtypes==1.5.0
     # via
-    #   -r server/requirements.in
+    #   -r requirements.in
     #   dxcam
 cryptography==51.0.1
-    # via -r server/requirements.in
+    # via -r requirements.in
 dxcam==0.3.0
-    # via -r server/requirements.in
+    # via -r requirements.in
 mss==10.2.0
-    # via -r server/requirements.in
+    # via -r requirements.in
 numpy==2.5.5
     # via
-    #   -r server/requirements.in
+    #   -r requirements.in
     #   dxcam
     #   opencv-python-headless
 opencv-python-headless==5.1.0.95
-    # via -r server/requirements.in
+    # via -r requirements.in
 pillow==13.0.0
     # via
-    #   -r server/requirements.in
+    #   -r requirements.in
     #   pystray
 pycparser==3.12
     # via cffi
 pystray==0.19.5
-    # via -r server/requirements.in
-qrcode==8.2
-    # via -r server/requirements.in
-six==1.17.0
+    # via -r requirements.in
+python-xlib==0.33
     # via pystray
+qrcode==8.3.1
+    # via -r requirements.in
+six==1.17.0
+    # via
+    #   pystray
+    #   python-xlib
 tkinterdnd2==0.7.0
-    # via -r server/requirements.in
+    # via -r requirements.in
