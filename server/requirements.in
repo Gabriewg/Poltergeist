@@ -12,7 +12,7 @@ pillow>=13.0.0
 cryptography>=51.0.1
 
 # Pareamento por QR Code e aviso de conexao na bandeja do Windows.
-qrcode>=8.2
+qrcode>=8.3.1
 pystray>=0.19.5
 
 # Arrastar-e-soltar arquivos na janela do PC. Opcional: sem ele o botao
