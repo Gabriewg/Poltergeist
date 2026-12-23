@@ -485,6 +485,8 @@ class Grabber:
         # mudam raramente; 2 s de validade e' suficiente.
         self._mons: list[dict] | None = None
         self._mons_at = 0.0
+        # Ultimo refresh forcado por divergencia DXGI x bbox (limite de 1 s).
+        self._mons_force_at = 0.0
 
     # -- gerenciamento de backend (sempre na thread do pool)
 
@@ -618,8 +620,13 @@ class Grabber:
 
         O mss segue a ordem do EnumDisplayMonitors, que nao coloca o principal
         necessariamente em primeiro lugar; isso deixava "MON 1" imprevisivel.
+
+        O mss cacheia `monitors` por instancia: usa uma instancia descartavel
+        so' para enumerar (fechada logo em seguida), para enxergar troca de
+        resolucao/monitor. `self._mss` continua exclusivo do `grab()`.
         """
-        mons = self._open_mss().monitors
+        with _new_mss() as sct:
+            mons = sct.monitors
         if len(mons) <= 2:
             return mons
         outros = mons[1:]
@@ -632,9 +639,19 @@ class Grabber:
 
     def _monitors_cached(self) -> list[dict]:
         agora = time.monotonic()
-        if self._mons is None or agora - self._mons_at > 2.0:
-            self._mons = self._ordered_monitors()
-            self._mons_at = agora
+        if self._mons is None or self._mons_at <= 0.0 or agora - self._mons_at > 2.0:
+            try:
+                mons = self._ordered_monitors()
+            except Exception as exc:  # noqa: BLE001
+                if self._mons is None:
+                    raise
+                # Mantem a ultima lista boa e so' tenta de novo depois do
+                # intervalo normal; enumerar a cada quadro so' piora.
+                log(f"monitores: falha ao reenumerar ({exc!r}); usando a ultima lista")
+                self._mons_at = agora
+            else:
+                self._mons = mons
+                self._mons_at = agora
         return self._mons
 
     def monitors(self) -> list[dict]:
@@ -676,6 +693,14 @@ class Grabber:
     def reset_cache(self) -> None:
         self._cache = None
         self._cache_kw = (0, 0)
+
+    def reset_monitors(self) -> None:
+        """Forca a proxima captura a reenumerar monitores.
+
+        Chamado so' na conexao nova e na troca de monitor; mudanca de
+        qualidade/codec usa `reset_cache` e nao mexe no cache de monitores.
+        """
+        self._mons_at = 0.0
 
     async def capture(self, width: int, quality: int) -> tuple[bytes | None, bool]:
         loop = asyncio.get_running_loop()
@@ -1301,6 +1326,19 @@ class Grabber:
                     if arr is not None:
                         # O DXGI esta' entregando: nao ha' episodio de travamento.
                         self._stale_mismatches = 0
+                        if arr.shape[:2] != (self.bbox[3], self.bbox[2]):
+                            # O duplicador ja' entrega a resolucao nova, mas a
+                            # lista de monitores ainda pode ser a antiga: forca
+                            # a reenumeracao na proxima captura (bbox/cursor/
+                            # toque/mira acompanham sem esperar os 2 s), no
+                            # maximo uma vez por segundo para nao enumerar a
+                            # cada quadro se o DXGI divergir de forma persistente.
+                            if (
+                                self._mons_force_at <= 0.0
+                                or now - self._mons_force_at >= 1.0
+                            ):
+                                self._mons_force_at = now
+                                self._mons_at = 0.0
 
         # DXGI sem quadro novo = tela parada. So cai para GDI na primeira
         # captura, para garantir uma imagem inicial.
@@ -3970,6 +4008,7 @@ class Server:
             if 0 < index < len(monitors):
                 self.grabber.monitor_index = index
                 self.grabber.reset_cache()
+                self.grabber.reset_monitors()
                 session.monitor = index
                 session.monitors = monitors
                 mon = monitors[index]
@@ -4617,6 +4656,7 @@ class Server:
                 session.monitor = 0
             self.grabber.monitor_index = session.monitor
             self.grabber.reset_cache()
+            self.grabber.reset_monitors()
 
             mon = monitors[session.monitor]
             self.mouse.set_bbox((mon["left"], mon["top"], mon["width"], mon["height"]))
