@@ -83,10 +83,10 @@ dependencies {
     // O zxing-android-embedded 4.3.0 usa androidx.core mas nao a declara como
     // dependencia transitiva: sem isso o leitor de QR abre e cai na hora com
     // NoClassDefFoundError (androidx.core.content.ContextCompat).
-    implementation("androidx.core:core:1.12.0")
+    implementation("androidx.core:core:1.20.0")
     // Fase 7: BiometricPrompt/BiometricManager oficiais (compativel com
     // Android 10+, inclusive biometria fraca como reconhecimento facial).
-    implementation("androidx.biometric:biometric:1.1.0")
+    implementation("androidx.biometric:biometric:1.4.0")
     // Testes locais (JVM): tag do quadro seguro do UAC e portao de aprovacao.
     testImplementation("junit:junit:4.13.2")
 }
