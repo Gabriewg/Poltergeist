@@ -12,7 +12,7 @@ pillow>=13.0.0
 cryptography>=51.0.1
 
 # Pareamento por QR Code e aviso de conexao na bandeja do Windows.
-qrcode>=8.2
+qrcode>=8.3.1
 pystray>=0.19.5
 
 # Arrastar-e-soltar arquivos na janela do PC. Opcional: sem ele o botao
@@ -28,4 +28,4 @@ av>=19.1.0
 dxcam>=0.3.0
 # 1.5.x validado com o dxcam (captura DXGI real, mudanca de resolucao e
 # reconexao); 1.6+ so' depois de testar.
-comtypes>=1.5.0,<1.6
+comtypes>=1.5.1,<1.6
